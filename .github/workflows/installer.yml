@@ -1,0 +1,30 @@
+name: Windows installer
+# Wraps the latest published mytify.exe (branch builds-windows) into Mytify-<version>-Setup.exe on the same branch.
+on: [workflow_dispatch]
+jobs:
+  installer:
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the published build
+        run: |
+          git fetch --depth 1 origin builds-windows
+          git show origin/builds-windows:mytify.exe > "$RUNNER_TEMP/mytify.exe"
+          ls -la "$RUNNER_TEMP/mytify.exe"
+      - name: Build the installer
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq nsis >/dev/null
+          VERSION=$(grep -m1 '^version:' pubspec.yaml | sed -E 's/version: *([0-9.]+).*/\1/')
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          makensis -V2 -DEXE="$RUNNER_TEMP/mytify.exe" -DOUT="$RUNNER_TEMP/Mytify-$VERSION-Setup.exe" -DICON="$PWD/assets/mytify.ico" -DVERSION="$VERSION" tools/installer.nsi
+          ls -la "$RUNNER_TEMP"/*.exe
+      - name: Publish next to the build
+        run: |
+          mkdir out && cd out
+          git init -q && git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/$GITHUB_REPOSITORY.git"
+          git fetch -q --depth 1 origin builds-windows && git checkout -q -b builds-windows FETCH_HEAD
+          rm -f Mytify-*-Setup.exe && cp "$RUNNER_TEMP/Mytify-$VERSION-Setup.exe" .
+          git add -A && git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "installer $VERSION"
+          git push -q origin HEAD:builds-windows
