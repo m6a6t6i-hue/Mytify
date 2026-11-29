@@ -31,7 +31,18 @@ android {
         versionName = flutter.versionName
     }
 
-    signingConfigs { getByName("debug") { storeFile = file("signing/mytify-development.jks") } }
+    // The signing key is never in the repository: CI writes it from a secret to android/.signing.
+    signingConfigs {
+        getByName("debug") {
+            val key = rootProject.file(".signing/mytify.keystore")
+            if (key.exists()) {
+                storeFile = key
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
     buildTypes {
         release {
             // TODO: Add your own signing config for the release build.
