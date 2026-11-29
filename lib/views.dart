@@ -703,7 +703,7 @@ class _LibraryPageState extends State<LibraryPage> {
   String get filter => !app.desktopMode || widget.filter != 'all' ? widget.filter : 'albums';
   String sortFor(String f) => app.prefs.get('sort.$f', sorts[f]?.first.$1 ?? 'added');
   bool descFor(String f) => app.prefs.get('desc.$f', false);
-  String viewFor(String f) => app.prefs.get('view.$f', f == 'tracks' ? 'list' : 'grid');
+  String viewFor(String f) => app.prefs.get('view.$f', const {'tracks', 'downloaded', 'all'}.contains(f) ? 'list' : 'grid');
 
   bool _match(String text) {
     final words = LibraryIndex.terms(filterText.text);
@@ -822,6 +822,11 @@ class _LibraryPageState extends State<LibraryPage> {
         final list = _tracks();
         app.visibleList = list;
         app.visiblePlaylist = null;
+        if (view == 'grid') {
+          slivers.add(_trackGrid(list, coverSize));
+          if (list.isEmpty) slivers.add(_none());
+          break;
+        }
         if (desktop) {
           slivers.add(SliverPersistentHeader(
             pinned: true,
@@ -873,13 +878,15 @@ class _LibraryPageState extends State<LibraryPage> {
             ),
           ),
         ));
-        slivers.add(SliverPadding(
-          padding: desktop ? pad : EdgeInsets.zero,
-          sliver: SliverList.builder(
-            itemCount: list.length,
-            itemBuilder: (context, i) => TrackRow(app: app, track: list[i], list: list, showCover: true, showAlbum: desktop),
-          ),
-        ));
+        slivers.add(view == 'grid'
+            ? _trackGrid(list, coverSize)
+            : SliverPadding(
+                padding: desktop ? pad : EdgeInsets.zero,
+                sliver: SliverList.builder(
+                  itemCount: list.length,
+                  itemBuilder: (context, i) => TrackRow(app: app, track: list[i], list: list, showCover: true, showAlbum: desktop),
+                ),
+              ));
         if (list.isEmpty) {
           slivers.add(SliverToBoxAdapter(
             child: Padding(
@@ -897,7 +904,7 @@ class _LibraryPageState extends State<LibraryPage> {
                 itemBuilder: (context, i) => i == 0 ? _likedTile() : _playlistTile(list[i - 1]),
               ));
       default:
-        slivers.addAll(_everything());
+        slivers.addAll(view == 'grid' ? _everythingGrid(coverSize) : _everything());
     }
     return CustomScrollView(
       key: PageStorageKey('library:$f'),
@@ -942,8 +949,7 @@ class _LibraryPageState extends State<LibraryPage> {
               ],
             ),
           ),
-          if (f != 'all')
-            Padding(
+          Padding(
               padding: const EdgeInsets.only(top: Sp.s),
               child: Row(
                 children: [
@@ -987,7 +993,7 @@ class _LibraryPageState extends State<LibraryPage> {
                     )
                   else
                     IconAction(Icons.search_rounded, tr('Filtruj'), () => setState(() => filtering = true), color: secondaryText, box: 44),
-                  if (f != 'tracks') ...[
+                  ...[
                     const SizedBox(width: Sp.xs),
                     IconAction(
                       viewFor(f) == 'grid' ? Icons.view_list_rounded : Icons.grid_view_rounded,
@@ -997,7 +1003,7 @@ class _LibraryPageState extends State<LibraryPage> {
                       box: desktop ? 36 : 44,
                     ),
                   ],
-                  if (desktop && f != 'tracks' && viewFor(f) == 'grid')
+                  if (desktop && viewFor(f) == 'grid')
                     SizedBox(
                       width: 110,
                       child: Tooltip(
@@ -1056,6 +1062,7 @@ class _LibraryPageState extends State<LibraryPage> {
         playing: card.playing,
         onOpen: card.onOpen,
         onPlay: card.onPlay,
+        onSubtitle: card.onSubtitle,
         onMenu: card.onMenu,
         placeholder: card.placeholder is PlaylistArt
             ? PlaylistArt(tracks: (card.placeholder! as PlaylistArt).tracks, size: width - Sp.l)
@@ -1065,6 +1072,40 @@ class _LibraryPageState extends State<LibraryPage> {
       );
     }
     return card;
+  }
+
+  // a track as a card: tap plays it within the list, the artist line opens the artist
+  Widget _trackGrid(List<Track> list, double size) => _grid(list.length, size, (i) {
+    final t = list[i];
+    final current = app.current?.id == t.id;
+    final artist = app.index.artistByKey[LibraryIndex.artistKeyOf(t.displayArtist)];
+    return CollectionCard(
+      cover: t.cover,
+      title: t.title,
+      subtitle: t.displayArtist,
+      size: size,
+      current: current,
+      playing: current && app.playing,
+      onOpen: () => unawaited(app.playTracks(list, start: t)),
+      onSubtitle: artist == null ? null : () => app.go(Nav('artist', artist.key)),
+      onMenu: (at) => unawaited(app.trackMenu(t, at: at, within: list)),
+    );
+  });
+
+  List<Widget> _everythingGrid(double size) {
+    final pins = app.prefs.list('pins');
+    final pinnedAlbums = pins.where((p) => p.startsWith('album:')).map((p) => app.index.albumByKey[p.substring(6)]).whereType<AlbumGroup>().toList();
+    final playlists = _playlists();
+    final top = <Widget Function()>[
+      () => _likedCard(size),
+      for (final p in playlists) () => _playlistCard(app, p, size),
+      for (final a in pinnedAlbums) () => albumCard(app, a, size),
+    ];
+    return [
+      _grid(top.length, size, (i) => top[i]()),
+      SliverToBoxAdapter(child: SectionHeader(tr('Albumy'), padding: const EdgeInsets.fromLTRB(Sp.l, Sp.l, Sp.s, Sp.xs), onMore: () => app.replaceRoute(const Nav('library', 'albums')))),
+      _albumGrid(_albums().take(30).toList(), size),
+    ];
   }
 
   Widget _albumGrid(List<AlbumGroup> list, double size) =>
@@ -1998,7 +2039,7 @@ class SettingsPage extends StatelessWidget {
   ];
 
   List<Widget> _about() => [
-    _row('Mytify', tr('Wersja {0}', ['0.29.6']), icon: Icons.info_outline_rounded),
+    _row('Mytify', tr('Wersja {0}', ['0.29.7']), icon: Icons.info_outline_rounded),
     _row(tr('Autor'), tr('Mateusz Kanik'), icon: Icons.person_outline_rounded),
     _row(
       tr('Strona'),
