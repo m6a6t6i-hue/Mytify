@@ -586,7 +586,7 @@ impl Ingest {
                 b[1],
                 &encode::Outputs {
                     flac: (!mp3_only).then_some(partial.as_path()),
-                    mp3: if mp3_only { Some(partial.as_path()) } else { mp3_out.as_ref().map(pending_audio).as_deref() },
+                    mp3: if mp3_only { Some(partial.as_path()) } else { mp3_out.as_ref().map(|p| pending_audio(p)).as_deref() },
                     mp3_kbps: kbps,
                     restore: restore.clone(),
                     progress: Some(&self.signals.part),
@@ -972,7 +972,7 @@ impl Ingest {
                 let out = dest.join(format!("{name}.flac"));
                 let partial = pending_audio(&out);
                 let mp3_out = mp3.then(|| dest.join("MP3").join(format!("{name}.mp3")));
-                let e = encode::encode(&temp, 0, samples, &encode::Outputs { flac: Some(&partial), mp3: mp3_out.as_ref().map(pending_audio).as_deref(), mp3_kbps: 192, restore: Default::default(), progress: None }, &self.signals.stop)?;
+                let e = encode::encode(&temp, 0, samples, &encode::Outputs { flac: Some(&partial), mp3: mp3_out.as_ref().map(|p| pending_audio(p)).as_deref(), mp3_kbps: 192, restore: Default::default(), progress: None }, &self.signals.stop)?;
                 made.push((out.clone(), mp3_out, e.loudness));
                 tags.push(TagInfo::from_request(v, "Ukryty utwór", None, 0, n as u32));
                 self.state.lock().unwrap().files.push(out.to_string_lossy().into_owned());
@@ -1031,7 +1031,7 @@ impl Ingest {
             let out = dest.join(format!("{name}.flac"));
             let partial = pending_audio(&out);
             let mp3_out = mp3.then(|| dest.join("MP3").join(format!("{name}.mp3")));
-            let e = encode::encode(&temp, 0, samples, &encode::Outputs { flac: Some(&partial), mp3: mp3_out.as_ref().map(pending_audio).as_deref(), mp3_kbps: 192, restore: Default::default(), progress: None }, &self.signals.stop)?;
+            let e = encode::encode(&temp, 0, samples, &encode::Outputs { flac: Some(&partial), mp3: mp3_out.as_ref().map(|p| pending_audio(p)).as_deref(), mp3_kbps: 192, restore: Default::default(), progress: None }, &self.signals.stop)?;
             std::fs::remove_file(&temp)?;
             made.push((out.clone(), mp3_out, e.loudness));
             tags.push(TagInfo::from_request(v, &titles[i], artists.get(i).map(String::as_str), track.number as u32, n as u32));

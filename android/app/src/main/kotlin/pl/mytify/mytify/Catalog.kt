@@ -1115,8 +1115,19 @@ class Catalog(private val context: Context) :
         raw: JSONObject?,
     ): String {
         val db = writableDatabase
+        var repaired = false
         db.beginTransaction()
         try {
+            if (raw != null && exists) {
+                val existing = db.rawQuery("SELECT raw FROM tracks WHERE id=?", arrayOf(hash)).use { c ->
+                    if (c.moveToFirst()) JSONObject(c.getString(0)) else null
+                }
+                if (existing != null && NasMetadata.needsRepair(existing) &&
+                    NasMetadata.mergeMissing(existing, raw)) {
+                    db.update("tracks", cv("raw" to existing.toString()), "id=?", arrayOf(hash))
+                    repaired = true
+                }
+            }
             if (raw != null && !exists) {
                 var patch = "{}"
                 var liked = 0
@@ -1149,16 +1160,68 @@ class Catalog(private val context: Context) :
                 ),
                 SQLiteDatabase.CONFLICT_REPLACE,
             )
-            if (old != null && old != hash)
-                db.execSQL(
-                    "DELETE FROM tracks WHERE id=? AND id NOT IN (SELECT track FROM locations)",
-                    arrayOf(old),
-                )
+            if (old != null && old != hash) {
+                // A recording may have been scanned before the final tags were
+                // written. If the old content is no longer anywhere, move its
+                // playlist references to the new content ID before removing it.
+                val orphan = !db.rawQuery("SELECT 1 FROM locations WHERE track=? LIMIT 1", arrayOf(old)).use { it.moveToFirst() }
+                if (orphan) {
+                    db.execSQL("UPDATE OR IGNORE playlist_tracks SET track=? WHERE track=?", arrayOf(hash, old))
+                    db.delete("playlist_tracks", "track=?", arrayOf(old))
+                    db.execSQL("DELETE FROM tracks WHERE id=?", arrayOf(old))
+                }
+            }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
-        return if (old == hash) "unchanged" else if (old != null) "updated" else if (exists) "duplicates" else "added"
+        return if (old == hash) { if (repaired) "updated" else "unchanged" } else if (old != null) "updated" else if (exists) "duplicates" else "added"
+    }
+
+    private fun rawNasTrack(id: String): JSONObject? =
+        readableDatabase.rawQuery("SELECT raw FROM tracks WHERE id=?", arrayOf(id)).use { c ->
+            if (c.moveToFirst()) JSONObject(c.getString(0)) else null
+        }
+
+    /** Retry only incomplete remote tags using a temporary local, seekable file. */
+    private fun readSmbTags(
+        d: Doc,
+        file: com.hierynomus.smbj.share.File,
+        prefix: ByteArray = ByteArray(0),
+    ): JSONObject {
+        val raw = readTags(d, SmbMediaDataSource(file, d.size, prefix))
+        checkCancel()
+        if (NasMetadata.needsRepair(raw) && d.size in 1..128L * 1024 * 1024 &&
+            context.cacheDir.usableSpace > d.size + 32L * 1024 * 1024) {
+            var temp: File? = null
+            try {
+                val suffix = d.name.substringAfterLast('.', "audio").filter { it.isLetterOrDigit() }.take(8)
+                val local = File.createTempFile("mytify-tags-", ".$suffix", context.cacheDir)
+                temp = local
+                local.outputStream().use { out ->
+                    val bytes = ByteArray(1024 * 1024)
+                    var offset = 0L
+                    while (offset < d.size) {
+                        checkCancel()
+                        val want = minOf(bytes.size.toLong(), d.size - offset).toInt()
+                        val n = file.read(bytes, offset, 0, want)
+                        check(n > 0) { "Niepełny odczyt metadanych z NAS" }
+                        out.write(bytes, 0, n)
+                        offset += n
+                    }
+                }
+                checkCancel()
+                NasMetadata.mergeMissing(raw, readTags(d.copy(uri = Uri.fromFile(local))))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("Mytify", "NAS metadata retry failed for ${d.name}", e)
+            } finally {
+                temp?.delete()
+            }
+        }
+        checkCancel()
+        return raw
     }
 
     private fun scanSmb(
@@ -1199,8 +1262,12 @@ class Catalog(private val context: Context) :
         // new and changed files: an unchanged file is never opened over the network.
         progress(0, 0, "Porównywanie z biblioteką")
         val known = HashMap<String, Triple<String, Long, Long>>()
-        readableDatabase.rawQuery("SELECT uri,track,size,modified FROM locations WHERE source=?", arrayOf(id)).use { c ->
-            while (c.moveToNext()) known[c.getString(0)] = Triple(c.getString(1), c.getLong(2), c.getLong(3))
+        val incomplete = HashSet<String>()
+        readableDatabase.rawQuery("SELECT l.uri,l.track,l.size,l.modified,t.raw FROM locations l JOIN tracks t ON t.id=l.track WHERE l.source=?", arrayOf(id)).use { c ->
+            while (c.moveToNext()) {
+                known[c.getString(0)] = Triple(c.getString(1), c.getLong(2), c.getLong(3))
+                if (NasMetadata.needsRepair(JSONObject(c.getString(4)))) incomplete.add(c.getString(1))
+            }
         }
         val ignoredUris = HashSet<String>()
         readableDatabase.rawQuery("SELECT uri FROM ignored", null).use { c -> while (c.moveToNext()) ignoredUris.add(c.getString(0)) }
@@ -1212,7 +1279,7 @@ class Catalog(private val context: Context) :
             val prior = known[u]
             when {
                 u in ignoredUris -> bump("ignored")
-                prior != null && prior.second == e.size && prior.third == e.modified -> {
+                prior != null && prior.second == e.size && prior.third == e.modified && prior.first !in incomplete -> {
                     same.add(u)
                     bump("unchanged")
                 }
@@ -1257,12 +1324,11 @@ class Catalog(private val context: Context) :
                             }
                             require(offset == e.size) { "Plik zmienił się podczas skanowania. Spróbuj ponownie." }
                             val hash = digest.digest().joinToString("") { "%02x".format(it) }
-                            val exists =
-                                readableDatabase.rawQuery("SELECT id FROM tracks WHERE id=?", arrayOf(hash)).use {
-                                    it.moveToFirst()
-                                }
+                            val existing = rawNasTrack(hash)
+                            val exists = existing != null
                             val raw =
-                                if (!exists) readTags(Doc(Uri.parse(u), e.name, e.size), SmbMediaDataSource(f, e.size, prefix))
+                                if (existing == null || NasMetadata.needsRepair(existing))
+                                    readSmbTags(Doc(Uri.parse(u), e.name, e.size), f, prefix)
                                 else null
                             Triple(hash, exists, raw)
                         }
@@ -1407,7 +1473,8 @@ class Catalog(private val context: Context) :
                     readableDatabase
                         .rawQuery("SELECT track,size,modified FROM locations WHERE uri=? AND source=?", arrayOf(u, id))
                         .use { if (it.moveToFirst()) Triple(it.getString(0), it.getLong(1), it.getLong(2)) else null }
-                if (prior != null && prior.second == e.size && prior.third == version && e.version.isNotEmpty()) {
+                if (prior != null && prior.second == e.size && prior.third == version && e.version.isNotEmpty() &&
+                    rawNasTrack(prior.first)?.let { !NasMetadata.needsRepair(it) } == true) {
                     writableDatabase.update("locations", cv("available" to 1), "uri=? AND source=?", arrayOf(u, id))
                     bump("unchanged")
                     continue
@@ -1422,7 +1489,14 @@ class Catalog(private val context: Context) :
                     readableDatabase.rawQuery("SELECT id FROM tracks WHERE id=?", arrayOf(track)).use { it.moveToFirst() }
                 if (exists) {
                     // Same place, new file version: fresh tags, likes and manual edits stay.
-                    writableDatabase.update("tracks", cv("raw" to raw.toString()), "id=?", arrayOf(track))
+                    // An incomplete read must not erase the existing valid metadata.
+                    val oldRaw = rawNasTrack(track)
+                    if (oldRaw != null && NasMetadata.needsRepair(raw)) {
+                        NasMetadata.mergeMissing(oldRaw, raw)
+                        writableDatabase.update("tracks", cv("raw" to oldRaw.toString()), "id=?", arrayOf(track))
+                    } else {
+                        writableDatabase.update("tracks", cv("raw" to raw.toString()), "id=?", arrayOf(track))
+                    }
                 }
                 bump(record(id, u, Uri.decode(e.name), track, e.size, version, prior?.first, exists, raw).let {
                     if (it == "unchanged" && prior != null) "updated" else it
@@ -1907,7 +1981,9 @@ class Catalog(private val context: Context) :
             )
         val r = MediaMetadataRetriever()
         try {
-            if (source != null) r.setDataSource(source) else r.setDataSource(context, d.uri)
+            if (source != null) r.setDataSource(source)
+            else if (d.uri.scheme == "file") r.setDataSource(d.uri.path ?: error("Brak ścieżki"))
+            else r.setDataSource(context, d.uri)
             listOf(
                     "title" to MediaMetadataRetriever.METADATA_KEY_TITLE,
                     "artist" to MediaMetadataRetriever.METADATA_KEY_ARTIST,
