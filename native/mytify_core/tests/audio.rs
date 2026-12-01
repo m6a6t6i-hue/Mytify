@@ -271,6 +271,27 @@ fn rust_player_advances_without_any_ui_polling() {
     assert_eq!(state.rendered_frames, 48000);
 }
 #[test]
+fn compact_queue_snapshot_omits_unchanged_ids_and_resyncs_after_stop() {
+    let (_source, _data, c, ids) = library();
+    let durations = c.queue_durations(&ids[..1]).unwrap();
+    assert_eq!(durations.len(), 1);
+    assert!(durations.contains_key(&ids[0]));
+    let p = Player::new(c, true, None);
+    p.command(Action::Load { ids: ids.clone(), index: 0 }).unwrap();
+    wait(&p, |s| s.queue_ids == ids);
+    let initial = p.state();
+    let (compact, same) = p.state_since(Some(initial.revision));
+    assert!(same);
+    assert!(compact.queue_ids.is_empty());
+    assert_eq!(compact.current_id, initial.current_id);
+    p.command(Action::Stop).unwrap();
+    wait(&p, |s| s.queue_ids.is_empty());
+    let (cleared, same) = p.state_since(Some(initial.revision));
+    assert!(!same);
+    assert!(cleared.queue_ids.is_empty());
+}
+
+#[test]
 fn rust_player_pause_seek_repeat_shuffle_and_stop() {
     let (_source, _data, c, ids) = library();
     let p = Player::new(c, true, None);

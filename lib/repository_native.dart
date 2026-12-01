@@ -16,7 +16,7 @@ LibraryRepository createRepository() =>
     Platform.isAndroid ? AndroidLibraryRepository() : NativeLibraryRepository();
 
 class NativeLibraryRepository extends LibraryRepository
-    implements IngestRepository, PlaylistRepository, TransferRepository {
+    implements IngestRepository, PlaylistRepository, TransferRepository, CompactAudioRepository {
   @override
   bool get receivesTransfers => false;
   @override

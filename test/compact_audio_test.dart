@@ -28,7 +28,9 @@ void main() {
     final first = AudioSnapshot.fromJson({...snapshot(), 'queueIds': List.generate(10000, (i) => '$i')});
     var previous = first;
     for (var i = 0; i < 400; i++) {
-      previous = AudioSnapshot.fromJson({...snapshot()..remove('queueIds'), 'positionMs': i * 150}, previous: previous);
+      final tick = snapshot()..remove('queueIds');
+      tick['positionMs'] = i * 150;
+      previous = AudioSnapshot.fromJson(tick, previous: previous);
       expect(identical(previous.queueIds, first.queueIds), isTrue);
     }
   });

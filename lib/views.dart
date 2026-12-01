@@ -1390,23 +1390,16 @@ class AlbumPage extends StatelessWidget {
               ),
             ),
           );
-    final rows = <Widget>[];
+    // A row descriptor is much cheaper than building every TrackRow upfront.
+    final rows = <(int?, int?)>[];
     int? lastDisc;
-    for (final t in a.tracks) {
+    for (var i = 0; i < a.tracks.length; i++) {
+      final t = a.tracks[i];
       if (multiDisc && t.discNumber != lastDisc) {
         lastDisc = t.discNumber;
-        rows.add(Padding(
-          padding: EdgeInsets.fromLTRB(desktop ? Sp.l : Sp.l, Sp.l, 0, Sp.xs),
-          child: Text(tr('Płyta {0}', [t.discNumber]), style: Txt.meta.copyWith(fontWeight: FontWeight.w600)),
-        ));
+        rows.add((null, t.discNumber));
       }
-      rows.add(TrackRow(
-        app: app,
-        track: t,
-        list: a.tracks,
-        number: t.trackNumber > 0 ? t.trackNumber : a.tracks.indexOf(t) + 1,
-        showArtist: !a.singleArtist || albumGroupingPart(t.displayArtist) != albumGroupingPart(a.artist),
-      ));
+      rows.add((i, null));
     }
     return CustomScrollView(
       key: PageStorageKey('album:$albumKey'),
@@ -1418,7 +1411,23 @@ class AlbumPage extends StatelessWidget {
           ),
         SliverPadding(
           padding: desktop ? pagePadding(app) : EdgeInsets.zero,
-          sliver: SliverList.list(children: rows),
+          sliver: SliverList.builder(
+            itemCount: rows.length,
+            itemBuilder: (context, i) {
+              final (trackIndex, disc) = rows[i];
+              if (trackIndex == null) {
+                return Padding(
+                  padding: const EdgeInsets.fromLTRB(Sp.l, Sp.l, 0, Sp.xs),
+                  child: Text(tr('Płyta {0}', [disc]), style: Txt.meta.copyWith(fontWeight: FontWeight.w600)),
+                );
+              }
+              final t = a.tracks[trackIndex];
+              return TrackRow(app: app, track: t, list: a.tracks,
+                number: t.trackNumber > 0 ? t.trackNumber : trackIndex + 1,
+                showArtist: !a.singleArtist || albumGroupingPart(t.displayArtist) != albumGroupingPart(a.artist),
+              );
+            },
+          ),
         ),
         const SliverToBoxAdapter(child: SizedBox(height: Sp.xxl)),
       ],
@@ -1623,22 +1632,40 @@ class SearchPage extends StatefulWidget {
 
 class _SearchPageState extends State<SearchPage> {
   bool allTracks = false;
+  Timer? _searchTimer;
+  String _resultQuery = '';
+  LibraryIndex? _resultIndex;
+  String? _cachedQuery;
+  List<Track> _foundTracks = const [];
+  List<AlbumGroup> _foundAlbums = const [];
+  List<ArtistGroup> _foundArtists = const [];
   LibraryScreenState get app => widget.app;
 
   @override
   void initState() {
     super.initState();
+    _resultQuery = app.query.trim();
     app.searchText.addListener(_changed);
   }
 
   @override
   void dispose() {
+    _searchTimer?.cancel();
     app.searchText.removeListener(_changed);
     super.dispose();
   }
 
   void _changed() {
-    if (mounted) setState(() => allTracks = false);
+    _searchTimer?.cancel();
+    final query = app.query.trim();
+    if (query == _resultQuery) return;
+    if (query.isEmpty) {
+      if (mounted) setState(() { _resultQuery = query; allTracks = false; });
+    } else {
+      _searchTimer = Timer(const Duration(milliseconds: 150), () {
+        if (mounted) setState(() { _resultQuery = query; allTracks = false; });
+      });
+    }
   }
 
   void _remember() => app.prefs.rememberSearch(app.query);
@@ -1680,7 +1707,7 @@ class _SearchPageState extends State<SearchPage> {
 
   Widget _results(BuildContext context) {
     final desktop = app.desktopMode;
-    final q = app.query.trim();
+    final q = _resultQuery;
     if (q.isEmpty) {
       final recent = app.prefs.list('searches');
       return ListView(
@@ -1706,9 +1733,16 @@ class _SearchPageState extends State<SearchPage> {
         ],
       );
     }
-    final tracks = app.index.searchTracks(q);
-    final albums = app.index.searchAlbums(q);
-    final artists = app.index.searchArtists(q).where((a) => a.albums.isNotEmpty || a.tracks.isNotEmpty).toList();
+    if (!identical(_resultIndex, app.index) || _cachedQuery != q) {
+      _resultIndex = app.index;
+      _cachedQuery = q;
+      _foundTracks = app.index.searchTracks(q);
+      _foundAlbums = app.index.searchAlbums(q);
+      _foundArtists = app.index.searchArtists(q).where((a) => a.albums.isNotEmpty || a.tracks.isNotEmpty).toList();
+    }
+    final tracks = _foundTracks;
+    final albums = _foundAlbums;
+    final artists = _foundArtists;
     final words = LibraryIndex.terms(q);
     final playlists = app.orderedPlaylists.where((p) => words.every(searchKey(p.name).contains)).toList();
     app.visibleList = tracks;
@@ -1736,25 +1770,27 @@ class _SearchPageState extends State<SearchPage> {
       final t = tracks.first;
       best = _best(t.cover, t.title, tr('Utwór · {0}', [t.displayArtist]), () { _remember(); unawaited(app.playTracks(tracks, start: t)); });
     }
-    return ListView(
+    return CustomScrollView(
       key: const PageStorageKey('search-results'),
-      children: [
+      slivers: [
+        SliverList.list(children: [
         if (best != null) ...[
           SectionHeader(tr('Najlepszy wynik'), padding: pad),
           best,
         ],
         if (tracks.isNotEmpty) ...[
           SectionHeader(tr('Utwory'), padding: pad, onMore: tracks.length > shown.length ? () => setState(() => allTracks = true) : null),
-          Padding(
+        ],
+        ]),
+        if (tracks.isNotEmpty)
+          SliverPadding(
             padding: desktop ? pagePadding(app) : EdgeInsets.zero,
-            child: Column(
-              children: [
-                for (final t in shown)
-                  TrackRow(app: app, track: t, list: tracks, showCover: true, showAlbum: desktop),
-              ],
+            sliver: SliverList.builder(
+              itemCount: shown.length,
+              itemBuilder: (context, i) => TrackRow(app: app, track: shown[i], list: tracks, showCover: true, showAlbum: desktop),
             ),
           ),
-        ],
+        SliverList.list(children: [
         if (albums.isNotEmpty) ...[
           SectionHeader(tr('Albumy'), padding: pad),
           _albumShelf(app, albums.take(20).toList(), card),
@@ -1785,6 +1821,7 @@ class _SearchPageState extends State<SearchPage> {
         ],
         BuyMusic(app: app, query: q),
         const SizedBox(height: Sp.xxl),
+        ]),
       ],
     );
   }

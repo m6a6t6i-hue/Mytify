@@ -20,7 +20,8 @@ class AndroidLibraryRepository extends LibraryRepository
         ShopRepository,
         SourceProbe,
         ArtistPhotoSource,
-        BackgroundScanRepository {
+        BackgroundScanRepository,
+        CompactAudioRepository {
   @override
   Future<void> probeSources() async => _call('probeSources');
   /// artist.jpg from the artists' folders on the NAS, read during the scan.

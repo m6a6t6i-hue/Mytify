@@ -228,6 +228,12 @@ abstract class BackgroundScanRepository {
   Stream<void> get scanResultOpened;
 }
 
+/// Optional compact polling protocol. Older repositories and test doubles
+/// continue to use full snapshots.
+abstract class CompactAudioRepository {
+  Future<AudioSnapshot> audioPoll(AudioSnapshot previous);
+}
+
 abstract class LibraryRepository {
   String get storageDescription;
   Future<List<Track>> load();
@@ -263,7 +269,6 @@ abstract class LibraryRepository {
   Future<void> editMetadata(List<MetadataEdit> edits);
   Future<void> resetMetadata(List<String> ids);
   Future<AudioSnapshot> audioState();
-  Future<AudioSnapshot> audioPoll(AudioSnapshot previous) => audioState();
   Future<AudioSnapshot> audioCommand(Map<String, dynamic> action);
   Future<List<AudioDevice>> audioDevices();
 

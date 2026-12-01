@@ -912,7 +912,9 @@ fn handle(app: Arc<App>, mut request: Request) -> Result<()> {
         }
         if let Some(id) = path.strip_prefix("/api/artwork/") {
             if method == Method::Get || method == Method::Head {
-                return match app.catalog.artwork_path(id) {
+                let size = parsed.query_pairs().find(|(k, _)| k == "size")
+                    .and_then(|(_, v)| v.parse::<u32>().ok()).unwrap_or(0);
+                return match app.catalog.artwork_thumbnail(id, size).or_else(|_| app.catalog.artwork_path(id)) {
                     Ok(file) => send_file(request, file, false),
                     Err(e) => send_error(request, 404, e),
                 };
@@ -1035,6 +1037,10 @@ fn send_file(request: Request, path: PathBuf, ranges: bool) -> Result<()> {
         };
         headers[0] = Header::from_bytes("Content-Type", kind).unwrap();
         // Content-addressed artwork never changes for a given hash.
+        headers.retain(|h| !h.field.equiv("Cache-Control"));
+        headers.push(Header::from_bytes("Cache-Control", "private, max-age=86400, immutable").unwrap());
+    }
+    if path.parent().is_some_and(|p| p.ends_with("artwork-thumbs")) {
         headers.retain(|h| !h.field.equiv("Cache-Control"));
         headers.push(Header::from_bytes("Cache-Control", "private, max-age=86400, immutable").unwrap());
     }

@@ -159,10 +159,12 @@ void main() {
     await tester.tap(find.text('Szukaj').last);
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).first, 'swiat');
+    await tester.pump(const Duration(milliseconds: 160));
     await tester.pumpAndSettle();
     expect(find.text('Najlepszy wynik'), findsOneWidget);
     expect(find.text('Światło'), findsWidgets);
     await tester.enterText(find.byType(TextField).first, 'zzzz');
+    await tester.pump(const Duration(milliseconds: 160));
     await tester.pumpAndSettle();
     expect(find.textContaining('Nic nie pasuje'), findsOneWidget);
     await finish(tester);

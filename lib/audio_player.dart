@@ -82,12 +82,19 @@ class NativeAudioPlayer {
   }
   Future<void> start() async {
     await _poll();
-    if (!_disposed) {
-      _timer = Timer.periodic(
-        const Duration(milliseconds: 150),
-        (_) => unawaited(_poll()),
-      );
-    }
+    _schedulePoll();
+  }
+
+  void _schedulePoll() {
+    if (_disposed) return;
+    _timer?.cancel();
+    _timer = Timer(
+      Duration(milliseconds: state.playing || state.buffering ? 150 : 500),
+      () async {
+        await _poll();
+        _schedulePoll();
+      },
+    );
   }
 
   void _accept(AudioSnapshot next) {
@@ -118,7 +125,10 @@ class NativeAudioPlayer {
     _polling = true;
     final generation = _generation;
     try {
-      final next = await repository.audioPoll(state);
+      final repo = repository;
+      final next = await (repo is CompactAudioRepository
+          ? (repo as CompactAudioRepository).audioPoll(state)
+          : repo.audioState());
       _connectionFailed = false;
       if (generation == _generation) {
         _accept(next);
@@ -143,6 +153,9 @@ class NativeAudioPlayer {
       _generation++;
       try {
         _accept(await repository.audioCommand(action));
+        if (_timer != null) {
+          _schedulePoll();
+        }
         completer.complete();
       } catch (e, st) {
         completer.completeError(e, st);

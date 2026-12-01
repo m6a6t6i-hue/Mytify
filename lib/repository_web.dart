@@ -72,7 +72,7 @@ external JSPromise<JSString> _radio(JSString action, JSString body);
 external JSPromise<JSString> _ingest(JSString body);
 
 class WebLibraryRepository extends LibraryRepository
-    implements IngestRepository, PlaylistRepository, TransferRepository, RadioRepository, ShopRepository, SourceProbe, ArtistPhotoRepository, DropImport {
+    implements IngestRepository, PlaylistRepository, TransferRepository, RadioRepository, ShopRepository, SourceProbe, ArtistPhotoRepository, DropImport, CompactAudioRepository {
   @override
   void listenForDrops(void Function(List<String> folders, List<String> files) onDrop) {
     _onDrop = ((JSString json) {

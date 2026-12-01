@@ -56,8 +56,18 @@ class CoverImage extends StatelessWidget {
         }
       }
       if (value.startsWith('http')) {
+        final uri = Uri.tryParse(value);
+        final requested = cacheWidth;
+        // The desktop server can serve small content-addressed derivatives.
+        // Leave radio logos, Android files and external artwork untouched.
+        final artwork = requested != null && requested <= 384 &&
+            uri != null && (uri.host == '127.0.0.1' || uri.host == 'localhost') &&
+            uri.path.startsWith('/api/artwork/');
+        final imageUrl = artwork
+            ? uri.replace(queryParameters: {...uri.queryParameters, 'size': requested <= 128 ? '128' : '384'}).toString()
+            : value;
         return Image.network(
-          value,
+          imageUrl,
           width: width,
           height: height,
           fit: BoxFit.cover,

@@ -775,6 +775,35 @@ impl Catalog {
         }
         Ok(path)
     }
+    /// Small immutable derivatives are generated only on demand. A short lock
+    /// keeps concurrent requests for artwork from creating a decode storm.
+    pub fn artwork_thumbnail(&self, id: &str, size: u32) -> Result<PathBuf> {
+        let original = self.artwork_path(id)?;
+        if !matches!(size, 128 | 384) { return Ok(original); }
+        let dir = self.root.join("artwork-thumbs");
+        let target = dir.join(format!("{id}-{size}.jpg"));
+        if target.is_file() { return Ok(target); }
+        static THUMB_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = THUMB_LOCK.lock().map_err(|_| anyhow!("Cache okładek jest zablokowany"))?;
+        if target.is_file() { return Ok(target); }
+        let mut reader = image::ImageReader::open(&original)?.with_guessed_format()?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(6000);
+        limits.max_image_height = Some(6000);
+        limits.max_alloc = Some(96 * 1024 * 1024);
+        reader.limits(limits);
+        let image = reader.decode()?.thumbnail(size, size).to_rgb8();
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 85).encode_image(&image)?;
+        fs::create_dir_all(&dir)?;
+        let tmp = dir.join(format!("{id}-{size}-{}.tmp", hex(getrandom_bytes()?)));
+        fs::write(&tmp, bytes)?;
+        if let Err(e) = fs::rename(&tmp, &target) {
+            let _ = fs::remove_file(&tmp);
+            if !target.is_file() { return Err(e.into()); }
+        }
+        Ok(target)
+    }
     pub fn scan(
         &self,
         request: ScanRequest,
