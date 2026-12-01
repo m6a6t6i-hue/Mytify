@@ -541,8 +541,16 @@ void main() {
     await t.tap(find.text('Wczytaj'));
     await t.pumpAndSettle();
     expect(state.appTracks.map((x) => x.title.text), ['Pierwszy', 'Drugi']);
-    // Side B holds only the second song.
-    await t.tap(find.byType(Checkbox).first);
+    // The source-cleanup checkbox defaults to on, independently of track selection.
+    expect(state.deleteSourceAfterExport, isTrue);
+    await t.tap(find.text('Usuwaj nagranie źródłowe po udanym eksporcie'));
+    await t.pumpAndSettle();
+    expect(state.deleteSourceAfterExport, isFalse);
+    await t.tap(find.text('Usuwaj nagranie źródłowe po udanym eksporcie'));
+    await t.pumpAndSettle();
+    expect(state.deleteSourceAfterExport, isTrue);
+    // Side B holds only the second song, independent of the order of controls.
+    await t.tap(find.byKey(const ValueKey('ingest-track-pick-0')));
     await t.pumpAndSettle();
     expect(state.expectedSongs.map((x) => x.title), ['Drugi']);
     await close(t);

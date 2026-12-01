@@ -897,7 +897,7 @@ class _IngestViewState extends State<IngestView> {
             children: [
               SizedBox(
                   width: 30,
-                  child: Checkbox(value: s.appTracks[i].picked, onChanged: idle ? (v) => s.pickAppTrack(i, v ?? false) : null, visualDensity: VisualDensity.compact),
+                  child: Checkbox(key: ValueKey('ingest-track-pick-$i'), value: s.appTracks[i].picked, onChanged: idle ? (v) => s.pickAppTrack(i, v ?? false) : null, visualDensity: VisualDensity.compact),
                 ),
               SizedBox(width: 26, child: Text('${i + 1}', style: Ctl.label)),
               Expanded(
