@@ -44,7 +44,9 @@ class UpdateChecker {
       final assets = item['assets'];
       if (assets is! List || !assets.any((a) =>
           a is Map && a['name'] == file && a['state'] == 'uploaded' &&
-          (a['size'] as num? ?? 0) > 0 && a['browser_download_url'] == url)) continue;
+          (a['size'] as num? ?? 0) > 0 && a['browser_download_url'] == url)) {
+        continue;
+      }
       if (best == null || compare(version, best.version) > 0) {
         best = PublishedUpdate(version, url);
       }
@@ -115,9 +117,11 @@ class _UpdateCheckRowState extends State<UpdateCheckRow> {
       try {
         await openLink(myappzDownloads, browser: true);
       } catch (_) {
-        if (mounted) ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(tr('Nie można otworzyć strony.'))),
-        );
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(tr('Nie można otworzyć strony.'))),
+          );
+        }
       }
     }
   }
