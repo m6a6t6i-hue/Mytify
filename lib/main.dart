@@ -515,6 +515,9 @@ class LibraryScreenState extends State<LibraryScreen> {
 
   // ---------------------------------------------------------------- playback
 
+  List<String>? _syncedQueueIds;
+  LibraryIndex? _syncedQueueIndex;
+
   void syncNativeAudio(AudioSnapshot state) {
     if (!mounted) return;
     if (state.buffering != _buffering) setState(() => _buffering = state.buffering);
@@ -524,6 +527,18 @@ class LibraryScreenState extends State<LibraryScreen> {
       final title = (onAir['title'] as String?)?.trim();
       if (title != null && title.isNotEmpty && state.playing) recordHeard(title, onAir['name'] as String? ?? '');
     }
+    // Position ticks must not allocate or compare thousands of track objects.
+    final sameQueue = onAir == null && identical(_syncedQueueIds, state.queueIds) &&
+        identical(_syncedQueueIndex, index);
+    if (sameQueue && queue.current?.id == state.currentId &&
+        queue.shuffled == state.shuffled && queue.repeat == state.repeat &&
+        _audioVolumeInitialized && outputDevice == state.selectedDevice &&
+        volumeAvailable == state.volumeAvailable &&
+        (adjustingVolume || (volume - state.volume).abs() <= .5)) {
+      return;
+    }
+    _syncedQueueIds = onAir == null ? state.queueIds : null;
+    _syncedQueueIndex = index;
     final items = onAir != null
         ? [radioTrack(onAir, radioLogoUri, favorite: isFavoriteStation(onAir['id'] as String? ?? ''))]
         : state.queueIds

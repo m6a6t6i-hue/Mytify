@@ -111,6 +111,12 @@ class NativeLibraryRepository extends LibraryRepository
     Map<String, dynamic>.from(await _api('/api/player/state') as Map),
   );
   @override
+  Future<AudioSnapshot> audioPoll(AudioSnapshot previous) async =>
+      AudioSnapshot.fromJson(
+        Map<String, dynamic>.from(await _api('/api/player/state?queueToken=${Uri.encodeQueryComponent(previous.queueToken ?? '')}') as Map),
+        previous: previous,
+      );
+  @override
   Future<AudioSnapshot> audioCommand(Map<String, dynamic> action) async =>
       AudioSnapshot.fromJson(
         Map<String, dynamic>.from(

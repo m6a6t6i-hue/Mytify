@@ -349,11 +349,19 @@ fn handle(app: Arc<App>, mut request: Request) -> Result<()> {
             };
         }
         if path == "/api/player/state" && method == Method::Get {
-            return send_json(
-                request,
-                200,
-                app.network.state(serde_json::to_value(app.player.state())?),
-            );
+            // The local queue is omitted only for a matching revision.
+            // Network::state replaces the entire object for a DLNA target, so
+            // that independent queue is always delivered in full.
+            let known = parsed.query_pairs().find(|(k, _)| k == "queueToken")
+                .and_then(|(_, v)| v.strip_prefix("local:").and_then(|s| s.parse::<u64>().ok()));
+            let (state, same) = app.player.state_since(known);
+            let revision = state.revision;
+            let mut value = serde_json::to_value(state)?;
+            value["queueToken"] = json!(format!("local:{revision}"));
+            if same {
+                value.as_object_mut().unwrap().remove("queueIds");
+            }
+            return send_json(request, 200, app.network.state(value));
         }
         if path == "/api/player/idle" && method == Method::Get {
             return send_json(request, 200, json!({ "idleMs": system_idle_ms() }));

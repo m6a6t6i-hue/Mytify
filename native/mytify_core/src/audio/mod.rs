@@ -284,24 +284,29 @@ impl Player {
         persist_settings(&self.root, &self.settings_io, &settings)
     }
     pub fn state(&self) -> State {
+        self.state_since(None).0
+    }
+
+    /// The revision is read under the same lock as the queue, so no queue change
+    /// can race a compact snapshot.
+    pub fn state_since(&self, known: Option<u64>) -> (State, bool) {
         let data = self.data.lock().unwrap();
+        let same = known == Some(data.revision);
         let active = self.signals.active.load(Ordering::Acquire);
         let current_id = data.ids.get(active).cloned();
         let index = data.order.iter().position(|i| *i == active).unwrap_or(0);
         let source = data.infos.get(active).cloned();
         let rate = data.output.as_ref().map(|o| o.sample_rate).unwrap_or(48000) as u64;
-        State {
+        (State {
             available: cfg!(windows) || self.test,
             playing: current_id.is_some() && !self.signals.paused.load(Ordering::Acquire),
             completed: self.signals.completed.load(Ordering::Acquire),
             buffering: current_id.is_some()
                 && !self.signals.ready.load(Ordering::Acquire)
                 && !self.signals.paused.load(Ordering::Acquire),
-            queue_ids: data
-                .order
-                .iter()
-                .filter_map(|&i| data.ids.get(i).cloned())
-                .collect(),
+            queue_ids: if same { Vec::new() } else {
+                data.order.iter().filter_map(|&i| data.ids.get(i).cloned()).collect()
+            },
             index,
             current_id,
             position_ms: self.signals.position.load(Ordering::Acquire) * 1000 / rate,
@@ -334,7 +339,7 @@ impl Player {
                     stations: data.radio_list.clone(),
                 }
             }),
-        }
+        }, same)
     }
     pub fn devices(&self) -> Result<Vec<output::Device>> {
         output::devices(self.test)

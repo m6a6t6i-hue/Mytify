@@ -15,6 +15,7 @@ class AudioSnapshot {
       pairingRequired,
       volumeAvailable;
   final List<String> queueIds;
+  final String? queueToken;
   final String? currentId, error;
   final int index, errorSerial, revision, underrunFrames, renderedFrames;
   final double volume;
@@ -38,6 +39,7 @@ class AudioSnapshot {
     this.repeat = false,
     this.shuffled = false,
     this.queueIds = const [],
+    this.queueToken,
     this.currentId,
     this.error,
     this.index = 0,
@@ -54,7 +56,7 @@ class AudioSnapshot {
     this.radio,
     this.selectedDevice = 'auto',
   });
-  factory AudioSnapshot.fromJson(Map<String, dynamic> j) => AudioSnapshot(
+  factory AudioSnapshot.fromJson(Map<String, dynamic> j, {AudioSnapshot? previous}) => AudioSnapshot(
     volumeAvailable: j['volumeAvailable'] != false,
     pairingRequired: j['pairingRequired'] == true,
     available: j['available'] == true,
@@ -63,7 +65,8 @@ class AudioSnapshot {
     buffering: j['buffering'] == true,
     repeat: j['repeat'] == true,
     shuffled: j['shuffled'] == true,
-    queueIds: (j['queueIds'] as List).cast<String>(),
+    queueIds: _queue(j, previous),
+    queueToken: j['queueToken'] as String?,
     currentId: j['currentId'] as String?,
     error: j['error'] as String?,
     index: (j['index'] as num).toInt(),
@@ -80,4 +83,28 @@ class AudioSnapshot {
     radio: j['radio'] is Map ? Map<String, dynamic>.from(j['radio'] as Map) : null,
     selectedDevice: j['selectedDevice'] as String,
   );
+}
+
+List<String> _queue(Map<String, dynamic> j, AudioSnapshot? previous) {
+  final incoming = j['queueIds'];
+  final old = previous?.queueIds;
+  if (incoming == null) {
+    if (previous != null && previous.queueToken != null &&
+        j['queueToken'] == previous.queueToken) {
+      return previous.queueIds;
+    }
+    throw const FormatException('Missing audio queue');
+  }
+  final ids = (incoming as List).cast<String>();
+  if (old != null && old.length == ids.length) {
+    var same = true;
+    for (var i = 0; i < ids.length; i++) {
+      if (old[i] != ids[i]) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return old;
+  }
+  return List<String>.unmodifiable(ids);
 }

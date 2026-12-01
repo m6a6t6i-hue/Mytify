@@ -233,6 +233,12 @@ class WebLibraryRepository extends LibraryRepository
     Map<String, dynamic>.from(await _audioApi('state', null) as Map),
   );
   @override
+  Future<AudioSnapshot> audioPoll(AudioSnapshot previous) async =>
+      AudioSnapshot.fromJson(
+        Map<String, dynamic>.from(await _audioApi('state', {'queueToken': previous.queueToken}) as Map),
+        previous: previous,
+      );
+  @override
   Future<AudioSnapshot> audioCommand(Map<String, dynamic> action) async =>
       AudioSnapshot.fromJson(
         Map<String, dynamic>.from(await _audioApi('command', action) as Map),

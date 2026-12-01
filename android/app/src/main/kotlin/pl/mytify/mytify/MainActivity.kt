@@ -428,7 +428,10 @@ class MainActivity : FlutterActivity() {
                     startScan(call.argument<String>("id"), false, r)
                 }
                 "audioDevices" -> background(r, networkWorker) { NetworkDevices.discover(this) }
-                "audioState" -> withPlayer(r) { snapshot(it) }
+                "audioState" -> withPlayer(r) {
+                    PlaybackService.instance?.snapshotCurrent(call.argument<String>("queueToken"))
+                        ?: error("Usługa odtwarzania jest niedostępna")
+                }
                 "audioLevels" -> {
                     val bands = PlaybackService.instance?.levelBands()
                     r.success(JSONObject().put("bands", bands?.let { JSONArray(it.toList()) } ?: JSONObject.NULL).toString())

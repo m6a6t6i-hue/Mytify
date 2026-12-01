@@ -118,7 +118,7 @@ class NativeAudioPlayer {
     _polling = true;
     final generation = _generation;
     try {
-      final next = await repository.audioState();
+      final next = await repository.audioPoll(state);
       _connectionFailed = false;
       if (generation == _generation) {
         _accept(next);

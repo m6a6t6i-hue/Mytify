@@ -227,6 +227,12 @@ class AndroidLibraryRepository extends LibraryRepository
   Future<AudioSnapshot> audioState() async =>
       AudioSnapshot.fromJson(_map(await _call('audioState')));
   @override
+  Future<AudioSnapshot> audioPoll(AudioSnapshot previous) async =>
+      AudioSnapshot.fromJson(
+        _map(await _call('audioState', {'queueToken': previous.queueToken})),
+        previous: previous,
+      );
+  @override
   Future<AudioSnapshot> audioCommand(Map<String, dynamic> action) async =>
       AudioSnapshot.fromJson(_map(await _call('audioCommand', action)));
   @override

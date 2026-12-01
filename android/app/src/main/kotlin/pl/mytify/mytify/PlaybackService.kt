@@ -522,10 +522,27 @@ class PlaybackService : MediaLibraryService() {
         super.onDestroy()
     }
 
-    fun snapshotCurrent(): JSONObject = snapshot(session?.player ?: error("Brak odtwarzacza"))
+    private val queueSession = java.util.UUID.randomUUID().toString()
+    private var queueVersion = 0L
+    private var cachedTimeline: androidx.media3.common.Timeline? = null
+    private var cachedPlayer: Player? = null
+    private var cachedQueue = JSONArray()
 
-    fun snapshot(p: Player): JSONObject {
+    fun snapshotCurrent(knownQueue: String? = null): JSONObject =
+        snapshot(session?.player ?: error("Brak odtwarzacza"), knownQueue)
+
+    fun snapshot(p: Player, knownQueue: String? = null): JSONObject {
         val f = (session?.player as? ExoPlayer)?.audioFormat
+        // ExoPlayer publishes immutable timelines. Other output implementations
+        // retain the full protocol until they expose the same guarantee.
+        val local = p is ExoPlayer
+        if (local && (cachedPlayer !== p || cachedTimeline !== p.currentTimeline)) {
+            cachedPlayer = p
+            cachedTimeline = p.currentTimeline
+            cachedQueue = JSONArray((0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId })
+            queueVersion++
+        }
+        val token = if (local) "$queueSession:$queueVersion" else null
         return obj(
             "available" to true,
             "playing" to p.isPlaying,
@@ -533,8 +550,8 @@ class PlaybackService : MediaLibraryService() {
             "buffering" to ((p.playbackState == Player.STATE_BUFFERING && p.playWhenReady) || reconnecting),
             "repeat" to (p.repeatMode == Player.REPEAT_MODE_ALL),
             "shuffled" to p.shuffleModeEnabled,
-            "queueIds" to
-                JSONArray((0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }),
+            "queueToken" to token,
+            "queueIds" to if (local) cachedQueue else JSONArray((0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId }),
             "currentId" to p.currentMediaItem?.mediaId,
             "index" to maxOf(0, p.currentMediaItemIndex),
             "error" to errorMessage,
@@ -593,6 +610,8 @@ class PlaybackService : MediaLibraryService() {
                     "channels" to (if (networkTarget != null) 2 else 0),
                     "testSink" to false,
                 ),
-        )
+        ).apply {
+            if (token != null && token == knownQueue) remove("queueIds")
+        }
     }
 }

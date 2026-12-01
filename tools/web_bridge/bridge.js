@@ -119,7 +119,8 @@ window.mytifyBridge = {
   },
   async audio(route,body) {
     if(!['state','devices','command','levels','idle'].includes(route)) throw new Error('Nieznana operacja odtwarzania.');
-    return JSON.stringify(await api('/api/player/'+route,route==='command'?{method:'POST',body:JSON.parse(body)}:{}));
+    const token=route==='state'?JSON.parse(body)?.queueToken:null;
+    return JSON.stringify(await api('/api/player/'+route+(token?'?queueToken='+encodeURIComponent(token):''),route==='command'?{method:'POST',body:JSON.parse(body)}:{}));
   },
   async metadata(action,argsJson) {
     const args=JSON.parse(argsJson);
