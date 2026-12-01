@@ -853,9 +853,9 @@ class LibraryScreenState extends State<LibraryScreen> {
         _libraryLoadAgain = false;
         await _loadLibraryOnce();
       } while (mounted && _libraryLoadAgain);
-    });
+    }).whenComplete(() => _libraryLoad = null);
     _libraryLoad = job;
-    return job.whenComplete(() => _libraryLoad = null);
+    return job;
   }
 
   Future<void> _loadLibraryOnce() async {

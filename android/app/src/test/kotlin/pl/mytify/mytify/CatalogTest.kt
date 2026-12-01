@@ -40,6 +40,29 @@ class CatalogTest {
         provider.put(uri,bytes);val source=catalog.addSource(listOf(uri),false);catalog.cancelled.set(false)
         val report=catalog.scan(source,explicit=true) { _,_,_-> };assertEquals(1,report.getInt("added"));return catalog.load().getJSONObject(0).getString("id")
     }
+    @Test fun deltaSeesChangesFromAnotherCatalogConnection() {
+        val id=add()
+        val first=catalog.loadDelta(null)
+        assertTrue(first.getBoolean("full"))
+        assertEquals(1,first.getJSONArray("tracks").length())
+        val token=first.getString("revision")
+        val same=catalog.loadDelta(token)
+        assertFalse(same.getBoolean("full"))
+        assertEquals(0,same.getJSONArray("tracks").length())
+        val other=Catalog(context)
+        try {
+            other.like(id,true)
+            val delta=catalog.loadDelta(token)
+            assertFalse(delta.getBoolean("full"))
+            assertEquals(1,delta.getJSONArray("tracks").length())
+            assertTrue(delta.getJSONArray("tracks").getJSONObject(0).getBoolean("liked"))
+            other.remove(id)
+            val removed=catalog.loadDelta(delta.getString("revision"))
+            assertFalse(removed.getBoolean("full"))
+            assertEquals(id,removed.getJSONArray("removed").getString(0))
+            assertTrue(catalog.loadDelta("expired:0").getBoolean("full"))
+        } finally { other.close() }
+    }
     @Test fun importUsesContentHashAndRetainsOriginal() {
         val id=add();assertEquals(sha("first audio data".toByteArray()),id);assertEquals(one,catalog.uri(id));assertEquals("first audio data",provider.files[one]!!.readText());assertEquals("one",catalog.track(id).getString("title"));assertTrue(catalog.track(id).getBoolean("available"))
     }

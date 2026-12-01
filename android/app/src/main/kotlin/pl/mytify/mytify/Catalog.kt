@@ -264,7 +264,7 @@ class Catalog(private val context: Context) :
                 }
             }
             if (full) changed = load()
-            if (rev - floor > 50000) {
+            if (full || rev - floor > 50000) {
                 db.execSQL("UPDATE ui_catalog_revision SET floor=MAX(floor,?) WHERE id=1", arrayOf(rev))
                 db.execSQL("DELETE FROM ui_catalog_dirty WHERE rev<=?", arrayOf(rev))
             }

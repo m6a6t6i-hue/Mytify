@@ -50,6 +50,34 @@ fn rescan(catalog: &Catalog) -> mytify_core::catalog::Report {
 }
 
 #[test]
+fn incremental_catalog_reads_only_changed_rows_and_reports_deletions() {
+    let (source, _data, catalog) = library();
+    copy(source.path(), "a.flac");
+    fs::copy(fixture("sample.mp3"), source.path().join("b.mp3")).unwrap();
+    scan(&catalog, source.path());
+    let (rev, full, rows, removed) = catalog.tracks_delta(None).unwrap();
+    assert!(full);
+    assert_eq!(rows.len(), 2);
+    assert!(removed.is_empty());
+    let id = rows[0].id.clone();
+    let (same, full, rows, removed) = catalog.tracks_delta(Some(rev)).unwrap();
+    assert_eq!(same, rev);
+    assert!(!full && rows.is_empty() && removed.is_empty());
+    catalog.like(&id, true).unwrap();
+    let (next, full, rows, removed) = catalog.tracks_delta(Some(rev)).unwrap();
+    assert!(next > rev);
+    assert!(!full && removed.is_empty());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, id);
+    assert!(rows[0].liked);
+    catalog.forget_track(&id).unwrap();
+    let (_, full, rows, removed) = catalog.tracks_delta(Some(next)).unwrap();
+    assert!(!full && rows.is_empty());
+    assert_eq!(removed, vec![id]);
+    assert!(catalog.tracks_delta(Some(-1)).unwrap().1);
+}
+
+#[test]
 fn reads_real_formats_unicode_and_embedded_cover() {
     let (source, _data, catalog) = library();
     for ext in ["flac", "mp3", "m4a", "wav"] {

@@ -351,13 +351,13 @@ impl Catalog {
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
         for (id, root, state) in roots {
-            let path = Path::new(&root);
-            if !path.is_dir() && state != "offline" {
+            let online = Path::new(&root).is_dir();
+            if !online && state != "offline" {
                 self.db()?.execute(
                     "UPDATE sources SET state='offline' WHERE id=?",
                     [&id],
                 )?;
-            } else if path.is_dir() && state == "offline" {
+            } else if online && state == "offline" {
                 self.db()?.execute(
                     "UPDATE sources SET state=CASE WHEN last_scan>0 THEN 'online' ELSE 'partial' END WHERE id=?",
                     [&id],
@@ -625,7 +625,7 @@ impl Catalog {
         tx.commit()?;
         // Bound the journal, including deleted IDs. A client with an older
         // token will receive a full snapshot on its next request.
-        if rev.saturating_sub(floor) > 50000 {
+        if full || rev.saturating_sub(floor) > 50000 {
             let _ = db.execute("UPDATE ui_catalog_revision SET floor=MAX(floor,?1) WHERE id=1",[rev]);
             let _ = db.execute("DELETE FROM ui_catalog_dirty WHERE rev<=?1",[rev]);
         }
