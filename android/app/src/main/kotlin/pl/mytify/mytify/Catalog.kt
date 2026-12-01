@@ -98,6 +98,38 @@ class Catalog(private val context: Context) :
         db.enableWriteAheadLogging()
     }
 
+    private val uiCatalogSession = java.util.UUID.randomUUID().toString()
+
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        if (db.isReadOnly) return
+        // Additive tables and triggers, no user data or schema version changed.
+        val ready = db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='ui_catalog_su'", null).use { it.moveToFirst() }
+        if (ready) return
+        db.beginTransaction()
+        try {
+            for (sql in listOf(
+                "CREATE TABLE IF NOT EXISTS ui_catalog_revision(id INTEGER PRIMARY KEY CHECK(id=1),rev INTEGER NOT NULL,floor INTEGER NOT NULL)",
+                "INSERT OR IGNORE INTO ui_catalog_revision VALUES(1,0,0)",
+                "CREATE TABLE IF NOT EXISTS ui_catalog_dirty(id TEXT PRIMARY KEY,rev INTEGER NOT NULL)",
+                "CREATE INDEX IF NOT EXISTS ui_catalog_dirty_rev ON ui_catalog_dirty(rev)",
+                "CREATE TRIGGER IF NOT EXISTS ui_catalog_ti AFTER INSERT ON tracks BEGIN UPDATE ui_catalog_revision SET rev=rev+1 WHERE id=1; UPDATE ui_catalog_dirty SET rev=(SELECT rev FROM ui_catalog_revision WHERE id=1) WHERE id=NEW.id; INSERT INTO ui_catalog_dirty(id,rev) SELECT NEW.id,rev FROM ui_catalog_revision WHERE id=1 AND NOT EXISTS(SELECT 1 FROM ui_catalog_dirty WHERE id=NEW.id); END",
+                "CREATE TRIGGER IF NOT EXISTS ui_catalog_tu AFTER UPDATE ON tracks BEGIN UPDATE ui_catalog_revision SET rev=rev+1 WHERE id=1; UPDATE ui_catalog_dirty SET rev=(SELECT rev FROM ui_catalog_revision WHERE id=1) WHERE id=NEW.id; INSERT INTO ui_catalog_dirty(id,rev) SELECT NEW.id,rev FROM ui_catalog_revision WHERE id=1 AND NOT EXISTS(SELECT 1 FROM ui_catalog_dirty WHERE id=NEW.id); END",
+                "CREATE TRIGGER IF NOT EXISTS ui_catalog_td AFTER DELETE ON tracks BEGIN UPDATE ui_catalog_revision SET rev=rev+1 WHERE id=1; UPDATE ui_catalog_dirty SET rev=(SELECT rev FROM ui_catalog_revision WHERE id=1) WHERE id=OLD.id; INSERT INTO ui_catalog_dirty(id,rev) SELECT OLD.id,rev FROM ui_catalog_revision WHERE id=1 AND NOT EXISTS(SELECT 1 FROM ui_catalog_dirty WHERE id=OLD.id); END",
+                "CREATE TRIGGER IF NOT EXISTS ui_catalog_li AFTER INSERT ON locations BEGIN UPDATE ui_catalog_revision SET rev=rev+1 WHERE id=1; UPDATE ui_catalog_dirty SET rev=(SELECT rev FROM ui_catalog_revision WHERE id=1) WHERE id=NEW.track; INSERT INTO ui_catalog_dirty(id,rev) SELECT NEW.track,rev FROM ui_catalog_revision WHERE id=1 AND NOT EXISTS(SELECT 1 FROM ui_catalog_dirty WHERE id=NEW.track); END",
+                "CREATE TRIGGER IF NOT EXISTS ui_catalog_ld AFTER DELETE ON locations BEGIN UPDATE ui_catalog_revision SET rev=rev+1 WHERE id=1; UPDATE ui_catalog_dirty SET rev=(SELECT rev FROM ui_catalog_revision WHERE id=1) WHERE id=OLD.track; INSERT INTO ui_catalog_dirty(id,rev) SELECT OLD.track,rev FROM ui_catalog_revision WHERE id=1 AND NOT EXISTS(SELECT 1 FROM ui_catalog_dirty WHERE id=OLD.track); END",
+                "CREATE TRIGGER IF NOT EXISTS ui_catalog_lu AFTER UPDATE ON locations WHEN OLD.track IS NOT NEW.track OR OLD.available IS NOT NEW.available OR OLD.source IS NOT NEW.source OR OLD.uri IS NOT NEW.uri BEGIN UPDATE ui_catalog_revision SET rev=rev+1 WHERE id=1; UPDATE ui_catalog_dirty SET rev=(SELECT rev FROM ui_catalog_revision WHERE id=1) WHERE id=OLD.track; INSERT INTO ui_catalog_dirty(id,rev) SELECT OLD.track,rev FROM ui_catalog_revision WHERE id=1 AND NOT EXISTS(SELECT 1 FROM ui_catalog_dirty WHERE id=OLD.track);UPDATE ui_catalog_revision SET rev=rev+1 WHERE id=1; UPDATE ui_catalog_dirty SET rev=(SELECT rev FROM ui_catalog_revision WHERE id=1) WHERE id=NEW.track; INSERT INTO ui_catalog_dirty(id,rev) SELECT NEW.track,rev FROM ui_catalog_revision WHERE id=1 AND NOT EXISTS(SELECT 1 FROM ui_catalog_dirty WHERE id=NEW.track); END",
+                "CREATE TRIGGER IF NOT EXISTS ui_catalog_lr BEFORE INSERT ON locations WHEN (SELECT track FROM locations WHERE uri=NEW.uri AND source=NEW.source) IS NOT NULL AND (SELECT track FROM locations WHERE uri=NEW.uri AND source=NEW.source) IS NOT NEW.track BEGIN UPDATE ui_catalog_revision SET rev=rev+1 WHERE id=1; UPDATE ui_catalog_dirty SET rev=(SELECT rev FROM ui_catalog_revision WHERE id=1) WHERE id=(SELECT track FROM locations WHERE uri=NEW.uri AND source=NEW.source); INSERT INTO ui_catalog_dirty(id,rev) SELECT (SELECT track FROM locations WHERE uri=NEW.uri AND source=NEW.source),rev FROM ui_catalog_revision WHERE id=1 AND NOT EXISTS(SELECT 1 FROM ui_catalog_dirty WHERE id=(SELECT track FROM locations WHERE uri=NEW.uri AND source=NEW.source)); END",
+                "CREATE TRIGGER IF NOT EXISTS ui_catalog_si AFTER INSERT ON sources BEGIN UPDATE ui_catalog_revision SET rev=rev+1,floor=rev+1 WHERE id=1; END",
+                "CREATE TRIGGER IF NOT EXISTS ui_catalog_sd AFTER DELETE ON sources BEGIN UPDATE ui_catalog_revision SET rev=rev+1,floor=rev+1 WHERE id=1; END",
+                "CREATE TRIGGER IF NOT EXISTS ui_catalog_su AFTER UPDATE ON sources WHEN OLD.kind IS NOT NEW.kind OR (OLD.state='offline') IS NOT (NEW.state='offline') BEGIN UPDATE ui_catalog_revision SET rev=rev+1,floor=rev+1 WHERE id=1; END",
+            )) db.execSQL(sql)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     private fun checkCancel() {
         if (cancelled.get()) throw CancellationException()
     }
@@ -205,6 +237,42 @@ class Catalog(private val context: Context) :
                 }
             }
         return out
+    }
+
+    fun loadDelta(token: String?): JSONObject {
+        val db = writableDatabase
+        // Use a single SQLite snapshot so the revision describes exactly
+        // the rows returned, even while the ScanService writes concurrently.
+        db.beginTransactionNonExclusive()
+        try {
+            val (rev, floor) = db.rawQuery("SELECT rev,floor FROM ui_catalog_revision WHERE id=1", null).use {
+                check(it.moveToFirst())
+                it.getLong(0) to it.getLong(1)
+            }
+            val known = token?.takeIf { it.startsWith("$uiCatalogSession:") }?.substringAfter(':')?.toLongOrNull()
+            var full = known == null || known < floor || known > rev
+            var changed = JSONArray()
+            val removed = JSONArray()
+            if (!full) {
+                val ids = db.rawQuery("SELECT id FROM ui_catalog_dirty WHERE rev>? ORDER BY rev LIMIT 129", arrayOf(known.toString())).use { c ->
+                    buildList { while (c.moveToNext()) add(c.getString(0)) }
+                }
+                full = ids.size > 128
+                if (!full) for (id in ids) {
+                    val row = load(id)
+                    if (row.length() == 0) removed.put(id) else changed.put(row.getJSONObject(0))
+                }
+            }
+            if (full) changed = load()
+            if (rev - floor > 50000) {
+                db.execSQL("UPDATE ui_catalog_revision SET floor=MAX(floor,?) WHERE id=1", arrayOf(rev))
+                db.execSQL("DELETE FROM ui_catalog_dirty WHERE rev<=?", arrayOf(rev))
+            }
+            db.setTransactionSuccessful()
+            return obj("revision" to "$uiCatalogSession:$rev", "full" to full, "tracks" to changed, "removed" to removed)
+        } finally {
+            db.endTransaction()
+        }
     }
 
     fun track(id: String): JSONObject =

@@ -248,6 +248,64 @@ abstract class CompactAudioRepository {
   Future<AudioSnapshot> audioPoll(AudioSnapshot previous);
 }
 
+/// Optional SQLite-backed incremental catalog protocol.
+abstract class IncrementalLibraryRepository {
+  Future<List<Track>> loadIncremental();
+}
+
+/// Applies an authoritative delta atomically; a failed/old protocol falls back
+/// to the original full load. Tokens are local to the current repository.
+class LibraryDeltaCache {
+  String? _revision;
+  List<Track> _tracks = const [];
+
+  Future<List<Track>> load(
+    Future<dynamic> Function(String?) request,
+    Future<List<Track>> Function() fallback,
+  ) async {
+    try {
+      final result = await request(_revision);
+      if (result is! Map || result['revision'] is! String ||
+          result['tracks'] is! List || result['removed'] is! List ||
+          result['full'] is! bool) {
+        throw const FormatException('Invalid catalog delta');
+      }
+      final full = result['full'] == true;
+      if (!full && _revision == null) {
+        throw const FormatException('Missing initial catalog snapshot');
+      }
+      final changed = (result['tracks'] as List)
+          .map((v) => Track.fromJson(Map<String, dynamic>.from(v as Map)))
+          .toList();
+      final removed = (result['removed'] as List).cast<String>();
+      final revision = result['revision'] as String;
+      if (full) {
+        _tracks = List.unmodifiable(changed);
+      } else if (changed.isNotEmpty || removed.isNotEmpty) {
+        final map = {for (final t in _tracks) t.id: t};
+        for (final id in removed) {
+          map.remove(id);
+        }
+        for (final t in changed) {
+          map[t.id] = t;
+        }
+        final sorted = map.values.toList()
+          ..sort((a, b) {
+            final date = b.addedAt.compareTo(a.addedAt);
+            return date == 0 ? a.id.compareTo(b.id) : date;
+          });
+        _tracks = List.unmodifiable(sorted);
+      }
+      _revision = revision;
+      return _tracks;
+    } catch (_) {
+      _revision = null;
+      _tracks = const [];
+      return fallback();
+    }
+  }
+}
+
 abstract class LibraryRepository {
   String get storageDescription;
   Future<List<Track>> load();

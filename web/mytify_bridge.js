@@ -221,6 +221,9 @@
     async load() {
       return JSON.stringify(await api("/api/library"));
     },
+    async loadDelta(revision) {
+      return JSON.stringify(await api("/api/library/delta?revision=" + encodeURIComponent(revision)));
+    },
     async sources() {
       return JSON.stringify(await api("/api/sources"));
     },

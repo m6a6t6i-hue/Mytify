@@ -161,6 +161,7 @@ window.mytifyBridge = {
     throw new Error('Nieznana operacja radia.');
   },
   async load() { return JSON.stringify(await api('/api/library')); },
+  async loadDelta(revision) { return JSON.stringify(await api('/api/library/delta?revision='+encodeURIComponent(revision))); },
   async sources() { return JSON.stringify(await api('/api/sources')); },
   async search(query) { return JSON.stringify(await api('/api/search?q=' + encodeURIComponent(query))); },
   async importAudio(folder) {

@@ -16,7 +16,7 @@ LibraryRepository createRepository() =>
     Platform.isAndroid ? AndroidLibraryRepository() : NativeLibraryRepository();
 
 class NativeLibraryRepository extends LibraryRepository
-    implements IngestRepository, PlaylistRepository, TransferRepository, CompactAudioRepository {
+    implements IngestRepository, PlaylistRepository, TransferRepository, CompactAudioRepository, IncrementalLibraryRepository {
   @override
   bool get receivesTransfers => false;
   @override
@@ -208,6 +208,11 @@ class NativeLibraryRepository extends LibraryRepository
     return value;
   }
 
+  final _delta = LibraryDeltaCache();
+  @override
+  Future<List<Track>> loadIncremental() => _delta.load(
+    (revision) => _api('/api/library/delta?revision=${Uri.encodeQueryComponent(revision ?? '')}'), load,
+  );
   @override
   Future<List<Track>> load() async => ((await _api('/api/library')) as List)
       .map((j) => Track.fromJson(Map<String, dynamic>.from(j as Map)))

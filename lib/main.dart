@@ -848,7 +848,7 @@ class LibraryScreenState extends State<LibraryScreen> {
       _libraryLoadAgain = true;
       return active;
     }
-    final job = Future<void>(() async {
+    final job = Future<void>.microtask(() async {
       do {
         _libraryLoadAgain = false;
         await _loadLibraryOnce();
@@ -860,7 +860,10 @@ class LibraryScreenState extends State<LibraryScreen> {
 
   Future<void> _loadLibraryOnce() async {
     try {
-      final loaded = await repository.load();
+      final repo = repository;
+      final loaded = await (repo is IncrementalLibraryRepository
+          ? (repo as IncrementalLibraryRepository).loadIncremental()
+          : repo.load());
       final sources = await repository.sources();
       if (repository is PlaylistRepository) {
         try {

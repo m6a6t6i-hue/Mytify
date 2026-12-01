@@ -180,7 +180,9 @@ fn read_json(request: &mut Request) -> Result<Value> {
     Ok(serde_json::from_slice(&body)?)
 }
 fn encode_tracks(app: &App) -> Result<Value> {
-    let mut tracks = app.catalog.tracks()?;
+    encode_track_rows(app, app.catalog.tracks()?)
+}
+fn encode_track_rows(app: &App, mut tracks: Vec<crate::catalog::Track>) -> Result<Value> {
     for track in &mut tracks {
         if let Some(id) = track.cover.take() {
             track.cover = Some(format!(
@@ -633,6 +635,20 @@ fn handle(app: Arc<App>, mut request: Request) -> Result<()> {
                 }
             }
             return send_json(request, 200, json!({"ok": true}));
+        }
+        if path == "/api/library/delta" && method == Method::Get {
+            let known = parsed.query_pairs().find(|(k, _)| k == "revision").and_then(|(_, v)| {
+                let (session, rev) = v.split_once(':')?;
+                if session != app.token { return None; }
+                rev.parse::<i64>().ok()
+            });
+            return match app.catalog.tracks_delta(known) {
+                Ok((rev, full, changed, removed)) => send_json(request, 200, json!({
+                    "revision":format!("{}:{rev}",app.token), "full":full,
+                    "tracks":encode_track_rows(&app,changed)?, "removed":removed
+                })),
+                Err(e) => send_error(request, 500, e),
+            };
         }
         if path == "/api/library" && method == Method::Get {
             return match encode_tracks(&app) {

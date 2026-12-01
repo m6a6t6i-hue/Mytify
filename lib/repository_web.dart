@@ -13,6 +13,8 @@ import 'shop.dart';
 
 @JS('mytifyBridge.load')
 external JSPromise<JSString> _load();
+@JS('mytifyBridge.loadDelta')
+external JSPromise<JSString> _loadDelta(JSString revision);
 @JS('mytifyBridge.sources')
 external JSPromise<JSString> _sources();
 @JS('mytifyBridge.search')
@@ -72,7 +74,7 @@ external JSPromise<JSString> _radio(JSString action, JSString body);
 external JSPromise<JSString> _ingest(JSString body);
 
 class WebLibraryRepository extends LibraryRepository
-    implements IngestRepository, PlaylistRepository, TransferRepository, RadioRepository, ShopRepository, SourceProbe, ArtistPhotoRepository, DropImport, CompactAudioRepository {
+    implements IngestRepository, PlaylistRepository, TransferRepository, RadioRepository, ShopRepository, SourceProbe, ArtistPhotoRepository, DropImport, CompactAudioRepository, IncrementalLibraryRepository {
   @override
   void listenForDrops(void Function(List<String> folders, List<String> files) onDrop) {
     _onDrop = ((JSString json) {
@@ -270,6 +272,11 @@ class WebLibraryRepository extends LibraryRepository
   @override
   String get storageDescription =>
       tr('Mytify zapamięta położenie muzyki na dysku. Nie utworzy dodatkowych kopii i nie zmieni oryginałów. Katalog i polubienia zapisuje na tym komputerze.');
+  final _delta = LibraryDeltaCache();
+  @override
+  Future<List<Track>> loadIncremental() => _delta.load(
+    (revision) => () async { return jsonDecode((await _loadDelta((revision ?? '').toJS).toDart).toDart); }(), load,
+  );
   @override
   Future<List<Track>> load() async =>
       (jsonDecode((await _load().toDart).toDart) as List)

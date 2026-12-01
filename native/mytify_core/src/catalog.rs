@@ -281,6 +281,24 @@ impl Catalog {
           CREATE TABLE IF NOT EXISTS remote_playlists(source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,remote_id TEXT NOT NULL,local_id TEXT NOT NULL,server_hash TEXT NOT NULL,local_hash TEXT NOT NULL,PRIMARY KEY(source_id,remote_id));
           PRAGMA user_version=4;
           UPDATE sources SET state='partial' WHERE state='scanning';")?;
+        // Additive schema: all catalog writers, including scan/download, participate.
+        db.execute_batch(r#"CREATE TABLE IF NOT EXISTS ui_catalog_revision(id INTEGER PRIMARY KEY CHECK(id=1),rev INTEGER NOT NULL,floor INTEGER NOT NULL);
+          INSERT OR IGNORE INTO ui_catalog_revision VALUES(1,0,0);
+          CREATE TABLE IF NOT EXISTS ui_catalog_dirty(id TEXT PRIMARY KEY,rev INTEGER NOT NULL);
+          CREATE INDEX IF NOT EXISTS ui_catalog_dirty_rev ON ui_catalog_dirty(rev);
+          CREATE TRIGGER IF NOT EXISTS ui_catalog_ti AFTER INSERT ON tracks BEGIN UPDATE ui_catalog_revision SET rev=rev+1 WHERE id=1; UPDATE ui_catalog_dirty SET rev=(SELECT rev FROM ui_catalog_revision WHERE id=1) WHERE id=NEW.id; INSERT INTO ui_catalog_dirty(id,rev) SELECT NEW.id,rev FROM ui_catalog_revision WHERE id=1 AND NOT EXISTS(SELECT 1 FROM ui_catalog_dirty WHERE id=NEW.id); END;
+          CREATE TRIGGER IF NOT EXISTS ui_catalog_tu AFTER UPDATE ON tracks BEGIN UPDATE ui_catalog_revision SET rev=rev+1 WHERE id=1; UPDATE ui_catalog_dirty SET rev=(SELECT rev FROM ui_catalog_revision WHERE id=1) WHERE id=NEW.id; INSERT INTO ui_catalog_dirty(id,rev) SELECT NEW.id,rev FROM ui_catalog_revision WHERE id=1 AND NOT EXISTS(SELECT 1 FROM ui_catalog_dirty WHERE id=NEW.id); END;
+          CREATE TRIGGER IF NOT EXISTS ui_catalog_td AFTER DELETE ON tracks BEGIN UPDATE ui_catalog_revision SET rev=rev+1 WHERE id=1; UPDATE ui_catalog_dirty SET rev=(SELECT rev FROM ui_catalog_revision WHERE id=1) WHERE id=OLD.id; INSERT INTO ui_catalog_dirty(id,rev) SELECT OLD.id,rev FROM ui_catalog_revision WHERE id=1 AND NOT EXISTS(SELECT 1 FROM ui_catalog_dirty WHERE id=OLD.id); END;
+          CREATE TRIGGER IF NOT EXISTS ui_catalog_li AFTER INSERT ON locations BEGIN UPDATE ui_catalog_revision SET rev=rev+1 WHERE id=1; UPDATE ui_catalog_dirty SET rev=(SELECT rev FROM ui_catalog_revision WHERE id=1) WHERE id=NEW.track_id; INSERT INTO ui_catalog_dirty(id,rev) SELECT NEW.track_id,rev FROM ui_catalog_revision WHERE id=1 AND NOT EXISTS(SELECT 1 FROM ui_catalog_dirty WHERE id=NEW.track_id); END;
+          CREATE TRIGGER IF NOT EXISTS ui_catalog_ld AFTER DELETE ON locations BEGIN UPDATE ui_catalog_revision SET rev=rev+1 WHERE id=1; UPDATE ui_catalog_dirty SET rev=(SELECT rev FROM ui_catalog_revision WHERE id=1) WHERE id=OLD.track_id; INSERT INTO ui_catalog_dirty(id,rev) SELECT OLD.track_id,rev FROM ui_catalog_revision WHERE id=1 AND NOT EXISTS(SELECT 1 FROM ui_catalog_dirty WHERE id=OLD.track_id); END;
+          CREATE TRIGGER IF NOT EXISTS ui_catalog_lu AFTER UPDATE ON locations WHEN OLD.track_id IS NOT NEW.track_id OR OLD.available IS NOT NEW.available OR OLD.source_id IS NOT NEW.source_id OR OLD.path_key IS NOT NEW.path_key OR OLD.path IS NOT NEW.path BEGIN UPDATE ui_catalog_revision SET rev=rev+1 WHERE id=1; UPDATE ui_catalog_dirty SET rev=(SELECT rev FROM ui_catalog_revision WHERE id=1) WHERE id=OLD.track_id; INSERT INTO ui_catalog_dirty(id,rev) SELECT OLD.track_id,rev FROM ui_catalog_revision WHERE id=1 AND NOT EXISTS(SELECT 1 FROM ui_catalog_dirty WHERE id=OLD.track_id);UPDATE ui_catalog_revision SET rev=rev+1 WHERE id=1; UPDATE ui_catalog_dirty SET rev=(SELECT rev FROM ui_catalog_revision WHERE id=1) WHERE id=NEW.track_id; INSERT INTO ui_catalog_dirty(id,rev) SELECT NEW.track_id,rev FROM ui_catalog_revision WHERE id=1 AND NOT EXISTS(SELECT 1 FROM ui_catalog_dirty WHERE id=NEW.track_id); END;
+          CREATE TRIGGER IF NOT EXISTS ui_catalog_lr BEFORE INSERT ON locations WHEN (SELECT track_id FROM locations WHERE path_key=NEW.path_key AND source_id=NEW.source_id) IS NOT NULL AND (SELECT track_id FROM locations WHERE path_key=NEW.path_key AND source_id=NEW.source_id) IS NOT NEW.track_id BEGIN UPDATE ui_catalog_revision SET rev=rev+1 WHERE id=1; UPDATE ui_catalog_dirty SET rev=(SELECT rev FROM ui_catalog_revision WHERE id=1) WHERE id=(SELECT track_id FROM locations WHERE path_key=NEW.path_key AND source_id=NEW.source_id); INSERT INTO ui_catalog_dirty(id,rev) SELECT (SELECT track_id FROM locations WHERE path_key=NEW.path_key AND source_id=NEW.source_id),rev FROM ui_catalog_revision WHERE id=1 AND NOT EXISTS(SELECT 1 FROM ui_catalog_dirty WHERE id=(SELECT track_id FROM locations WHERE path_key=NEW.path_key AND source_id=NEW.source_id)); END;
+          CREATE TRIGGER IF NOT EXISTS ui_catalog_si AFTER INSERT ON sources BEGIN UPDATE ui_catalog_revision SET rev=rev+1,floor=rev+1 WHERE id=1; END;
+          CREATE TRIGGER IF NOT EXISTS ui_catalog_sd AFTER DELETE ON sources BEGIN UPDATE ui_catalog_revision SET rev=rev+1,floor=rev+1 WHERE id=1; END;
+          CREATE TRIGGER IF NOT EXISTS ui_catalog_su AFTER UPDATE ON sources WHEN OLD.kind IS NOT NEW.kind OR (OLD.state IN ('online','partial','scanning')) IS NOT (NEW.state IN ('online','partial','scanning')) BEGIN UPDATE ui_catalog_revision SET rev=rev+1,floor=rev+1 WHERE id=1; END;
+          CREATE TRIGGER IF NOT EXISTS ui_catalog_mi AFTER INSERT ON metadata_overrides BEGIN UPDATE ui_catalog_revision SET rev=rev+1 WHERE id=1; UPDATE ui_catalog_dirty SET rev=(SELECT rev FROM ui_catalog_revision WHERE id=1) WHERE id=NEW.track_id; INSERT INTO ui_catalog_dirty(id,rev) SELECT NEW.track_id,rev FROM ui_catalog_revision WHERE id=1 AND NOT EXISTS(SELECT 1 FROM ui_catalog_dirty WHERE id=NEW.track_id); END;
+          CREATE TRIGGER IF NOT EXISTS ui_catalog_mu AFTER UPDATE ON metadata_overrides BEGIN UPDATE ui_catalog_revision SET rev=rev+1 WHERE id=1; UPDATE ui_catalog_dirty SET rev=(SELECT rev FROM ui_catalog_revision WHERE id=1) WHERE id=NEW.track_id; INSERT INTO ui_catalog_dirty(id,rev) SELECT NEW.track_id,rev FROM ui_catalog_revision WHERE id=1 AND NOT EXISTS(SELECT 1 FROM ui_catalog_dirty WHERE id=NEW.track_id); END;
+          CREATE TRIGGER IF NOT EXISTS ui_catalog_md AFTER DELETE ON metadata_overrides BEGIN UPDATE ui_catalog_revision SET rev=rev+1 WHERE id=1; UPDATE ui_catalog_dirty SET rev=(SELECT rev FROM ui_catalog_revision WHERE id=1) WHERE id=OLD.track_id; INSERT INTO ui_catalog_dirty(id,rev) SELECT OLD.track_id,rev FROM ui_catalog_revision WHERE id=1 AND NOT EXISTS(SELECT 1 FROM ui_catalog_dirty WHERE id=OLD.track_id); END;"#)?;
         Ok(Self {
             root,
             db: Mutex::new(db),
@@ -325,22 +343,24 @@ impl Catalog {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
     pub fn refresh_sources(&self) -> Result<()> {
-        for source in self.sources()? {
-            // Network shares are probed in the background, never while listing the library:
-            // an unreachable NAS must not freeze the UI.
-            if matches!(source.kind.as_str(), "files" | "smb" | "webdav" | "subsonic") {
-                continue;
-            }
-            let path = Path::new(&source.path);
-            if !path.is_dir() {
+        // No aggregate over all locations merely to check local roots.
+        let roots = {
+            let db = self.db()?;
+            let mut stmt = db.prepare("SELECT id,path,state FROM sources WHERE kind NOT IN ('files','smb','webdav','subsonic')")?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (id, root, state) in roots {
+            let path = Path::new(&root);
+            if !path.is_dir() && state != "offline" {
                 self.db()?.execute(
                     "UPDATE sources SET state='offline' WHERE id=?",
-                    [&source.id],
+                    [&id],
                 )?;
-            } else if source.state == "offline" {
+            } else if path.is_dir() && state == "offline" {
                 self.db()?.execute(
                     "UPDATE sources SET state=CASE WHEN last_scan>0 THEN 'online' ELSE 'partial' END WHERE id=?",
-                    [&source.id],
+                    [&id],
                 )?;
             }
         }
@@ -535,6 +555,10 @@ impl Catalog {
     pub fn tracks(&self) -> Result<Vec<Track>> {
         self.refresh_sources()?;
         let db = self.db()?;
+        Self::all_tracks(&db)
+    }
+
+    fn all_tracks(db: &Connection) -> Result<Vec<Track>> {
         let mut stmt = db.prepare(&format!("{TRACK_SELECT} GROUP BY t.id ORDER BY t.added_at DESC,t.id"))?;
         let rows = stmt.query_map([], track_row)?;
         let mut values = rows.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -552,6 +576,10 @@ impl Catalog {
     /// One track with its edits, without refreshing sources (now playing, media keys).
     pub fn track(&self, id: &str) -> Result<Option<Track>> {
         let db = self.db()?;
+        Self::one_track(&db, id)
+    }
+
+    fn one_track(db: &Connection, id: &str) -> Result<Option<Track>> {
         let mut stmt = db.prepare(&format!("{TRACK_SELECT} WHERE t.id=?1 GROUP BY t.id"))?;
         let Some(mut track) = stmt.query_map([id], track_row)?.next().transpose()? else {
             return Ok(None);
@@ -564,6 +592,46 @@ impl Catalog {
         }
         Ok(Some(track))
     }
+    /// Small deltas read only changed IDs. Source-wide changes and old tokens
+    /// take the exact existing full-snapshot path.
+    pub fn tracks_delta(&self, known: Option<i64>) -> Result<(i64, bool, Vec<Track>, Vec<String>)> {
+        self.refresh_sources()?;
+        let db = self.db()?;
+        let tx = db.unchecked_transaction()?;
+        let (rev, floor): (i64, i64) = tx.query_row("SELECT rev,floor FROM ui_catalog_revision WHERE id=1", [], |r| Ok((r.get(0)?,r.get(1)?)))?;
+        let mut full = known.is_none_or(|v| v < floor || v > rev);
+        let mut changed = Vec::new();
+        let mut removed = Vec::new();
+        if !full {
+            let ids = {
+                let mut stmt = tx.prepare("SELECT id FROM ui_catalog_dirty WHERE rev>? ORDER BY rev LIMIT 129")?;
+                let rows = stmt.query_map([known.unwrap_or(0)], |r| r.get::<_, String>(0))?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+            full = ids.len() > 128;
+            if !full {
+                for id in ids {
+                    if let Some(track) = Self::one_track(&tx, &id)? {
+                        changed.push(track);
+                    } else {
+                        removed.push(id);
+                    }
+                }
+            }
+        }
+        if full {
+            changed = Self::all_tracks(&tx)?;
+        }
+        tx.commit()?;
+        // Bound the journal, including deleted IDs. A client with an older
+        // token will receive a full snapshot on its next request.
+        if rev.saturating_sub(floor) > 50000 {
+            let _ = db.execute("UPDATE ui_catalog_revision SET floor=MAX(floor,?1) WHERE id=1",[rev]);
+            let _ = db.execute("DELETE FROM ui_catalog_dirty WHERE rev<=?1",[rev]);
+        }
+        Ok((rev, full, changed, removed))
+    }
+
     pub fn search_ids(&self, query: &str) -> Result<Vec<String>> {
         let terms: Vec<String> = search_key(query)
             .split_whitespace()

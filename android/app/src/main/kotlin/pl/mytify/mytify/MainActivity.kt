@@ -617,6 +617,7 @@ class MainActivity : FlutterActivity() {
                     background(r) {
                         when (call.method) {
                             "load" -> catalog.load()
+                            "loadDelta" -> catalog.loadDelta(call.argument<String>("revision"))
                             "artistPhotos" -> catalog.artistPhotos()
                             "sources" -> catalog.sourceList()
                             "uri" ->

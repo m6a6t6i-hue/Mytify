@@ -21,7 +21,7 @@ class AndroidLibraryRepository extends LibraryRepository
         SourceProbe,
         ArtistPhotoSource,
         BackgroundScanRepository,
-        CompactAudioRepository {
+        CompactAudioRepository, IncrementalLibraryRepository {
   @override
   Future<void> probeSources() async => _call('probeSources');
   /// artist.jpg from the artists' folders on the NAS, read during the scan.
@@ -109,6 +109,11 @@ class AndroidLibraryRepository extends LibraryRepository
   @override
   String get storageDescription =>
       tr('Wybierz folder Muzyka lub pojedyncze pliki. Mytify zapamięta dostęp i odczyta tagi oraz okładki. Nie kopiuje ani nie zmienia muzyki. Import działa także w tle; po przerwaniu możesz ponowić skan.');
+  final _delta = LibraryDeltaCache();
+  @override
+  Future<List<Track>> loadIncremental() => _delta.load(
+    (revision) => _call('loadDelta', {'revision': revision}), load,
+  );
   @override
   Future<List<Track>> load() async => (await _call('load') as List)
       .map((v) => Track.fromJson(_map(v)))
