@@ -160,6 +160,14 @@ window.mytifyBridge = {
     if(action==='logoBase'){const s=await session();return JSON.stringify(s.base+'/api/radio/logo?token='+encodeURIComponent(s.token)+'&u=');}
     throw new Error('Nieznana operacja radia.');
   },
+  async updateReleases(page) {
+    // Public releases only. Never send the local catalog session token.
+    const response = await fetch('https://api.github.com/repos/m6a6t6i-hue/Mytify/releases?per_page=100&page='+encodeURIComponent(page), {
+      cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(8000)
+    });
+    if (!response.ok) throw new Error('Release check: '+response.status);
+    return await response.text();
+  },
   async load() { return JSON.stringify(await api('/api/library')); },
   async loadDelta(revision) { return JSON.stringify(await api('/api/library/delta?revision='+encodeURIComponent(revision))); },
   async sources() { return JSON.stringify(await api('/api/sources')); },

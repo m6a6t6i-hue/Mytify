@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_version.dart';
+import 'update_check.dart';
 import 'audio_settings.dart';
 import 'cleanup.dart';
 import 'cover_tint.dart';
@@ -2091,6 +2092,7 @@ class SettingsPage extends StatelessWidget {
         icon: Icons.info_outline_rounded,
       ),
     ),
+    UpdateCheckRow(android: app.isPhone),
     _row(tr('Autor'), tr('Mateusz Kanik'), icon: Icons.person_outline_rounded),
     _row(
       tr('Strona'),

@@ -218,6 +218,13 @@
       }
       throw new Error("Nieznana operacja radia.");
     },
+    async updateReleases(page) {
+      const response = await fetch("https://api.github.com/repos/m6a6t6i-hue/Mytify/releases?per_page=100&page=" + encodeURIComponent(page), {
+        cache: "no-store", credentials: "omit", signal: AbortSignal.timeout(8000)
+      });
+      if (!response.ok) throw new Error("Release check: " + response.status);
+      return await response.text();
+    },
     async load() {
       return JSON.stringify(await api("/api/library"));
     },
