@@ -1,7 +1,7 @@
 name: mytify
 description: Lokalna biblioteka muzyki, iteracja 0.10.
 publish_to: none
-version: 0.30.9+67
+version: 0.30.10+68
 environment:
   sdk: '>=3.14.0 <4.0.0'
 dependencies:
@@ -17,6 +17,7 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
+    - pubspec.yaml
     - assets/mytify-icon.png
     - assets/mytify-badge.png
     - assets/mytify-brand.png

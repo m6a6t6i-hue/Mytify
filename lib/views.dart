@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'app_version.dart';
 import 'audio_settings.dart';
 import 'cleanup.dart';
 import 'cover_tint.dart';
@@ -2082,7 +2083,14 @@ class SettingsPage extends StatelessWidget {
   ];
 
   List<Widget> _about() => [
-    _row('Mytify', tr('Wersja {0}', ['0.29.7']), icon: Icons.info_outline_rounded),
+    FutureBuilder<String>(
+      future: AppVersion.current,
+      builder: (context, snapshot) => _row(
+        'Mytify',
+        snapshot.hasData ? tr('Wersja {0}', [snapshot.data!]) : null,
+        icon: Icons.info_outline_rounded,
+      ),
+    ),
     _row(tr('Autor'), tr('Mateusz Kanik'), icon: Icons.person_outline_rounded),
     _row(
       tr('Strona'),
