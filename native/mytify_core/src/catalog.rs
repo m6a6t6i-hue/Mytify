@@ -706,6 +706,21 @@ impl Catalog {
         }
         Ok(report)
     }
+    /// Check that all final primary files are actually registered before
+    /// any source is destroyed. An ignored path is not a successful import.
+    pub fn contains_paths(&self, files: &[PathBuf]) -> Result<bool> {
+        let db = self.db()?;
+        for file in files {
+            let key = path_key(&fs::canonicalize(file)?);
+            let found: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM locations WHERE path_key=?1 AND available=1)",
+                [&key], |r| r.get(0),
+            )?;
+            if !found { return Ok(false); }
+        }
+        Ok(true)
+    }
+
     /// Drops the library entries of files the app moved elsewhere (no file is touched).
     pub fn forget_paths(&self, files: &[PathBuf]) -> Result<()> {
         let db = self.db()?;

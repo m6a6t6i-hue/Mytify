@@ -57,6 +57,11 @@ class _IngestViewState extends State<IngestView> {
           busy: [(s.capturing || s.exporting) && s.appSource, s.ripping, (s.capturing || s.exporting) && !s.appSource],
         ),
         const SizedBox(height: Sp.xl),
+        if (s.tab != IngestState.tabCd) ...[
+          _check(tr('Usuwaj nagranie źródłowe po udanym eksporcie'), s.deleteSourceAfterExport,
+            !s.busy && !s.running ? (v) => setState(() => s.deleteSourceAfterExport = v) : null),
+          const SizedBox(height: Sp.m),
+        ],
         if (s.tab == IngestState.tabCd) ..._cd() else ..._analog(fromApp: s.appSource),
       ],
     ),

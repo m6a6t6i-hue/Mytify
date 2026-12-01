@@ -9,6 +9,7 @@ import 'main.dart';
 import 'model.dart';
 import 'widgets.dart';
 import 'l10n.dart';
+import 'ingest.dart';
 
 /// Title and artist reduced to letters and digits: "Ballada (Remastered 2011)" and
 /// "ballada" stay different on purpose, only case, accents and punctuation are ignored.
@@ -112,6 +113,7 @@ class _CleanupPageState extends State<CleanupPage> {
     final desktop = app.desktopMode;
     final duplicates = findDuplicates(app.tracks);
     final photos = app.repository is ArtistPhotoRepository;
+    final recordings = app.canDigitize && !app.isPhone;
     final albums = [
       for (final a in app.index.albums)
         if (!skipped.contains(a.key) && albumIssues(a).isNotEmpty) a,
@@ -126,6 +128,7 @@ class _CleanupPageState extends State<CleanupPage> {
             tr('Duplikaty ({0})', [duplicates.length]),
             tr('Albumy z brakami ({0})', [albums.length]),
             if (photos) tr('Zdjęcia wykonawców ({0})', [artistsWithoutPhoto(app)]),
+            if (recordings) tr('Nagrania źródłowe'),
           ],
           index: tab,
           onChanged: (v) => setState(() => tab = v),
@@ -135,8 +138,10 @@ class _CleanupPageState extends State<CleanupPage> {
           ..._duplicates(duplicates)
         else if (tab == 1)
           ..._albums(albums)
-        else if (photos)
-          ArtistPhotosPanel(app: app),
+        else if (photos && tab == 2)
+          ArtistPhotosPanel(app: app)
+        else if (recordings)
+          RecordingSourcesPanel(ingest: app.ingest),
       ],
     );
   }
@@ -234,4 +239,120 @@ class _CleanupPageState extends State<CleanupPage> {
         ),
     ];
   }
+}
+
+
+/// The list contains only Mytify's raw recordings, not exported music.
+class RecordingSourcesPanel extends StatefulWidget {
+  final IngestState ingest;
+  const RecordingSourcesPanel({super.key, required this.ingest});
+
+  @override
+  State<RecordingSourcesPanel> createState() => _RecordingSourcesPanelState();
+}
+
+class _RecordingSourcesPanelState extends State<RecordingSourcesPanel> {
+  late Future<List<Map<String, dynamic>>> _rows;
+  bool _deleting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _rows = widget.ingest.recordingSources();
+  }
+
+  String _size(num bytes) => bytes >= 1024 * 1024 * 1024
+      ? '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB'
+      : '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+
+  void _reload() => setState(() => _rows = widget.ingest.recordingSources());
+
+  Future<void> _remove(List<Map<String, dynamic>> rows) async {
+    if (_deleting || widget.ingest.running || widget.ingest.busy) return;
+    final bytes = rows.fold<num>(0, (n, r) => n + (r['bytes'] as num? ?? 0));
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(tr('Usuń nagrania źródłowe')),
+        content: Text(tr('Usunąć {0} nagrań ({1})? Wyeksportowane albumy pozostaną bez zmian. Niewyeksportowanych nagrań nie będzie można odzyskać.', [rows.length, _size(bytes)])),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tr('Anuluj'))),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: Text(tr('Usuń'))),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _deleting = true);
+    try {
+      for (final row in rows) {
+        await widget.ingest.deleteRecording(row['id'] as String);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(trMessage('$e'))));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _deleting = false);
+        _reload();
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: widget.ingest,
+    builder: (context, _) => FutureBuilder<List<Map<String, dynamic>>>(
+      future: _rows,
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return Column(children: [
+            Text(tr('Nie udało się odczytać nagrań źródłowych.')),
+            TextButton(onPressed: _reload, child: Text(tr('Spróbuj ponownie'))),
+          ]);
+        }
+        if (!snapshot.hasData) return const Center(child: CircularProgressIndicator());
+        final rows = snapshot.data!;
+        final total = rows.fold<num>(0, (n, r) => n + (r['bytes'] as num? ?? 0));
+        final busy = _deleting || widget.ingest.running || widget.ingest.busy;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(children: [
+              Expanded(child: Text(tr('Nagrania źródłowe: {0} · {1}', [rows.length, _size(total)]), style: Txt.title)),
+              IconButton(onPressed: busy ? null : _reload, tooltip: tr('Odśwież'), icon: const Icon(Icons.refresh_rounded)),
+            ]),
+            Text(tr('Lokalne pliki WAV. Usunięcie nie usuwa wyeksportowanych albumów.'), style: Txt.meta),
+            const SizedBox(height: Sp.m),
+            if (rows.isEmpty)
+              EmptyState(icon: Icons.check_circle_outline_rounded, text: tr('Brak nagrań źródłowych.'))
+            else ...[
+              OutlinedButton.icon(
+                onPressed: busy ? null : () => unawaited(_remove(rows)),
+                icon: const Icon(Icons.delete_outline_rounded),
+                label: Text(tr('Usuń wszystkie nagrania')),
+              ),
+              const SizedBox(height: Sp.m),
+              for (final row in rows)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.audio_file_outlined),
+                  title: Text((row['label'] as String?)?.trim().isNotEmpty == true ? row['label'] as String : tr('Nagranie')),
+                  subtitle: Text([
+                    _size(row['bytes'] as num? ?? 0),
+                    row['partial'] == true ? tr('Przerwane nagranie')
+                        : row['exported'] is Map ? tr('Wyeksportowane') : tr('Niewyeksportowane'),
+                  ].join(' · ')),
+                  trailing: IconButton(
+                    tooltip: tr('Usuń'),
+                    onPressed: busy ? null : () => unawaited(_remove([row])),
+                    icon: const Icon(Icons.delete_outline_rounded),
+                  ),
+                ),
+            ],
+          ],
+        );
+      },
+    ),
+  );
 }

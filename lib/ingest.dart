@@ -203,6 +203,22 @@ class IngestState extends ChangeNotifier {
   /// Albums made earlier move from the app data into the music folder layout.
   Future<void> moveStored() => _act(() => _start('move', 'relocate', {}));
 
+  Future<List<Map<String, dynamic>>> recordingSources() async =>
+      [for (final v in await api('sessions') as List) Map<String, dynamic>.from(v as Map)];
+
+  Future<void> deleteRecording(String id) async {
+    if (busy || running) throw StateError(tr('Zakończ bieżącą operację'));
+    await api('deleteRecording', {'id': id});
+    sessions = await recordingSources();
+    if (session == id) {
+      session = null;
+      waveform = null;
+      markers = [];
+      cursorMs = 0;
+    }
+    _changed();
+  }
+
   int tab = tabApp;
   Map<String, dynamic> status = const {};
   List<Map<String, dynamic>>? drives;
@@ -218,6 +234,7 @@ class IngestState extends ChangeNotifier {
 
   /// After an app recording: split by the album's lengths, tag and save without asking.
   bool autoSave = true;
+  bool deleteSourceAfterExport = true;
   bool _appRecording = false, _vinylRecording = false;
 
   /// Where the app album's description came from.
@@ -938,8 +955,17 @@ class IngestState extends ChangeNotifier {
       final imported = onImported;
       if (imported != null && artists.isNotEmpty) unawaited(imported(artists));
     }
-    // Side B continues the numbering of side A; an app album is complete in one go.
-    if (job == 'export' && !appSession) firstTrack += (status['files'] as List? ?? const []).length;
+    // Capture the source type before clearing a successfully deleted session.
+    // Side B continues the numbering of side A.
+    if (job == 'export') {
+      if (!appSource) firstTrack += (status['files'] as List? ?? const []).length;
+      if (session != null && !sessions.any((x) => x['id'] == session)) {
+        session = null;
+        waveform = null;
+        markers = [];
+        cursorMs = 0;
+      }
+    }
     // Batch: the disc was ejected; the next one is read when it appears.
     if (job == 'rip' && serial && stage == 'finished') {
       inserted = null;
@@ -1468,6 +1494,7 @@ class IngestState extends ChangeNotifier {
       if (fromApp) 'mp3Kbps': 320,
       if (endMs > 0) 'endMs': endMs,
       'id': session,
+      'deleteSource': deleteSourceAfterExport,
       'album': vinylForm.album.text,
       'artist': vinylForm.artist.text,
       'markers': markers,

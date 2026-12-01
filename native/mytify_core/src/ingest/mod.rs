@@ -218,6 +218,34 @@ impl Ingest {
         };
         Ok(self.root().join(id))
     }
+    /// Delete only the app-owned master(s), never an exported album or NAS file.
+    /// A session can contain a local export which is the only copy of the music.
+    fn delete_recording_source(&self, id: &str) -> Result<u64> {
+        let dir = self.session_path(id)?;
+        let root = self.root().canonicalize()?;
+        let canonical = dir.canonicalize()?;
+        if canonical.parent() != Some(root.as_path()) ||
+            canonical.file_name() != dir.file_name() ||
+            std::fs::symlink_metadata(&dir)?.file_type().is_symlink() {
+            bail!("Nieprawidłowa sesja nagrania");
+        }
+        let mut bytes = 0u64;
+        for name in ["master.wav", "master.wav.partial"] {
+            let path = canonical.join(name);
+            let meta = match std::fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            if !meta.file_type().is_file() {
+                bail!("Nieprawidłowy plik źródłowy");
+            }
+            std::fs::remove_file(&path)?;
+            bytes += meta.len();
+        }
+        Ok(bytes)
+    }
+
     pub fn command(&self, v: Value) -> Result<Value> {
         match v["action"].as_str().unwrap_or("") {
             "state" => Ok(self.snapshot()),
@@ -432,7 +460,7 @@ impl Ingest {
                 let mut out = Vec::new();
                 for d in std::fs::read_dir(self.root())?.flatten() {
                     let id = d.file_name().to_string_lossy().into_owned();
-                    if id.len() != 32 {
+                    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
                         continue;
                     }
                     let dir = d.path();
@@ -445,11 +473,25 @@ impl Ingest {
                             .ok()
                             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
                             .unwrap_or(json!({}));
-                        out.push(json!({"id":id,"path":path,"partial":path.extension().is_some_and(|s|s=="partial"),"rate":info.as_ref().map(|w|w.rate),"channels":info.as_ref().map(|w|w.channels),"durationMs":info.as_ref().map(|w|w.frames()*1000/w.rate as u64),"label":meta["label"],"markers":meta["markers"],"app":meta["app"],"exported":meta["exported"]}));
+                        let bytes = ["master.wav", "master.wav.partial"].iter()
+                            .filter_map(|name| std::fs::symlink_metadata(dir.join(name)).ok())
+                            .filter(|m| m.file_type().is_file()).map(|m| m.len()).sum::<u64>();
+                        out.push(json!({"id":id,"path":path,"bytes":bytes,"partial":path.extension().is_some_and(|s|s=="partial"),"rate":info.as_ref().map(|w|w.rate),"channels":info.as_ref().map(|w|w.channels),"durationMs":info.as_ref().map(|w|w.frames()*1000/w.rate as u64),"label":meta["label"],"markers":meta["markers"],"app":meta["app"],"exported":meta["exported"]}));
                     }
                 }
                 out.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
                 Ok(json!(out))
+            }
+            "deleteRecording" => {
+                // Use the same exclusive guard as recording/export, not a
+                // check-then-delete race with a concurrently starting job.
+                if self.busy.swap(true, Ordering::AcqRel) {
+                    bail!("Zakończ bieżącą operację");
+                }
+                stop_preview();
+                let result = self.delete_recording_source(v["id"].as_str().unwrap_or(""));
+                self.busy.store(false, Ordering::Release);
+                Ok(json!({"ok":true,"bytes":result?}))
             }
             "recover" => {
                 if self.busy.load(Ordering::Acquire) {
@@ -612,13 +654,20 @@ impl Ingest {
             .map(|(i, _)| TagInfo::from_request(v, &titles[i], artists.get(i).map(String::as_str), (i + first) as u32, total))
             .collect();
         self.finish_tracks(&made, tags, cover.as_deref(), ENCODING)?;
-        // The recording remembers it is in the library, so the app does not offer it again as new.
-        if !self.signals.stop.load(Ordering::Acquire) {
+        // Never discard the original after a cancelled or incomplete conversion.
+        if !self.signals.stop.load(Ordering::Acquire) && !made.is_empty() && made.len() == titles.len() {
             let meta_path = dir.join("session.json");
             if let Some(mut meta) = std::fs::read(&meta_path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
                 let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
                 meta["exported"] = json!({"at": at, "tracks": made.len(), "folder": dest.to_string_lossy()});
                 let _ = std::fs::write(&meta_path, serde_json::to_vec_pretty(&meta)?);
+            }
+            if v["deleteSource"].as_bool().unwrap_or(true) {
+                stop_preview();
+                let id = v["id"].as_str().unwrap_or("");
+                if let Err(e) = self.delete_recording_source(id) {
+                    self.state.lock().unwrap().warnings.push(format!("Nie usunięto nagrania źródłowego: {e}"));
+                }
             }
         }
         Ok(())
@@ -699,24 +748,33 @@ impl Ingest {
             let share = 1.0 / albums.len() as f64;
             self.phase(i as f64 * share, share / 2.0);
             let files = files_below(dir);
+            let mut verified = Vec::new();
             let bytes = files.iter().map(|(f, _)| std::fs::metadata(f).map(|m| m.len()).unwrap_or(0)).sum::<u64>().max(1);
             let mut copied = 0u64;
             for (from, rel) in files {
                 let to = dest.join(rel.parent().unwrap_or(Path::new(""))).join(dashed(&rel.file_name().unwrap_or_default().to_string_lossy()));
-                let name = to.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
-                if name == "cover.jpg" && to.exists() {
-                    continue;
-                }
-                let to = free_path(to);
-                copy_checked(&from, &to, |n| self.part((copied + n) as f64 / bytes as f64))?;
-                copied += std::fs::metadata(&to).map(|m| m.len()).unwrap_or(0);
+                if self.signals.stop.load(Ordering::Acquire) { return Ok(()); }
+                // Retry a previous transfer without creating a second identical copy.
+                let to = if to.is_file() && same_file_content(&from, &to)? {
+                    to
+                } else {
+                    let to = free_path(to);
+                    copy_checked(&from, &to, |n| self.part((copied + n) as f64 / bytes as f64))?;
+                    to
+                };
+                copied += std::fs::metadata(&to)?.len();
                 if is_audio(&from) && !crate::catalog::mp3_copy(&to) {
-                    old.push(from);
-                    new.push(to);
+                    old.push(from.clone());
+                    new.push(to.clone());
                 }
+                verified.push(from);
             }
             self.phase(i as f64 * share + share / 2.0, share / 2.0);
-            self.catalog.add_files(&new, |k, n| self.part(k as f64 / n.max(1) as f64))?;
+            let report = self.catalog.add_files(&new, |k, n| self.part(k as f64 / n.max(1) as f64))?;
+            if report.cancelled || !report.errors.is_empty() || !self.catalog.contains_paths(&new)? {
+                bail!("Nie potwierdzono zapisu wszystkich utworów w bibliotece: {}", report.errors.join("; "));
+            }
+            if self.signals.stop.load(Ordering::Acquire) { return Ok(()); }
             self.catalog.forget_paths(&old)?;
             // The recording notes where its album went.
             if let Some(session) = dir.parent().map(|p| p.join("session.json")).filter(|p| p.is_file()) {
@@ -727,8 +785,13 @@ impl Ingest {
                     }
                 }
             }
-            // Only the app's own copy in its data folder is removed, after the check.
-            std::fs::remove_dir_all(dir)?;
+            // Remove only verified copies, never unrelated files or partials
+            // that were not transferred. Leave the master for manual cleanup.
+            for path in verified {
+                std::fs::remove_file(path)?;
+            }
+            let _ = std::fs::remove_dir(dir.join("MP3"));
+            let _ = std::fs::remove_dir(dir);
             self.phase((i + 1) as f64 * share, 0.0);
             let _ = write_folder_covers(&self.catalog);
             let mut s = self.state.lock().unwrap();
@@ -779,12 +842,18 @@ impl Ingest {
                 if path.exists() {
                     bail!("Plik docelowy już istnieje: {}", path.display());
                 }
-                std::fs::rename(pending_audio(path), path)?;
+                let pending = pending_audio(path);
+                std::fs::OpenOptions::new().read(true).write(true).open(&pending)?.sync_all()?;
+                std::fs::rename(pending, path)?;
             }
         }
         self.step("Dodawanie do biblioteki");
         self.phase(base + half, half);
-        self.catalog.add_files(&made.iter().map(|(f, _, _)| f.clone()).collect::<Vec<_>>(), |i, n| self.part(i as f64 / n.max(1) as f64))?;
+        let files = made.iter().map(|(f, _, _)| f.clone()).collect::<Vec<_>>();
+        let report = self.catalog.add_files(&files, |i, n| self.part(i as f64 / n.max(1) as f64))?;
+        if report.cancelled || !report.errors.is_empty() || !self.catalog.contains_paths(&files)? {
+            bail!("Nie potwierdzono zapisu wszystkich utworów w bibliotece: {}", report.errors.join("; "));
+        }
         let _ = write_folder_covers(&self.catalog);
         self.phase(1.0, 0.0);
         Ok(())
@@ -1294,7 +1363,7 @@ fn files_below(dir: &Path) -> Vec<(PathBuf, PathBuf)> {
             }
         } else if p.is_dir() {
             for f in std::fs::read_dir(&p).into_iter().flatten().flatten() {
-                if f.path().is_file() {
+                if f.path().is_file() && !f.path().to_string_lossy().ends_with(".partial") {
                     out.push((f.path(), PathBuf::from(e.file_name()).join(f.file_name())));
                 }
             }
@@ -1333,17 +1402,34 @@ fn album_tags(path: &Path) -> (String, String, String) {
     (artist, t.album().map(|a| a.into_owned()).unwrap_or_default(), date)
 }
 
-/// Copies through a temporary name and checks the size before the file counts as copied.
+fn same_file_content(a: &Path, b: &Path) -> Result<bool> {
+    use sha2::{Digest, Sha256};
+    if std::fs::metadata(a)?.len() != std::fs::metadata(b)?.len() { return Ok(false); }
+    fn digest(path: &Path) -> Result<Vec<u8>> {
+        let mut input = std::fs::File::open(path)?;
+        let mut hash = Sha256::new();
+        let mut buf = vec![0u8; 1024 * 1024];
+        loop {
+            let n = input.read(&mut buf)?;
+            if n == 0 { break; }
+            hash.update(&buf[..n]);
+        }
+        Ok(hash.finalize().to_vec())
+    }
+    Ok(digest(a)? == digest(b)?)
+}
+
+/// Copies through a temporary name and verifies the contents before publication.
 /// `progress` gets the bytes copied so far.
 fn copy_checked(from: &Path, to: &Path, mut progress: impl FnMut(u64)) -> Result<()> {
     use std::io::{Read, Write};
     if let Some(dir) = to.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let partial = to.with_extension("partial");
+    let partial = to.with_extension(format!("{}.partial", hex(getrandom_bytes()?)));
     let n = {
         let mut src = std::fs::File::open(from)?;
-        let mut dst = std::fs::File::create(&partial)?;
+        let mut dst = std::fs::OpenOptions::new().write(true).create_new(true).open(&partial)?;
         let mut buf = vec![0u8; 1 << 20];
         let mut n = 0u64;
         loop {
@@ -1358,9 +1444,13 @@ fn copy_checked(from: &Path, to: &Path, mut progress: impl FnMut(u64)) -> Result
         dst.sync_all()?;
         n
     };
-    if n != std::fs::metadata(from)?.len() || std::fs::metadata(&partial)?.len() != n {
+    if n != std::fs::metadata(from)?.len() || !same_file_content(from, &partial)? {
         let _ = std::fs::remove_file(&partial);
         bail!("Kopia pliku {} jest niepełna", from.display())
+    }
+    if to.exists() {
+        let _ = std::fs::remove_file(&partial);
+        bail!("Plik docelowy już istnieje: {}", to.display());
     }
     std::fs::rename(&partial, to)?;
     Ok(())
