@@ -39,6 +39,47 @@ class MainActivity : FlutterActivity() {
     private var pickerKind = ""
     private var relinkId: String? = null
     private val importing = AtomicBoolean(false)
+    private var scanJob: ScanJob? = null
+    private var scanObserver: ScanObserver? = null
+    private fun scanBusy() = importing.get() || ScanService.active != null
+
+    private fun detachScan() {
+        scanObserver?.let { scanJob?.remove(it) }
+        scanJob = null
+        scanObserver = null
+    }
+
+    private fun observeScan(job: ScanJob, r: MethodChannel.Result) {
+        detachScan()
+        val observer = ScanObserver(
+            progress = { done, total, name -> progress(done, total, name) },
+            finished = { report, error ->
+                detachScan()
+                if (!isDestroyed) {
+                    if (error != null) r.error("mytify", error.message, null)
+                    else complete(r, report)
+                }
+            },
+        )
+        scanJob = job
+        scanObserver = observer
+        job.observe(observer)
+    }
+
+    private fun startScan(id: String?, explicit: Boolean, r: MethodChannel.Result) {
+        val job = ScanService.launch(applicationContext, id, explicit)
+        // The job does not depend on the permission result; a denial only hides notifications.
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            val prefs = getSharedPreferences("ui", MODE_PRIVATE)
+            if (!prefs.getBoolean("scanNotificationAsked", false)) {
+                prefs.edit().putBoolean("scanNotificationAsked", true).apply()
+                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 411)
+            }
+        }
+        observeScan(job, r)
+    }
     private var controller: MediaController? = null
     private var controllerFuture:
         com.google.common.util.concurrent.ListenableFuture<MediaController>? =
@@ -59,6 +100,10 @@ class MainActivity : FlutterActivity() {
                 object : EventChannel.StreamHandler {
                     override fun onListen(args: Any?, sink: EventChannel.EventSink) {
                         events = sink
+                        ScanService.active?.let { job ->
+                            val p = job.snapshot
+                            progress(p.done, p.total, p.name)
+                        }
                     }
 
                     override fun onCancel(args: Any?) {
@@ -231,13 +276,19 @@ class MainActivity : FlutterActivity() {
                             }
                         }
                 }
+                "scanRunning" -> complete(r, ScanService.active != null)
+                "attachScan" -> {
+                    val job = ScanService.active ?: ScanService.last
+                    if (job != null) observeScan(job, r)
+                    else complete(r, obj("cancelled" to true))
+                }
                 "cancel" -> {
-                    catalog.cancelled.set(true)
+                    ScanService.active?.cancel()
                     complete(r, JSONObject.NULL)
                 }
                 "import",
                 "relink" -> {
-                    check(!importing.get() && picker == null) { "Poczekaj na zakończenie importu" }
+                    check(!scanBusy() && picker == null) { "Poczekaj na zakończenie importu" }
                     pickerKind =
                         if (call.method == "relink" || call.argument<Boolean>("folder") == true)
                             "folder"
@@ -304,7 +355,7 @@ class MainActivity : FlutterActivity() {
                             "browseSource" ->
                                 NetworkSources.browse(applicationContext, id, config, args.optString("path"))
                             else -> {
-                                check(!importing.get() || id == null) { "Zaczekaj na zakończenie skanowania." }
+                                check(!scanBusy() || id == null) { "Zaczekaj na zakończenie skanowania." }
                                 obj("id" to catalog.saveNetwork(id, config)).also { changed() }
                             }
                         }
@@ -359,24 +410,13 @@ class MainActivity : FlutterActivity() {
                     r.success(null)
                 }
                 "chooseCover" -> {
-                    check(picker == null && !importing.get())
+                    check(picker == null && !scanBusy())
                     pickerKind = "cover"
                     openPicker(r, Intent(Intent.ACTION_OPEN_DOCUMENT).setType("image/*"))
                 }
                 "rescan" -> {
-                    check(picker == null && importing.compareAndSet(false, true)) {
-                        "Import już trwa"
-                    }
-                    catalog.cancelled.set(false)
-                    background(r) {
-                        try {
-                            catalog.scan(call.argument<String>("id"), progress = ::progress).also {
-                                changed()
-                            }
-                        } finally {
-                            importing.set(false)
-                        }
-                    }
+                    check(picker == null && !scanBusy()) { Lang.t("Skanowanie już trwa") }
+                    startScan(call.argument<String>("id"), false, r)
                 }
                 "audioDevices" -> background(r, networkWorker) { NetworkDevices.discover(this) }
                 "audioState" -> withPlayer(r) { snapshot(it) }
@@ -582,11 +622,13 @@ class MainActivity : FlutterActivity() {
                                 JSONObject.NULL
                             }
                             "remove" -> {
+                                check(!scanBusy()) { Lang.t("Skanowanie już trwa") }
                                 catalog.remove(call.arguments as String)
                                 changed()
                                 JSONObject.NULL
                             }
                             "forget" -> {
+                                check(!scanBusy()) { Lang.t("Skanowanie już trwa") }
                                 catalog.forget(call.arguments as String)
                                 changed()
                                 JSONObject.NULL
@@ -768,8 +810,7 @@ class MainActivity : FlutterActivity() {
             return
         }
         importing.set(true)
-        catalog.cancelled.set(false)
-        background(r) {
+        worker.execute {
             try {
                 uris.distinct().forEach { uri ->
                     try {
@@ -784,9 +825,21 @@ class MainActivity : FlutterActivity() {
                     }
                 }
                 val id = catalog.addSource(uris.distinct(), kind == "folder", relink)
-                catalog.scan(id, explicit = true, progress = ::progress).also { changed() }
-            } finally {
-                importing.set(false)
+                main.post {
+                    importing.set(false)
+                    if (!isDestroyed) {
+                        try {
+                            startScan(id, true, r)
+                        } catch (e: Exception) {
+                            r.error("mytify", e.message, null)
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                main.post {
+                    importing.set(false)
+                    if (!isDestroyed) r.error("mytify", e.message, null)
+                }
             }
         }
     }
@@ -796,7 +849,7 @@ class MainActivity : FlutterActivity() {
         libraryNotify = null
         transferScanner?.error("cancelled", "Skanowanie przerwane", null)
         transferScanner = null
-        catalog.cancelled.set(true)
+        detachScan()
         worker.shutdown()
         audioWorker.shutdown()
         networkWorker.shutdown()

@@ -18,6 +18,7 @@
         android:usesCleartextTraffic="true"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
+        <service android:name=".ScanService" android:exported="false" android:foregroundServiceType="dataSync" android:stopWithTask="false"/>
         <service android:name=".TransferService" android:exported="false" android:foregroundServiceType="dataSync"/>
         <service android:name=".DownloadService" android:exported="false" android:foregroundServiceType="dataSync"/>
         <activity

@@ -24,6 +24,8 @@ void main() {
             ],
             'import' => {'added': 2, 'duplicates': 1, 'cancelled': false},
             'rescan' => {'cancelled': true},
+            'scanRunning' => true,
+            'attachScan' => {'added': 4},
             'audioState' || 'audioCommand' => {
               'available': true,
               'playing': true,
@@ -77,6 +79,11 @@ void main() {
       true,
     );
     expect(calls.last.arguments, {'id': 'folder'});
+  });
+  test('recreated UI can attach to an ongoing native scan', () async {
+    expect(await repo.scanRunning(), true);
+    expect((await repo.attachScan((_) {})).added, 4);
+    expect(calls.last.method, 'attachScan');
   });
   test('Media3 queue and seek state', () async {
     final s = await repo.audioCommand({'action': 'seek', 'positionMs': 1200});

@@ -302,7 +302,9 @@ class LibraryScreenState extends State<LibraryScreen> {
     if (repo is! ArtistPhotoSource) return;
     try {
       final photos = await (repo as ArtistPhotoSource).artistPhotos();
-      if (mounted) setState(() => artistPhotos = photos);
+      if (mounted) setState(() => artistPhotos = {
+        for (final e in photos.entries) LibraryIndex.artistKeyOf(e.key): e.value,
+      });
     } catch (_) {
       /* photos are optional */
     }
@@ -433,6 +435,15 @@ class LibraryScreenState extends State<LibraryScreen> {
       if (p != palette || l != 'pl') applyPalette(p);
       if (mounted) setState(() {});
     }));
+    final scanRepo = repository;
+    if (scanRepo is BackgroundScanRepository) {
+      final backgroundScan = scanRepo as BackgroundScanRepository;
+      unawaited(backgroundScan.scanRunning().then((running) async {
+        if (running && mounted && !importing) {
+          await runOperation(backgroundScan.attachScan);
+        }
+      }).catchError((Object _) {}));
+    }
     unawaited(player.start());
     // NAS shares are reached while the intro plays (it waits, up to a short limit),
     // so the app opens with the real state and a first tap on a cloud track works.

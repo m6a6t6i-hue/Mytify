@@ -71,6 +71,11 @@ class CarLibraryTest {
         assertEquals(listOf(one,two,three),songs.map { CarLibrary.canonical(it.mediaId) })
         val result=library.resolve(listOf(songs[1]),0,C.TIME_UNSET);assertEquals(listOf(one,two,three),result.mediaItems.map { it.mediaId });assertEquals(1,result.startIndex)
     }
+    @Test fun typographicArtistVariantsShareAnAlbum() {
+        add(1, artist="Guns N' Roses"); add(2, artist="Guns N’ Roses")
+        val album = library.children("albums", 0, 100).single()
+        assertEquals(2, library.children(album.mediaId, 0, 100).size)
+    }
     @Test fun sameNamedAlbumsByDifferentArtistsAreSeparate() { add(1,artist="A");add(2,artist="B");assertEquals(2,library.children("albums",0,100).size) }
     @Test fun unavailableSongsAreAbsentFromBrowseAndQueue() { add(1);add(2,available=false);assertEquals(1,library.children("all",0,100).size);assertThrows(IllegalArgumentException::class.java) { library.playable(sha("song2".toByteArray())) } }
     @Test fun likedUpdatesAreVisibleWithoutRestart() { val id=add(1);assertTrue(library.children("liked",0,100).isEmpty());catalog.like(id,true);assertEquals(id,CarLibrary.canonical(library.children("liked",0,100).single().mediaId)) }

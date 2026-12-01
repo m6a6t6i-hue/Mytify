@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mytify/model.dart';
+import 'package:mytify/library_index.dart';
 
 Track track(
   String id,
@@ -17,6 +18,19 @@ Track track(
   size: 100,
 );
 void main() {
+  test('typographic apostrophes merge artists and albums without changing tags', () {
+    final a = track('a', 'Album', artist: "Guns N' Roses");
+    final b = track('b', 'Album', artist: 'Guns N’ Roses');
+    final c = track('c', 'Another album', artist: 'Guns N‘ Roses');
+    final index = LibraryIndex.build([a, b, c]);
+    expect(index.artists, hasLength(1));
+    expect(index.artists.single.albums, hasLength(2));
+    expect(index.artists.single.tracks, hasLength(3));
+    expect(a.albumKey, b.albumKey);
+    expect(b.artist, 'Guns N’ Roses');
+    expect(LibraryIndex.artistKeyOf('A-B'), isNot(LibraryIndex.artistKeyOf('AB')));
+    expect(LibraryIndex.artistKeyOf('A‑B'), LibraryIndex.artistKeyOf('A-B'));
+  });
   test(
     'screen regression: mixed title case keeps eight songs in one album',
     () {

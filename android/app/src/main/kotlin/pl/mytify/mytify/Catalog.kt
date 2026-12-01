@@ -923,7 +923,7 @@ class Catalog(private val context: Context) :
     private fun loose(s: String) = s.filter { it.isLetterOrDigit() }.lowercase()
 
     /** The app's artist key: whitespace folded, lower case (as in the Flutter library index). */
-    private fun artistKey(s: String) = s.trim().replace(Regex("\\s+"), " ").lowercase()
+    private fun artistKey(s: String) = CarLibrary.albumGroupingPart(s)
 
     private fun ensureArtistPhotos(db: SQLiteDatabase) =
         db.execSQL("CREATE TABLE IF NOT EXISTS artist_photos(key TEXT PRIMARY KEY,name TEXT NOT NULL,cover TEXT NOT NULL)")
@@ -943,7 +943,7 @@ class Catalog(private val context: Context) :
         val db = writableDatabase
         ensureArtistPhotos(db)
         val have = HashMap<String, String>()
-        db.rawQuery("SELECT key,cover FROM artist_photos", null).use { c -> while (c.moveToNext()) have[c.getString(0)] = c.getString(1) }
+        db.rawQuery("SELECT key,cover FROM artist_photos ORDER BY key", null).use { c -> while (c.moveToNext()) have[artistKey(c.getString(0))] = c.getString(1) }
         val done = HashSet<String>()
         for (path in audio) {
             checkCancel()
@@ -998,8 +998,11 @@ class Catalog(private val context: Context) :
         val out = JSONObject()
         val db = writableDatabase
         ensureArtistPhotos(db)
-        db.rawQuery("SELECT key,cover FROM artist_photos", null).use { c ->
-            while (c.moveToNext()) coverFile(c.getString(1))?.let { out.put(c.getString(0), Uri.fromFile(it).toString()) }
+        db.rawQuery("SELECT key,cover FROM artist_photos ORDER BY key", null).use { c ->
+            while (c.moveToNext()) coverFile(c.getString(1))?.let {
+                val key = artistKey(c.getString(0))
+                if (!out.has(key) || key == c.getString(0)) out.put(key, Uri.fromFile(it).toString())
+            }
         }
         return out
     }

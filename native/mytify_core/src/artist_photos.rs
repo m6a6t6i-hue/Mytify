@@ -32,6 +32,8 @@ const RETRY_MS: i64 = 14 * 24 * 3600 * 1000;
 /// Same key as the app's artist grouping: spacing folded, lower case.
 pub fn key(name: &str) -> String {
     name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+        .replace(['\u{2018}', '\u{2019}', '\u{ff07}'], "'")
+        .replace(['\u{2010}', '\u{2011}'], "-")
 }
 
 /// Comparable form of a file or folder name: letters and digits only.
@@ -141,7 +143,15 @@ impl ArtistPhotos {
         ensure(&db)?;
         let mut stmt = db.prepare("SELECT key,cover,origin FROM artist_photos WHERE cover IS NOT NULL")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, String>(1)?, r.get::<_, String>(2)?))))?;
-        Ok(rows.collect::<rusqlite::Result<BTreeMap<_, _>>>()?)
+        let mut out = BTreeMap::new();
+        for row in rows {
+            let (old, value) = row?;
+            let normalized = key(&old);
+            if old == normalized || !out.contains_key(&normalized) {
+                out.insert(normalized, value);
+            }
+        }
+        Ok(out)
     }
 
     /// Artist names of the library with the local folders their files are in.
@@ -256,7 +266,17 @@ impl ArtistPhotos {
             ensure(&db)?;
             let mut stmt = db.prepare("SELECT key,cover,origin,checked FROM artist_photos")?;
             let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, Option<String>>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?))))?;
-            rows.collect::<rusqlite::Result<HashMap<_, _>>>()?
+            {
+                let mut out = HashMap::new();
+                for row in rows {
+                    let (old, value) = row?;
+                    let normalized = key(&old);
+                    if old == normalized || !out.contains_key(&normalized) {
+                        out.insert(normalized, value);
+                    }
+                }
+                out
+            }
         };
         self.status.lock().unwrap().total = artists.len();
         // The music folder chosen for imports keeps its Plex/Jellyfin layout complete:
@@ -397,7 +417,17 @@ pub fn place_in_music_folder(catalog: &Catalog) -> Result<usize> {
         ensure(&db)?;
         let mut stmt = db.prepare("SELECT key,cover FROM artist_photos WHERE cover IS NOT NULL")?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-        rows.collect::<rusqlite::Result<_>>()?
+        {
+            let mut out = HashMap::new();
+            for row in rows {
+                let (old, value) = row?;
+                let normalized = key(&old);
+                if old == normalized || !out.contains_key(&normalized) {
+                    out.insert(normalized, value);
+                }
+            }
+            out
+        }
     };
     let mut written = 0;
     for (k, (_, dirs)) in ArtistPhotos::artists(catalog)? {
@@ -532,6 +562,8 @@ mod tests {
     fn names_and_keys() {
         assert_eq!(key("  Amorphis \u{a0}"), "amorphis");
         assert_eq!(file_name("AC/DC: Live?"), "AC_DC_ Live_");
+        assert_eq!(key("Guns N’ Roses"), key("Guns N' Roses"));
+        assert_eq!(key("A‑B"), key("A-B"));
         assert!(collaboration("Amorphis, Hellscore"));
         assert!(!collaboration("Amorphis"));
         assert!(collaboration("Various Artists"));

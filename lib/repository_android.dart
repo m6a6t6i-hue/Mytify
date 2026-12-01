@@ -19,7 +19,8 @@ class AndroidLibraryRepository extends LibraryRepository
         RadioRepository,
         ShopRepository,
         SourceProbe,
-        ArtistPhotoSource {
+        ArtistPhotoSource,
+        BackgroundScanRepository {
   @override
   Future<void> probeSources() async => _call('probeSources');
   /// artist.jpg from the artists' folders on the NAS, read during the scan.
@@ -102,7 +103,7 @@ class AndroidLibraryRepository extends LibraryRepository
 
   @override
   String get storageDescription =>
-      tr('Wybierz folder Muzyka lub pojedyncze pliki. Mytify zapamięta dostęp i odczyta tagi oraz okładki. Nie kopiuje ani nie zmienia muzyki. Duży import pozostaw otwarty; po przerwaniu możesz ponowić skan.');
+      tr('Wybierz folder Muzyka lub pojedyncze pliki. Mytify zapamięta dostęp i odczyta tagi oraz okładki. Nie kopiuje ani nie zmienia muzyki. Import działa także w tle; po przerwaniu możesz ponowić skan.');
   @override
   Future<List<Track>> load() async => (await _call('load') as List)
       .map((v) => Track.fromJson(_map(v)))
@@ -122,6 +123,11 @@ class AndroidLibraryRepository extends LibraryRepository
     String id, {
     required void Function(ImportProgress) onProgress,
   }) => _job('relink', {'id': id}, onProgress);
+  @override
+  Future<bool> scanRunning() async => await _call('scanRunning') == true;
+  @override
+  Future<ImportReport> attachScan(void Function(ImportProgress) onProgress) =>
+      _job('attachScan', null, onProgress);
   @override
   Future<void> cancelImport() async {
     await _call('cancel');

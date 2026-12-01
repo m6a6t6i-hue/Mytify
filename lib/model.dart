@@ -220,6 +220,12 @@ abstract class ArtistPhotoRepository implements ArtistPhotoSource {
   Future<String?> pickArtistPhotoFolder();
 }
 
+/// Android scan jobs can outlive the Flutter activity.
+abstract class BackgroundScanRepository {
+  Future<bool> scanRunning();
+  Future<ImportReport> attachScan(void Function(ImportProgress) onProgress);
+}
+
 abstract class LibraryRepository {
   String get storageDescription;
   Future<List<Track>> load();
@@ -414,6 +420,8 @@ List<int> suggestTrackMapping(List<Track> local, List<ReleaseSong> release) =>
 
 /// Formatting differences in tags must not split an album. Original text is retained.
 String albumGroupingPart(String text) => text
+    .replaceAll(RegExp(r'[\u2018\u2019\uff07]'), "'")
+    .replaceAll(RegExp(r'[\u2010\u2011]'), '-')
     .replaceAll(
       RegExp(
         r'[\s\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+',

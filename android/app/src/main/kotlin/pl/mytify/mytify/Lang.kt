@@ -55,6 +55,21 @@ object Lang {
             "Kopiowanie muzyki" to "Copying music",
             "Mytify · Pobieranie na telefon" to "Mytify · Downloading to the phone",
             "Wstrzymaj" to "Pause",
+            "Skanowanie biblioteki" to "Scanning library",
+            "Skanowanie zakończone" to "Scan complete",
+            "Skanowanie przerwane" to "Scan interrupted",
+            "Skanowanie zakończone z uwagami" to "Scan completed with issues",
+            "Nie udało się zeskanować biblioteki" to "Library scan failed",
+            "Przygotowanie…" to "Preparing…",
+            "Przerwij" to "Cancel",
+            "Przerywanie…" to "Cancelling…",
+            "Porównywanie z biblioteką" to "Comparing with library",
+            "Okładki" to "Artwork",
+            "Gotowe" to "Done",
+            "Dodano" to "Added",
+            "Zaktualizowano" to "Updated",
+            "Uwagi" to "Issues",
+            "Skanowanie już trwa" to "A scan is already running",
         )
 
     fun t(pl: String): String = if (code == "en") en[pl] ?: pl else pl
