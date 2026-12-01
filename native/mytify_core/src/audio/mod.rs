@@ -627,9 +627,7 @@ impl Worker {
             Action::Radio { .. } | Action::Restore { .. } => {}
             Action::Load { ids, index } => {
                 self.end_radio();
-                let tracks = self.catalog.tracks()?;
-                let by_id: std::collections::HashMap<_, _> =
-                    tracks.into_iter().map(|t| (t.id.clone(), t)).collect();
+                let by_id = self.catalog.queue_durations(&ids)?;
                 if ids.iter().any(|id| !by_id.contains_key(id)) {
                     bail!("W kolejce jest utwór spoza biblioteki. Odśwież listę.");
                 }
@@ -639,7 +637,7 @@ impl Worker {
                     data.infos = ids
                         .iter()
                         .map(|id| SourceInfo {
-                            duration_ms: by_id[id].duration_ms.max(0) as u64,
+                            duration_ms: by_id[id].max(0) as u64,
                             ..Default::default()
                         })
                         .collect();

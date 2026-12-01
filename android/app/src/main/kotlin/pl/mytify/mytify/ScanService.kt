@@ -148,6 +148,7 @@ class ScanService : Service() {
             var report: JSONObject? = null
             var error: Throwable? = null
             try {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
                 report = current.catalog.scan(current.source, current.explicit) { done, total, name ->
                     current.update(done, total, name)
                     val now = SystemClock.elapsedRealtime()

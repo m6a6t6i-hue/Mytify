@@ -515,6 +515,22 @@ impl Catalog {
         }
         Ok(())
     }
+    /// Fetch only the requested queue's durations, without rebuilding the catalog.
+    pub fn queue_durations(&self, ids: &[String]) -> Result<std::collections::HashMap<String, i64>> {
+        let db = self.db()?;
+        let mut result = std::collections::HashMap::with_capacity(ids.len());
+        for chunk in ids.chunks(500) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let mut stmt = db.prepare(&format!("SELECT id,duration_ms FROM tracks WHERE id IN ({placeholders}) AND EXISTS (SELECT 1 FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=tracks.id)"))?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            for row in rows {
+                let (id, duration) = row?;
+                result.insert(id, duration);
+            }
+        }
+        Ok(result)
+    }
+
     pub fn tracks(&self) -> Result<Vec<Track>> {
         self.refresh_sources()?;
         let db = self.db()?;

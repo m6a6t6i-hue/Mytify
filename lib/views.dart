@@ -719,7 +719,7 @@ class _LibraryPageState extends State<LibraryPage> {
   List<AlbumGroup> _albums() {
     final h = app.prefs.history;
     final s = sortFor('albums');
-    final key = Object.hash(identityHashCode(app.index), s, filterText.text, h.revision);
+    final key = Object.hash(identityHashCode(app.index), s, filterText.text, s == 'played' || s == 'plays' ? h.revision : 0);
     if (key == _albumsKey) return _albumsCache;
     final index = app.index;
     final list = filterText.text.trim().isEmpty ? List.of(index.albums) : index.searchAlbums(filterText.text);
@@ -746,7 +746,7 @@ class _LibraryPageState extends State<LibraryPage> {
     final h = app.prefs.history;
     final s = sortFor('tracks');
     final desc = descFor('tracks');
-    final key = Object.hash(identityHashCode(app.index), s, desc, filterText.text, h.revision);
+    final key = Object.hash(identityHashCode(app.index), s, desc, filterText.text, s == 'played' || s == 'plays' ? h.revision : 0);
     if (key == _tracksKey) return _tracksCache;
     final index = app.index;
     final list = filterText.text.trim().isEmpty ? List.of(index.tracks) : index.searchTracks(filterText.text);

@@ -171,10 +171,16 @@ class Catalog(private val context: Context) :
 
     fun load(id: String? = null, includeCover: Boolean = true): JSONArray {
         val out = JSONArray()
+        val coverUris = HashMap<String, String?>()
         readableDatabase
             .rawQuery(
-                "SELECT id,raw,patch,liked,added FROM tracks" +
-                    (if (id == null) " ORDER BY added DESC,id" else " WHERE id=?"),
+                "SELECT t.id,t.raw,t.patch,t.liked,t.added,COUNT(DISTINCT l.uri)," +
+                    "COALESCE(MAX(CASE WHEN l.available=1 AND COALESCE(s.state,'online')<>'offline' THEN 1 ELSE 0 END),0)," +
+                    "COALESCE(MAX(CASE WHEN l.source LIKE 'offline:%' AND l.available=1 THEN 1 ELSE 0 END),0)," +
+                    "COALESCE(MAX(CASE WHEN l.uri LIKE 'smb:%' OR l.uri LIKE 'dav:%' OR l.uri LIKE 'subsonic:%' THEN 1 ELSE 0 END),0) " +
+                    "FROM tracks t LEFT JOIN locations l ON l.track=t.id LEFT JOIN sources s ON s.id=l.source " +
+                    (if (id == null) "" else "WHERE t.id=? ") +
+                    "GROUP BY t.id" + (if (id == null) " ORDER BY t.added DESC,t.id" else ""),
                 id?.let { arrayOf(it) },
             )
             .use { c ->
@@ -186,21 +192,13 @@ class Catalog(private val context: Context) :
                         .put("liked", c.getInt(3) != 0)
                         .put("addedAt", c.getLong(4))
                         .put("edited", patch.length() > 0)
-                    readableDatabase
-                        .rawQuery(
-                            "SELECT COUNT(DISTINCT l.uri),COALESCE(MAX(CASE WHEN l.available=1 AND COALESCE(s.state,'online')<>'offline' THEN 1 ELSE 0 END),0),COALESCE(MAX(CASE WHEN l.source LIKE 'offline:%' AND l.available=1 THEN 1 ELSE 0 END),0),COALESCE(MAX(CASE WHEN l.uri LIKE 'smb:%' OR l.uri LIKE 'dav:%' OR l.uri LIKE 'subsonic:%' THEN 1 ELSE 0 END),0) FROM locations l LEFT JOIN sources s ON s.id=l.source WHERE l.track=?",
-                            arrayOf(c.getString(0)),
-                        )
-                        .use { n ->
-                            n.moveToFirst()
-                            raw.put("locationCount", n.getInt(0)).put("available", n.getInt(1) > 0)
-                                .put("offline", n.getInt(2) > 0).put("remote", n.getInt(3) > 0)
-                        }
+                    raw.put("locationCount", c.getInt(5)).put("available", c.getInt(6) > 0)
+                        .put("offline", c.getInt(7) > 0).put("remote", c.getInt(8) > 0)
                     val hash = raw.optString("cover")
                     raw.put(
                         "cover",
                         if (includeCover)
-                            coverFile(hash)?.let { Uri.fromFile(it).toString() } ?: JSONObject.NULL
+                            (if (coverUris.containsKey(hash)) coverUris[hash] else coverFile(hash)?.let { Uri.fromFile(it).toString() }.also { coverUris[hash] = it }) ?: JSONObject.NULL
                         else JSONObject.NULL,
                     )
                     out.put(raw)

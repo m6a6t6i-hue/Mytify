@@ -7,15 +7,15 @@ class AlbumGroup {
   final String key, title, artist;
   final List<Track> tracks;
   AlbumGroup(this.key, this.title, this.artist, this.tracks);
-  Track get art => tracks.where((t) => t.cover != null).firstOrNull ?? tracks.first;
-  int get addedAt => tracks.fold(0, (m, t) => t.addedAt > m ? t.addedAt : m);
-  int get durationMs => tracks.fold(0, (m, t) => m + t.durationMs);
-  bool get available => tracks.any((t) => t.available);
-  bool get playableSoon => tracks.any((t) => t.playableSoon);
-  bool get singleArtist =>
+  late final Track art = tracks.where((t) => t.cover != null).firstOrNull ?? tracks.first;
+  late final int addedAt = tracks.fold(0, (m, t) => t.addedAt > m ? t.addedAt : m);
+  late final int durationMs = tracks.fold(0, (m, t) => m + t.durationMs);
+  late final bool available = tracks.any((t) => t.available);
+  late final bool playableSoon = tracks.any((t) => t.playableSoon);
+  late final bool singleArtist =
       tracks.map((t) => albumGroupingPart(t.artist)).toSet().length <= 1;
   List<Track> get playable => tracks.where((t) => t.available).toList();
-  String get artistKey => LibraryIndex.artistKeyOf(artist);
+  late final String artistKey = LibraryIndex.artistKeyOf(artist);
   String? get quality => qualityLabel(tracks);
 }
 
@@ -24,7 +24,7 @@ class ArtistGroup {
   final List<AlbumGroup> albums = [];
   final List<Track> tracks = [];
   ArtistGroup(this.key, this.name);
-  Track? get art =>
+  late final Track? art =
       albums.map((a) => a.art).where((t) => t.cover != null).firstOrNull ??
       tracks.where((t) => t.cover != null).firstOrNull;
 }
@@ -124,6 +124,9 @@ class LibraryIndex {
   late final Map<String, String> albumNameKey = {for (final t in tracks) t.id: searchKey(t.album)};
   late final Map<String, String> albumTitleKey = {for (final a in albums) a.key: searchKey(a.title)};
   late final Map<String, String> albumArtistKey = {for (final a in albums) a.key: searchKey('${a.artist} ${a.title}')};
+  late final Map<String, String> artistNameKey = {for (final a in artists) a.key: searchKey(a.name)};
+  late final List<Track> _liked = tracks.where((t) => t.liked).toList()
+    ..sort((a, b) => titleKey[a.id]!.compareTo(titleKey[b.id]!));
 
   static List<String> terms(String query) =>
       searchKey(query).split(RegExp(r'\s+')).where((s) => s.isNotEmpty).toList();
@@ -138,18 +141,17 @@ class LibraryIndex {
     final words = terms(query);
     if (words.isEmpty) return const [];
     return albums
-        .where((a) => words.every(searchKey('${a.title} ${a.artist}').contains))
+        .where((a) => words.every(albumArtistKey[a.key]!.contains))
         .toList();
   }
 
   List<ArtistGroup> searchArtists(String query) {
     final words = terms(query);
     if (words.isEmpty) return const [];
-    return artists.where((a) => words.every(searchKey(a.name).contains)).toList();
+    return artists.where((a) => words.every(artistNameKey[a.key]!.contains)).toList();
   }
 
-  List<Track> liked() => tracks.where((t) => t.liked).toList()
-    ..sort((a, b) => searchKey(a.title).compareTo(searchKey(b.title)));
+  List<Track> liked() => List.of(_liked);
 
   List<Track> playlistTracks(MusicPlaylist p) =>
       p.ids.map((id) => byId[id]).whereType<Track>().toList();

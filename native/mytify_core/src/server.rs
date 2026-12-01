@@ -154,11 +154,12 @@ fn common_headers(content_type: &str) -> Vec<Header> {
 }
 fn send_json(request: Request, code: u16, value: Value) -> Result<()> {
     let bytes = serde_json::to_vec(&value)?;
+    let len = bytes.len();
     let response = Response::new(
         StatusCode(code),
         common_headers("application/json; charset=utf-8"),
-        Cursor::new(bytes.clone()),
-        Some(bytes.len()),
+        Cursor::new(bytes),
+        Some(len),
         None,
     );
     request.respond(response)?;
@@ -1025,6 +1026,9 @@ fn send_file(request: Request, path: PathBuf, ranges: bool) -> Result<()> {
             "application/octet-stream"
         };
         headers[0] = Header::from_bytes("Content-Type", kind).unwrap();
+        // Content-addressed artwork never changes for a given hash.
+        headers.retain(|h| !h.field.equiv("Cache-Control"));
+        headers.push(Header::from_bytes("Cache-Control", "private, max-age=86400, immutable").unwrap());
     }
     let mut start = 0;
     let mut end = length.saturating_sub(1);

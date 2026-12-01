@@ -303,9 +303,12 @@ class LibraryScreenState extends State<LibraryScreen> {
     try {
       final photos = await (repo as ArtistPhotoSource).artistPhotos();
       if (mounted) {
-        setState(() => artistPhotos = {
+        final normalized = {
           for (final e in photos.entries) LibraryIndex.artistKeyOf(e.key): e.value,
-        });
+        };
+        if (!mapEquals(artistPhotos, normalized)) {
+          setState(() => artistPhotos = normalized);
+        }
       }
     } catch (_) {
       /* photos are optional */
@@ -812,7 +815,26 @@ class LibraryScreenState extends State<LibraryScreen> {
 
   // ---------------------------------------------------------------- library
 
-  Future<void> loadLibrary() async {
+  Future<void>? _libraryLoad;
+  bool _libraryLoadAgain = false;
+
+  Future<void> loadLibrary() {
+    final active = _libraryLoad;
+    if (active != null) {
+      _libraryLoadAgain = true;
+      return active;
+    }
+    final job = Future<void>(() async {
+      do {
+        _libraryLoadAgain = false;
+        await _loadLibraryOnce();
+      } while (mounted && _libraryLoadAgain);
+    });
+    _libraryLoad = job;
+    return job.whenComplete(() => _libraryLoad = null);
+  }
+
+  Future<void> _loadLibraryOnce() async {
     try {
       final loaded = await repository.load();
       final sources = await repository.sources();
@@ -823,8 +845,21 @@ class LibraryScreenState extends State<LibraryScreen> {
           /* optional section; library stays available */
         }
       }
+      final oldIndex = index;
+      var sameTracks = loaded.length == oldIndex.tracks.length;
+      if (sameTracks) {
+        for (var i = 0; i < loaded.length; i++) {
+          if (!mapEquals(loaded[i].toJson(), oldIndex.tracks[i].toJson())) {
+            sameTracks = false;
+            break;
+          }
+        }
+      }
+      final nextIndex = sameTracks ? oldIndex : LibraryIndex.build(loaded);
       final previous = queue.current?.id;
-      queue.refresh(loaded);
+      if (!sameTracks) {
+        queue.refresh(loaded);
+      }
       if (previous != null &&
           (queue.current?.id != previous || queue.current?.available == false)) {
         playGeneration++;
@@ -833,7 +868,7 @@ class LibraryScreenState extends State<LibraryScreen> {
       }
       if (mounted) {
         setState(() {
-          index = LibraryIndex.build(loaded);
+          index = nextIndex;
           librarySources = sources;
           loading = false;
           startupError = null;
