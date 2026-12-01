@@ -170,7 +170,8 @@ pub fn hex(bytes: impl AsRef<[u8]>) -> String {
 pub fn hash_file(path: &Path) -> Result<String> {
     let mut input = BufReader::new(File::open(path)?);
     let mut hash = Sha256::new();
-    let mut buffer = [0u8; 65536];
+    // Larger sequential reads amortize SMB and filesystem round trips.
+    let mut buffer = vec![0u8; 1024 * 1024];
     loop {
         let count = input.read(&mut buffer)?;
         if count == 0 {

@@ -770,10 +770,16 @@ class _LibraryPageState extends State<LibraryPage> {
     return _tracksCache = list;
   }
 
+  Object? _artistsKey;
+  List<ArtistGroup> _artistsCache = const [];
   List<ArtistGroup> _artists() {
+    final sort = sortFor('artists');
+    final key = (app.index, sort, filterText.text);
+    if (_artistsKey == key) return _artistsCache;
     final list = app.index.artists.where((a) => a.albums.isNotEmpty && _match(a.name)).toList();
-    if (sortFor('artists') == 'albums') list.sort((a, b) => b.albums.length.compareTo(a.albums.length));
-    return list;
+    if (sort == 'albums') list.sort((a, b) => b.albums.length.compareTo(a.albums.length));
+    _artistsKey = key;
+    return _artistsCache = list;
   }
 
   List<MusicPlaylist> _playlists() {

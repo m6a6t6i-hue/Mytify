@@ -861,19 +861,11 @@ class LibraryScreenState extends State<LibraryScreen> {
         }
       }
       final oldIndex = index;
-      var sameTracks = loaded.length == oldIndex.tracks.length;
-      if (sameTracks) {
-        for (var i = 0; i < loaded.length; i++) {
-          if (!mapEquals(loaded[i].toJson(), oldIndex.tracks[i].toJson())) {
-            sameTracks = false;
-            break;
-          }
-        }
-      }
-      final nextIndex = sameTracks ? oldIndex : LibraryIndex.build(loaded);
+      final nextIndex = LibraryIndex.build(loaded, previous: oldIndex);
+      final sameTracks = identical(nextIndex, oldIndex);
       final previous = queue.current?.id;
       if (!sameTracks) {
-        queue.refresh(loaded);
+        queue.refresh(nextIndex.tracks);
       }
       if (previous != null &&
           (queue.current?.id != previous || queue.current?.available == false)) {
@@ -921,11 +913,9 @@ class LibraryScreenState extends State<LibraryScreen> {
       if (s != null) await toggleFavoriteStation(s);
       return;
     }
-    final next = !track.liked;
+    final next = !(index.byId[track.id]?.liked ?? track.liked);
     setState(() {
-      index = LibraryIndex.build([
-        for (final t in tracks) t.id == track.id ? t.withLiked(next) : t,
-      ]);
+      index = index.withLiked(track.id, next);
       queue.refresh(index.tracks);
     });
     try {

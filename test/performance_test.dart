@@ -32,6 +32,27 @@ Map<String, dynamic> raw(int i) => {
 };
 
 void main() {
+  test('unchanged catalog and unrelated album groups retain identity', () {
+    final tracks = List.generate(size, (i) => Track.fromJson(raw(i)));
+    final first = LibraryIndex.build(tracks);
+    final unchanged = LibraryIndex.build(
+      List.generate(size, (i) => Track.fromJson(raw(i))),
+      previous: first,
+    );
+    expect(identical(unchanged, first), isTrue);
+    final changed = first.withLiked(tracks[0].id, !tracks[0].liked);
+    expect(changed.byId[tracks[0].id]!.liked, !tracks[0].liked);
+    expect(first.byId[tracks[0].id]!.liked, tracks[0].liked);
+    expect(identical(first.albumByKey[tracks[12].albumKey],
+      changed.albumByKey[tracks[12].albumKey]), isTrue);
+    expect(identical(first.byId[tracks[12].id], changed.byId[tracks[12].id]), isTrue);
+    final refreshed = LibraryIndex.build(changed.tracks, previous: changed);
+    expect(identical(refreshed, changed), isTrue);
+    final rebuilt = LibraryIndex.build(changed.tracks);
+    expect(changed.albums.map((a) => a.key), rebuilt.albums.map((a) => a.key));
+    expect(changed.liked().map((t) => t.id), rebuilt.liked().map((t) => t.id));
+  });
+
   test('Index, search and sort keys stay fast with $size tracks', () {
     final tracks = List.generate(size, (i) => Track.fromJson(raw(i)));
     final watch = Stopwatch()..start();

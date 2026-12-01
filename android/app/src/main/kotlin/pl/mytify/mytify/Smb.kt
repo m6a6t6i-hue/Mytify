@@ -215,6 +215,8 @@ object Smb {
                     continue
                 }
                 throw friendly(e)
+            } catch (e: java.util.concurrent.CancellationException) {
+                throw e
             } catch (e: SourceException) {
                 throw e
             } catch (e: Exception) {
@@ -289,11 +291,37 @@ object Smb {
 }
 
 /** Random access for MediaMetadataRetriever (tags, duration, embedded cover). */
-class SmbMediaDataSource(private val file: SmbFile, private val length: Long) : MediaDataSource() {
+class SmbMediaDataSource(
+    private val file: SmbFile,
+    private val length: Long,
+    private val prefix: ByteArray = ByteArray(0),
+) : MediaDataSource() {
+    private val readAhead = ByteArray(256 * 1024)
+    private var start = -1L
+    private var count = 0
+
+    @Synchronized
     override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
-        if (position >= length) return -1
-        val n = minOf(size.toLong(), length - position).toInt()
-        return file.read(buffer, position, offset, n).let { if (it <= 0) -1 else it }
+        if (size == 0) return 0
+        if (position < 0 || position >= length) return -1
+        if (position < prefix.size) {
+            val n = minOf(size.toLong(), prefix.size - position).toInt()
+            System.arraycopy(prefix, position.toInt(), buffer, offset, n)
+            return n
+        }
+        if (size >= readAhead.size) {
+            val n = minOf(size.toLong(), length - position).toInt()
+            return file.read(buffer, position, offset, n).let { if (it <= 0) -1 else it }
+        }
+        if (position < start || position >= start + count) {
+            val n = minOf(readAhead.size.toLong(), length - position).toInt()
+            count = file.read(readAhead, position, 0, n)
+            start = position
+            if (count <= 0) return -1
+        }
+        val n = minOf(size, (start + count - position).toInt())
+        System.arraycopy(readAhead, (position - start).toInt(), buffer, offset, n)
+        return n
     }
 
     override fun getSize() = length

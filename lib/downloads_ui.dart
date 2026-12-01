@@ -25,15 +25,26 @@ class DownloadState extends ChangeNotifier {
   Map<String, dynamic> status = const {};
   Timer? _timer;
   int _active = 0;
+  bool _disposed = false;
 
-  List<Map<String, dynamic>> get items => [for (final i in status['items'] as List? ?? const []) Map<String, dynamic>.from(i as Map)];
-  Set<String> get kept => {for (final k in status['kept'] as List? ?? const []) k as String};
-  Set<String> get pending => {for (final i in items) i['id'] as String};
+  List<Map<String, dynamic>> _items = const [];
+  Set<String> _kept = const {}, _pending = const {};
+  List<Map<String, dynamic>> get items => _items;
+  Set<String> get kept => _kept;
+  Set<String> get pending => _pending;
   bool get paused => status['paused'] == true;
 
   Future<void> refresh() async {
     try {
-      status = await app.repository.downloads('status');
+      final next = await app.repository.downloads('status');
+      if (_disposed) return;
+      status = next;
+      _items = List.unmodifiable([
+        for (final i in status['items'] as List? ?? const [])
+          Map<String, dynamic>.unmodifiable(Map<String, dynamic>.from(i as Map)),
+      ]);
+      _kept = Set.unmodifiable([for (final k in status['kept'] as List? ?? const []) k as String]);
+      _pending = Set.unmodifiable(_items.map((i) => i['id'] as String));
     } catch (_) {
       return;
     }
@@ -124,6 +135,7 @@ class DownloadState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _timer?.cancel();
     super.dispose();
   }

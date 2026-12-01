@@ -70,7 +70,17 @@ class LibraryIndex {
   );
   static String artistKeyOf(String name) => albumGroupingPart(name);
 
-  factory LibraryIndex.build(List<Track> tracks) {
+  /// New snapshots reuse unchanged tracks and groups. Never mutate old lists:
+  /// existing UI routes, playback queues and cached sort results may hold them.
+  factory LibraryIndex.build(List<Track> incoming, {LibraryIndex? previous}) {
+    final tracks = <Track>[
+      for (final t in incoming)
+        if (previous?.byId[t.id] case final old? when old.sameCatalogFields(t))
+          old
+        else
+          t,
+    ];
+    if (previous != null && _sameObjects(tracks, previous.tracks)) return previous;
     final byId = {for (final t in tracks) t.id: t};
     final albumMap = <String, AlbumGroup>{};
     for (final t in tracks) {
@@ -87,8 +97,16 @@ class LibraryIndex {
           .tracks
           .add(t);
     }
-    for (final a in albumMap.values) {
+    for (final key in albumMap.keys.toList()) {
+      final a = albumMap[key]!;
+      final old = previous?.albumByKey[key];
+      // The title and artist spelling come from the first incoming track;
+      // retain the old group only if its visible identity matches too.
       a.tracks.sort(albumOrder);
+      if (old != null && old.title == a.title && old.artist == a.artist &&
+          _sameObjects(old.tracks, a.tracks)) {
+        albumMap[key] = old;
+      }
     }
     final albums = albumMap.values.toList()
       ..sort((a, b) => b.addedAt.compareTo(a.addedAt));
@@ -104,9 +122,54 @@ class LibraryIndex {
     for (final t in tracks) {
       artist(t.displayArtist).tracks.add(t);
     }
+    for (final key in artistMap.keys.toList()) {
+      final a = artistMap[key]!;
+      final old = previous?.artistByKey[key];
+      if (old != null && old.name == a.name &&
+          _sameObjects(old.albums, a.albums) && _sameObjects(old.tracks, a.tracks)) {
+        artistMap[key] = old;
+      }
+    }
     final artists = artistMap.values.toList()
       ..sort((a, b) => searchKey(a.name).compareTo(searchKey(b.name)));
     return LibraryIndex._(tracks, byId, albums, albumMap, artists, artistMap);
+  }
+
+  static bool _sameObjects<T>(List<T> a, List<T> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!identical(a[i], b[i])) return false;
+    }
+    return true;
+  }
+
+  /// A like changes only the track and its owning album/artist groups.
+  LibraryIndex withLiked(String id, bool value) {
+    final t = byId[id];
+    if (t == null || t.liked == value) return this;
+    final replacement = t.withLiked(value);
+    final album = albumByKey[t.albumKey];
+    if (album == null) return this;
+    final changedAlbum = AlbumGroup(album.key, album.title, album.artist, [
+      for (final item in album.tracks) item.id == id ? replacement : item,
+    ]);
+    final artistKeys = {artistKeyOf(t.displayArtist), album.artistKey};
+    final changedArtists = <String, ArtistGroup>{};
+    for (final key in artistKeys) {
+      final a = artistByKey[key];
+      if (a == null) continue;
+      changedArtists[key] = ArtistGroup(a.key, a.name)
+        ..albums.addAll(a.albums.map((item) => item.key == album.key ? changedAlbum : item))
+        ..tracks.addAll(a.tracks.map((item) => item.id == id ? replacement : item));
+    }
+    return LibraryIndex._(
+      [for (final item in tracks) item.id == id ? replacement : item],
+      {...byId, id: replacement},
+      [for (final item in albums) item.key == album.key ? changedAlbum : item],
+      {...albumByKey, album.key: changedAlbum},
+      [for (final item in artists) changedArtists[item.key] ?? item],
+      {...artistByKey, ...changedArtists},
+    );
   }
 
   static final empty = LibraryIndex.build(const []);

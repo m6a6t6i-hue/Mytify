@@ -121,6 +121,20 @@ class Track {
     'releaseId': releaseId,
   };
   Track withLiked(bool value) => Track.fromJson({...toJson(), 'liked': value});
+
+  /// Compare catalog fields without creating two temporary JSON maps per track.
+  bool sameCatalogFields(Track t) =>
+      identical(this, t) ||
+      id == t.id && title == t.title && artist == t.artist &&
+      album == t.album && albumArtist == t.albumArtist &&
+      fileName == t.fileName && format == t.format && size == t.size &&
+      durationMs == t.durationMs && trackNumber == t.trackNumber &&
+      discNumber == t.discNumber && sampleRate == t.sampleRate &&
+      bitDepth == t.bitDepth && addedAt == t.addedAt && cover == t.cover &&
+      liked == t.liked && available == t.available && managed == t.managed &&
+      offline == t.offline && remote == t.remote &&
+      locationCount == t.locationCount && edited == t.edited &&
+      metadataSource == t.metadataSource && releaseId == t.releaseId;
   String get displayArtist => artist.isEmpty ? tr('Nieznany wykonawca') : artist;
   String get displayAlbum => album.isEmpty ? tr('Bez albumu') : album;
   // Untagged files must not collapse into an invented album.

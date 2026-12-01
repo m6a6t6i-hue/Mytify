@@ -1161,6 +1161,9 @@ class Catalog(private val context: Context) :
                 db.endTransaction()
             }
         }
+        // Reuse a single hash buffer for the scan; keep only the first 256 KiB
+        // of each file for the subsequent tag parser. Full SHA-256 is unchanged.
+        val hashBuffer = ByteArray(1024 * 1024)
         for ((i, e) in changed.withIndex()) {
             checkCancel()
             val u = Smb.uri(id, e.path).toString()
@@ -1171,13 +1174,17 @@ class Catalog(private val context: Context) :
                     Smb.with(id, s, password) { share ->
                         Smb.openFile(share, e.path).use { f ->
                             val digest = MessageDigest.getInstance("SHA-256")
-                            val buffer = ByteArray(1024 * 1024)
+                            val prefix = ByteArray(minOf(e.size, 256L * 1024).coerceAtLeast(0).toInt())
                             var offset = 0L
                             while (true) {
                                 checkCancel()
-                                val n = f.read(buffer, offset, 0, buffer.size)
+                                val n = f.read(hashBuffer, offset, 0, hashBuffer.size)
                                 if (n <= 0) break
-                                digest.update(buffer, 0, n)
+                                if (offset < prefix.size) {
+                                    val keep = minOf(n, prefix.size - offset.toInt())
+                                    System.arraycopy(hashBuffer, 0, prefix, offset.toInt(), keep)
+                                }
+                                digest.update(hashBuffer, 0, n)
                                 offset += n
                             }
                             require(offset == e.size) { "Plik zmienił się podczas skanowania. Spróbuj ponownie." }
@@ -1187,7 +1194,7 @@ class Catalog(private val context: Context) :
                                     it.moveToFirst()
                                 }
                             val raw =
-                                if (!exists) readTags(Doc(Uri.parse(u), e.name, e.size), SmbMediaDataSource(f, e.size))
+                                if (!exists) readTags(Doc(Uri.parse(u), e.name, e.size), SmbMediaDataSource(f, e.size, prefix))
                                 else null
                             Triple(hash, exists, raw)
                         }
