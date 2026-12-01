@@ -60,6 +60,9 @@ class IngestFake implements LibraryRepository, IngestRepository {
         return inputs;
       case 'sessions':
         return sessions;
+      case 'deleteRecording':
+        sessions = sessions.where((s) => (s as Map)['id'] != request['id']).toList();
+        return {'ok': true, 'bytes': 1024};
       case 'disc':
         return discReleases;
       case 'media':

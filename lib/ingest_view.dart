@@ -710,6 +710,10 @@ class _IngestViewState extends State<IngestView> {
       },
     ),
     if (s.error != null) _error(s.error!),
+    if (s.job == 'export' && !s.running && s.stage == 'finished' && s.selectedSession == null) ...[
+      _note(tr('Dodano do biblioteki: {0}', [trackCount((s.status['files'] as List? ?? const []).length)]), icon: Icons.check_circle_outline_rounded),
+      for (final w in s.status['warnings'] as List? ?? const []) _warning('$w'),
+    ],
     const SizedBox(height: Sp.l),
     _export(),
   ];

@@ -924,6 +924,7 @@ class IngestState extends ChangeNotifier {
   }
 
   Future<void> _finished() async {
+    final wasAppSession = appSession;
     try {
       sessions = [for (final v in await api('sessions') as List) Map<String, dynamic>.from(v as Map)];
     } catch (_) {}
@@ -957,8 +958,8 @@ class IngestState extends ChangeNotifier {
     }
     // Capture the source type before clearing a successfully deleted session.
     // Side B continues the numbering of side A.
-    if (job == 'export') {
-      if (!appSource) firstTrack += (status['files'] as List? ?? const []).length;
+    if (job == 'export' && !running) {
+      if (!wasAppSession) firstTrack += (status['files'] as List? ?? const []).length;
       if (session != null && !sessions.any((x) => x['id'] == session)) {
         session = null;
         waveform = null;
