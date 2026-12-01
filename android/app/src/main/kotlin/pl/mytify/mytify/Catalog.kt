@@ -923,7 +923,7 @@ class Catalog(private val context: Context) :
     private fun loose(s: String) = s.filter { it.isLetterOrDigit() }.lowercase()
 
     /** The app's artist key: whitespace folded, lower case (as in the Flutter library index). */
-    private fun artistKey(s: String) = CarLibrary.albumGroupingPart(s)
+    private fun artistKey(s: String) = groupingPart(s)
 
     private fun ensureArtistPhotos(db: SQLiteDatabase) =
         db.execSQL("CREATE TABLE IF NOT EXISTS artist_photos(key TEXT PRIMARY KEY,name TEXT NOT NULL,cover TEXT NOT NULL)")

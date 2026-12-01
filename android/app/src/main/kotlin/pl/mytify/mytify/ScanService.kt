@@ -58,7 +58,7 @@ internal class ScanJob(context: Context, val source: String?, val explicit: Bool
         finished = true
         val copy = observers.toList()
         observers.clear()
-        copy.forEach { it.finished(report, error) }
+        copy.forEach { runCatching { it.finished(report, error) } }
     }
 }
 
@@ -82,8 +82,11 @@ class ScanService : Service() {
         )
     }
 
-    private fun openApp(): PendingIntent = PendingIntent.getActivity(
-        this, ID, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+    private fun openApp(result: Boolean = false): PendingIntent = PendingIntent.getActivity(
+        this, if (result) RESULT_ID else ID,
+        Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .apply { if (result) action = RESULT_ACTION },
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
@@ -172,6 +175,8 @@ class ScanService : Service() {
         if (active !== current) return
         active = null
         last = current
+        started.set(false)
+        job = null
         runCatching { current.catalog.close() }
         wake?.takeIf { it.isHeld }?.release()
         if (!destroyed) {
@@ -195,12 +200,16 @@ class ScanService : Service() {
         val summary = Lang.t("Dodano") + ": $added · " + Lang.t("Zaktualizowano") + ": $updated" +
             (if (issues > 0) " · " + Lang.t("Uwagi") + ": $issues" else "")
         if (error != null || cancelled || added > 0 || updated > 0 || issues > 0 || current.explicit) {
+            val result = report ?: obj("cancelled" to cancelled, "errors" to org.json.JSONArray().apply {
+                error?.message?.let { put(it) }
+            })
+            getSharedPreferences("scan", MODE_PRIVATE).edit().putString("report", result.toString()).apply()
             runCatching {
                 notifications.notify(RESULT_ID, Notification.Builder(this, CHANNEL)
                     .setSmallIcon(android.R.drawable.stat_sys_download_done)
                     .setContentTitle("Mytify · " + Lang.t(title))
                     .setContentText(error?.message ?: summary)
-                    .setContentIntent(openApp())
+                    .setContentIntent(openApp(result = true))
                     .setAutoCancel(true)
                     .build())
             }
@@ -227,6 +236,7 @@ class ScanService : Service() {
         private const val ID = 213
         private const val RESULT_ID = 214
         private const val CANCEL = "pl.mytify.scan.CANCEL"
+        internal const val RESULT_ACTION = "pl.mytify.scan.RESULT"
         @Volatile internal var active: ScanJob? = null
             private set
         internal var last: ScanJob? = null

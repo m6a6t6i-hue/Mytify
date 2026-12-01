@@ -438,6 +438,19 @@ class LibraryScreenState extends State<LibraryScreen> {
     final scanRepo = repository;
     if (scanRepo is BackgroundScanRepository) {
       final backgroundScan = scanRepo as BackgroundScanRepository;
+      Future<void> openScanReport() async {
+        try {
+          final report = await backgroundScan.takeScanReport();
+          if (report != null && mounted) {
+            setState(() => lastImport = report);
+            await showImportReport(report);
+          }
+        } catch (_) {}
+      }
+      subscriptions.add(backgroundScan.scanResultOpened.listen((_) => unawaited(openScanReport())));
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(openScanReport());
+      });
       unawaited(backgroundScan.scanRunning().then((running) async {
         if (running && mounted && !importing) {
           await runOperation(backgroundScan.attachScan);

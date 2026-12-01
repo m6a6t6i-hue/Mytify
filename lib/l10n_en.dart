@@ -829,7 +829,7 @@ const enStrings = <String, String>{
   'Wybierz': 'Choose',
   'Wybierz dostępny napęd optyczny': 'Choose an available optical drive',
   'Wybierz folder': 'Choose folder',
-  'Wybierz folder Muzyka lub pojedyncze pliki. Mytify zapamięta dostęp i odczyta tagi oraz okładki. Nie kopiuje ani nie zmienia muzyki. Duży import pozostaw otwarty; po przerwaniu możesz ponowić skan.': 'Choose the Music folder or single files. Mytify remembers the access and reads tags and covers. It does not copy or change the music. Leave a large import open; if interrupted, you can scan again.',
+  'Wybierz folder Muzyka lub pojedyncze pliki. Mytify zapamięta dostęp i odczyta tagi oraz okładki. Nie kopiuje ani nie zmienia muzyki. Import działa także w tle; po przerwaniu możesz ponowić skan.': 'Choose the Music folder or single files. Mytify remembers the access and reads tags and covers. It does not copy or change the music. Imports continue in the background; if interrupted, you can scan again.',
   'Wybierz komputer w lokalnej sieci Wi-Fi': 'Choose a computer on the local Wi-Fi network',
   'Wybierz odpowiadającą ścieżkę. Bez dopasowania tytuł zostaje.': 'Choose the matching track. Without a match the title stays.',
   'Wybierz okładkę': 'Choose cover',

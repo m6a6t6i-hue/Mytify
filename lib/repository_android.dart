@@ -59,6 +59,9 @@ class AndroidLibraryRepository extends LibraryRepository
       _call('transfer', jsonEncode(request));
 
   final _changes = StreamController<void>.broadcast();
+  final _scanResultOpened = StreamController<void>.broadcast();
+  @override
+  Stream<void> get scanResultOpened => _scanResultOpened.stream;
   @override
   Stream<void> get changes => _changes.stream;
   static const _channel = MethodChannel('pl.mytify/library');
@@ -79,6 +82,7 @@ class AndroidLibraryRepository extends LibraryRepository
   AndroidLibraryRepository() {
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'libraryChanged') _changes.add(null);
+      if (call.method == 'scanResultOpened') _scanResultOpened.add(null);
     });
     _subscription;
   }
@@ -125,6 +129,11 @@ class AndroidLibraryRepository extends LibraryRepository
   }) => _job('relink', {'id': id}, onProgress);
   @override
   Future<bool> scanRunning() async => await _call('scanRunning') == true;
+  @override
+  Future<ImportReport?> takeScanReport() async {
+    final report = await _call('takeScanReport');
+    return report == null ? null : ImportReport.fromJson(_map(report));
+  }
   @override
   Future<ImportReport> attachScan(void Function(ImportProgress) onProgress) =>
       _job('attachScan', null, onProgress);
@@ -256,6 +265,7 @@ class AndroidLibraryRepository extends LibraryRepository
   Future<void> dispose() async {
     _channel.setMethodCallHandler(null);
     await _changes.close();
+    await _scanResultOpened.close();
     await _subscription.cancel();
   }
 

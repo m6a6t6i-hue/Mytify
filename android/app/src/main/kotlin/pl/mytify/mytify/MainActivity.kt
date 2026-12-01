@@ -39,6 +39,7 @@ class MainActivity : FlutterActivity() {
     private var pickerKind = ""
     private var relinkId: String? = null
     private val importing = AtomicBoolean(false)
+    private var libraryBridge: MethodChannel? = null
     private var scanJob: ScanJob? = null
     private var scanObserver: ScanObserver? = null
     private fun scanBusy() = importing.get() || ScanService.active != null
@@ -113,6 +114,7 @@ class MainActivity : FlutterActivity() {
             )
         val bridge = MethodChannel(engine.dartExecutor.binaryMessenger, "pl.mytify/library")
         bridge.setMethodCallHandler(::handle)
+        libraryBridge = bridge
         libraryNotify = { bridge.invokeMethod("libraryChanged", null) }
         LibraryChanges.listeners.add(libraryNotify!!)
         controllerFuture =
@@ -138,6 +140,7 @@ class MainActivity : FlutterActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         consumeVoiceSearch(intent)
+        if (intent.action == ScanService.RESULT_ACTION) libraryBridge?.invokeMethod("scanResultOpened", null)
     }
 
     private fun consumeVoiceSearch(value: Intent?) {
@@ -275,6 +278,12 @@ class MainActivity : FlutterActivity() {
                                 else -> m.status()
                             }
                         }
+                }
+                "takeScanReport" -> {
+                    val opened = intent.action == ScanService.RESULT_ACTION
+                    if (opened) setIntent(Intent(intent).setAction(null))
+                    val saved = if (opened) getSharedPreferences("scan", MODE_PRIVATE).getString("report", null) else null
+                    complete(r, saved?.let { JSONObject(it) } ?: JSONObject.NULL)
                 }
                 "scanRunning" -> complete(r, ScanService.active != null)
                 "attachScan" -> {
@@ -850,6 +859,7 @@ class MainActivity : FlutterActivity() {
         transferScanner?.error("cancelled", "Skanowanie przerwane", null)
         transferScanner = null
         detachScan()
+        libraryBridge = null
         worker.shutdown()
         audioWorker.shutdown()
         networkWorker.shutdown()

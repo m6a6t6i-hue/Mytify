@@ -224,6 +224,8 @@ abstract class ArtistPhotoRepository implements ArtistPhotoSource {
 abstract class BackgroundScanRepository {
   Future<bool> scanRunning();
   Future<ImportReport> attachScan(void Function(ImportProgress) onProgress);
+  Future<ImportReport?> takeScanReport();
+  Stream<void> get scanResultOpened;
 }
 
 abstract class LibraryRepository {

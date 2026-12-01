@@ -14,6 +14,8 @@ import org.json.JSONObject
 import java.io.File
 import java.text.Normalizer
 
+internal fun groupingPart(text: String)=text.replace(Regex("[\\u2018\\u2019\\uff07]"), "'").replace(Regex("[\\u2010\\u2011]"), "-").replace(Regex("[\\s\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]+")," ").trim().lowercase(java.util.Locale.ROOT)
+
 /** Immutable content snapshot; all reads and ID resolution run on the library worker. */
 @UnstableApi
 class CarLibrary(private val context: Context,private val catalog: Catalog) {
@@ -24,7 +26,7 @@ class CarLibrary(private val context: Context,private val catalog: Catalog) {
         val albumId=if(albumGroupingPart(album).isEmpty()) "album:file:$id" else "album:"+sha(org.json.JSONArray(listOf(albumGroupingPart(album),albumGroupingPart(albumArtist))).toString().toByteArray())
     }
     companion object {
-        fun albumGroupingPart(text: String)=text.replace(Regex("[\\u2018\\u2019\\uff07]"), "'").replace(Regex("[\\u2010\\u2011]"), "-").replace(Regex("[\\s\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]+")," ").trim().lowercase(java.util.Locale.ROOT)
+        fun albumGroupingPart(text: String)=groupingPart(text)
 
         const val ROOT="root";val ROOT_IDS=listOf("albums","playlists","liked","all","radio")
         val GENRES=listOf("pop","rock","jazz","classical","electronic","dance","hip hop","news","talk","chillout")
