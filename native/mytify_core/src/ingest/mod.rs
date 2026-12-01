@@ -578,7 +578,7 @@ impl Ingest {
             let ext = if mp3_only { "mp3" } else { "flac" };
             let name = free_stem(&track_stem(v, i + first, &titles[i]), |n| vec![dest.join(format!("{n}.{ext}")), dest.join("MP3").join(format!("{n}.mp3"))]);
             let out = dest.join(format!("{name}.{ext}"));
-            let partial = out.with_extension(if mp3_only { "mp3.partial" } else { "flac.partial" });
+            let partial = pending_audio(&out);
             let mp3_out = (mp3 && !mp3_only).then(|| dest.join("MP3").join(format!("{name}.mp3")));
             let e = encode::encode(
                 &master,
@@ -586,7 +586,7 @@ impl Ingest {
                 b[1],
                 &encode::Outputs {
                     flac: (!mp3_only).then_some(partial.as_path()),
-                    mp3: if mp3_only { Some(partial.as_path()) } else { mp3_out.as_deref() },
+                    mp3: if mp3_only { Some(partial.as_path()) } else { mp3_out.as_ref().map(pending_audio).as_deref() },
                     mp3_kbps: kbps,
                     restore: restore.clone(),
                     progress: Some(&self.signals.part),
@@ -594,7 +594,7 @@ impl Ingest {
                 &self.signals.stop,
             )?;
             clicks += e.clicks;
-            std::fs::rename(&partial, &out)?;
+            // Do not expose a playable extension until final tags are verified.
             made.push((out.clone(), mp3_out, e.loudness));
             let mut s = self.state.lock().unwrap();
             s.files.push(out.to_string_lossy().into_owned());
@@ -766,9 +766,19 @@ impl Ingest {
             self.part(i as f64 / made.len() as f64);
             t.gain = loudness::integrated(&l.blocks).map(|g| (loudness::gain(g), l.peak));
             t.album_gain = album.map(|g| (g, album_peak));
-            write_tags(flac, t, cover)?;
+            write_tags(&pending_audio(flac), t, cover)?;
             if let Some(m) = mp3 {
-                write_tags(m, t, cover)?;
+                write_tags(&pending_audio(m), t, cover)?;
+            }
+        }
+        // All final metadata is now on disk. A simultaneous NAS scan will see
+        // only fully tagged files; a failed encode/tag write leaves .partial.
+        for (primary, mp3, _) in made {
+            for path in std::iter::once(primary).chain(mp3.iter()) {
+                if path.exists() {
+                    bail!("Plik docelowy już istnieje: {}", path.display());
+                }
+                std::fs::rename(pending_audio(path), path)?;
             }
         }
         self.step("Dodawanie do biblioteki");
@@ -960,10 +970,9 @@ impl Ingest {
             if loud && !self.signals.stop.load(Ordering::Acquire) {
                 let name = free_stem(&track_stem(v, 0, "Ukryty utwór"), |n| vec![dest.join(format!("{n}.flac")), dest.join("MP3").join(format!("{n}.mp3"))]);
                 let out = dest.join(format!("{name}.flac"));
-                let partial = out.with_extension("flac.partial");
+                let partial = pending_audio(&out);
                 let mp3_out = mp3.then(|| dest.join("MP3").join(format!("{name}.mp3")));
-                let e = encode::encode(&temp, 0, samples, &encode::Outputs { flac: Some(&partial), mp3: mp3_out.as_deref(), mp3_kbps: 192, restore: Default::default(), progress: None }, &self.signals.stop)?;
-                std::fs::rename(&partial, &out)?;
+                let e = encode::encode(&temp, 0, samples, &encode::Outputs { flac: Some(&partial), mp3: mp3_out.as_ref().map(pending_audio).as_deref(), mp3_kbps: 192, restore: Default::default(), progress: None }, &self.signals.stop)?;
                 made.push((out.clone(), mp3_out, e.loudness));
                 tags.push(TagInfo::from_request(v, "Ukryty utwór", None, 0, n as u32));
                 self.state.lock().unwrap().files.push(out.to_string_lossy().into_owned());
@@ -1020,10 +1029,9 @@ impl Ingest {
             self.step(&format!("Zapis ścieżki {}", track.number));
             let name = free_stem(&track_stem(v, track.number as usize, &titles[i]), |n| vec![dest.join(format!("{n}.flac")), dest.join("MP3").join(format!("{n}.mp3"))]);
             let out = dest.join(format!("{name}.flac"));
-            let partial = out.with_extension("flac.partial");
+            let partial = pending_audio(&out);
             let mp3_out = mp3.then(|| dest.join("MP3").join(format!("{name}.mp3")));
-            let e = encode::encode(&temp, 0, samples, &encode::Outputs { flac: Some(&partial), mp3: mp3_out.as_deref(), mp3_kbps: 192, restore: Default::default(), progress: None }, &self.signals.stop)?;
-            std::fs::rename(&partial, &out)?;
+            let e = encode::encode(&temp, 0, samples, &encode::Outputs { flac: Some(&partial), mp3: mp3_out.as_ref().map(pending_audio).as_deref(), mp3_kbps: 192, restore: Default::default(), progress: None }, &self.signals.stop)?;
             std::fs::remove_file(&temp)?;
             made.push((out.clone(), mp3_out, e.loudness));
             tags.push(TagInfo::from_request(v, &titles[i], artists.get(i).map(String::as_str), track.number as u32, n as u32));
@@ -1434,10 +1442,15 @@ fn track_stem(v: &Value, number: usize, title: &str) -> String {
 
 /// A stem none of whose files exist yet: "01 - Title", then "01 - Title (2)"...
 /// Files already in the folder are never overwritten.
+fn pending_audio(path: &Path) -> PathBuf {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("audio");
+    path.with_extension(format!("{ext}.partial"))
+}
+
 fn free_stem(stem: &str, files: impl Fn(&str) -> Vec<PathBuf>) -> String {
     (1..1000)
         .map(|n| if n == 1 { stem.to_string() } else { format!("{stem} ({n})") })
-        .find(|s| files(s).iter().all(|p| !p.exists()))
+        .find(|s| files(s).iter().all(|p| !p.exists() && !pending_audio(p).exists()))
         .unwrap_or_else(|| format!("{stem} {}", hex(getrandom_bytes().unwrap_or_default())))
 }
 
@@ -1507,7 +1520,8 @@ pub(crate) fn write_tags(path: &Path, t: &TagInfo, cover: Option<&[u8]>) -> Resu
         prelude::{Accessor, TagExt},
         tag::{ItemKey, Tag, TagType},
     };
-    let mp3 = path.extension().is_some_and(|e| e == "mp3");
+    let mp3 = path.extension().is_some_and(|e| e == "mp3")
+        || path.to_string_lossy().ends_with(".mp3.partial");
     let mut tag = Tag::new(if mp3 { TagType::Id3v2 } else { TagType::VorbisComments });
     tag.set_title(t.title.clone());
     tag.set_artist(t.artist.clone());
@@ -1540,7 +1554,20 @@ pub(crate) fn write_tags(path: &Path, t: &TagInfo, cover: Option<&[u8]>) -> Resu
     if let Some(c) = cover {
         tag.push_picture(Picture::unchecked(c.to_vec()).pic_type(PictureType::CoverFront).mime_type(MimeType::Jpeg).build());
     }
-    tag.save_to_path(path, WriteOptions::default())?;
+    // Prefer ID3v2.3 for compatibility with Android extractors.
+    let options = if mp3 { WriteOptions::default().use_id3v23(true) } else { WriteOptions::default() };
+    tag.save_to_path(path, options)?;
+    use lofty::prelude::TaggedFileExt;
+    let saved = lofty::probe::Probe::open(path)?.guess_file_type()?.read()?;
+    let actual = saved.primary_tag().or_else(|| saved.first_tag())
+        .ok_or_else(|| anyhow!("Nie zapisano metadanych w {}", path.display()))?;
+    if actual.title().as_deref() != Some(t.title.as_str())
+        || (!t.artist.is_empty() && actual.artist().as_deref() != Some(t.artist.as_str()))
+        || (!t.album.is_empty() && actual.album().as_deref() != Some(t.album.as_str()))
+        || (!t.album_artist.is_empty() && actual.get_string(ItemKey::AlbumArtist) != Some(t.album_artist.as_str()))
+        || (t.track > 0 && actual.track() != Some(t.track)) {
+        bail!("Nieprawidłowe metadane po zapisie: {}", path.display());
+    }
     Ok(())
 }
 pub fn boundaries(marks: &[u64], rate: u32, frames: u64) -> Result<Vec<u64>> {
