@@ -302,9 +302,11 @@ class LibraryScreenState extends State<LibraryScreen> {
     if (repo is! ArtistPhotoSource) return;
     try {
       final photos = await (repo as ArtistPhotoSource).artistPhotos();
-      if (mounted) setState(() => artistPhotos = {
-        for (final e in photos.entries) LibraryIndex.artistKeyOf(e.key): e.value,
-      });
+      if (mounted) {
+        setState(() => artistPhotos = {
+          for (final e in photos.entries) LibraryIndex.artistKeyOf(e.key): e.value,
+        });
+      }
     } catch (_) {
       /* photos are optional */
     }

@@ -1,6 +1,9 @@
 name: Windows installer
 # Wraps the latest published mytify.exe (branch builds-windows) into Mytify-<version>-Setup.exe on the same branch.
 on: [workflow_dispatch]
+concurrency:
+  group: mytify-windows-publish
+  cancel-in-progress: false
 jobs:
   installer:
     permissions:
@@ -16,7 +19,13 @@ jobs:
       - name: Build the installer
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq nsis >/dev/null
-          VERSION=$(grep -m1 '^version:' pubspec.yaml | sed -E 's/version: *([0-9.]+).*/\1/')
+          # Never label an older published executable with the version of main.
+          if git show origin/builds-windows:build-info.json > "$RUNNER_TEMP/build-info.json" 2>/dev/null; then
+            VERSION=$(jq -er '.version | split("+")[0]' "$RUNNER_TEMP/build-info.json")
+          else
+            VERSION=$(git ls-tree --name-only origin/builds-windows | sed -nE 's/^Mytify-([0-9.]+)-Setup\.exe$/\1/p' | sort -V | tail -1)
+            test -n "$VERSION"
+          fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           makensis -V2 -DEXE="$RUNNER_TEMP/mytify.exe" -DOUT="$RUNNER_TEMP/Mytify-$VERSION-Setup.exe" -DICON="$PWD/assets/mytify.ico" -DVERSION="$VERSION" tools/installer.nsi
           ls -la "$RUNNER_TEMP"/*.exe

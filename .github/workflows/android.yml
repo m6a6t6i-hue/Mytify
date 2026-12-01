@@ -1,5 +1,11 @@
 name: Android test APK
-on: [workflow_dispatch]
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+concurrency:
+  group: mytify-android-publish
+  cancel-in-progress: false
 jobs:
   build:
     permissions:
@@ -92,6 +98,23 @@ jobs:
         shell: bash
         run: |
           mkdir -p publish-out && cp build/app/outputs/flutter-apk/app-release.apk publish-out/
+          VERSION=$(sed -nE 's/^version: *([0-9.]+).*/\1/p' pubspec.yaml)
+          FULL=$(sed -nE 's/^version: *([^ ]+).*/\1/p' pubspec.yaml)
+          jq -n --arg version "$FULL" --arg commit "$GITHUB_SHA" '{version:$version,commit:$commit}' > publish-out/build-info.json
           cd publish-out && git init -q && git checkout -q -b builds-android
           git add -A && git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "build $GITHUB_SHA"
           git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/$GITHUB_REPOSITORY.git" HEAD:builds-android
+      - name: Publish tested APK as a versioned release
+        env: { GH_TOKEN: "${{ github.token }}" }
+        shell: bash
+        run: |
+          set -e
+          VERSION=$(sed -nE 's/^version: *([0-9.]+).*/\1/p' pubspec.yaml)
+          TAG="build-android-$VERSION-$GITHUB_SHA"
+          FILE="Mytify-$VERSION-arm64.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "$FILE"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target "$GITHUB_SHA" --latest=false -t "Mytify $VERSION Android" -n "Tested Android APK." "$FILE"
+          elif ! gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fxq "$FILE"; then
+            gh release upload "$TAG" "$FILE"
+          fi
