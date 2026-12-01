@@ -403,8 +403,12 @@ class ImportStatus extends StatelessWidget {
   final bool compact;
   const ImportStatus({super.key, required this.app, this.compact = false});
   @override
-  Widget build(BuildContext context) {
-    final p = app.progress;
+  Widget build(BuildContext context) => ValueListenableBuilder<ImportProgress>(
+    valueListenable: app.scanProgress,
+    builder: (context, p, _) => _content(p),
+  );
+
+  Widget _content(ImportProgress p) {
     final label = p.total == 0 ? tr('Import') : tr('Import {0} z {1}', [p.done, p.total]);
     return Tooltip(
       message: p.name,
@@ -716,8 +720,12 @@ class ScanBanner extends StatelessWidget {
   final LibraryScreenState app;
   const ScanBanner({super.key, required this.app});
   @override
-  Widget build(BuildContext context) {
-    final p = app.progress;
+  Widget build(BuildContext context) => ValueListenableBuilder<ImportProgress>(
+    valueListenable: app.scanProgress,
+    builder: (context, p, _) => _content(p),
+  );
+
+  Widget _content(ImportProgress p) {
     final known = p.total > 0;
     final title = known ? tr('Skanowanie biblioteki: {0} z {1}', [p.done, p.total]) : tr('Skanowanie biblioteki…');
     return Material(

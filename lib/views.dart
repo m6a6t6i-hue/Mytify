@@ -2252,9 +2252,12 @@ class SourcesList extends StatelessWidget {
                 ),
                 if (app.importing && (source.state == 'partial' || source.state == 'scanning')) ...[
                   const SizedBox(height: Sp.xs),
-                  LiveProgress(
-                    value: app.progress.total > 0 ? (app.progress.done / app.progress.total).clamp(0.0, 1.0) : null,
-                    height: 3,
+                  ValueListenableBuilder<ImportProgress>(
+                    valueListenable: app.scanProgress,
+                    builder: (context, p, _) => LiveProgress(
+                      value: p.total > 0 ? (p.done / p.total).clamp(0.0, 1.0) : null,
+                      height: 3,
+                    ),
                   ),
                 ],
               ],

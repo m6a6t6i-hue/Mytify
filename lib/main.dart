@@ -347,7 +347,14 @@ class LibraryScreenState extends State<LibraryScreen> {
 
   /// Album whose play button was pressed and is still connecting.
   String? reachingAlbum;
-  ImportProgress progress = const ImportProgress(0, 0, '');
+  final scanProgress = ValueNotifier<ImportProgress>(const ImportProgress(0, 0, ''));
+  ImportProgress get progress => scanProgress.value;
+  set progress(ImportProgress value) {
+    final old = scanProgress.value;
+    if (old.done != value.done || old.total != value.total || old.name != value.name) {
+      scanProgress.value = value;
+    }
+  }
   ImportReport? lastImport;
   int playGeneration = 0;
   double volume = 80;
@@ -508,6 +515,8 @@ class LibraryScreenState extends State<LibraryScreen> {
     prefs.dispose();
     _ingest?.dispose();
     outputs.dispose();
+    downloads.dispose();
+    scanProgress.dispose();
     searchText.dispose();
     searchFocus.dispose();
     super.dispose();
@@ -1409,7 +1418,8 @@ class LibraryScreenState extends State<LibraryScreen> {
     if (!quiet) taskbarProgress(null, 'indeterminate');
     try {
       final report = await action((value) {
-        if (mounted) setState(() => progress = value);
+        if (!mounted) return;
+        progress = value;
         if (!quiet) taskbarProgress(value.total > 0 ? value.done / value.total : null, value.total > 0 ? 'normal' : 'indeterminate');
       });
       await loadLibrary();

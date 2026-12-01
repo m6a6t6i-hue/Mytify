@@ -35,6 +35,7 @@ class DownloadState extends ChangeNotifier {
   bool get paused => status['paused'] == true;
 
   Future<void> refresh() async {
+    if (_disposed) return;
     try {
       final next = await app.repository.downloads('status');
       if (_disposed) return;
