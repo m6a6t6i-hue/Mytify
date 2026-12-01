@@ -1473,7 +1473,8 @@ class Catalog(private val context: Context) :
                     readableDatabase
                         .rawQuery("SELECT track,size,modified FROM locations WHERE uri=? AND source=?", arrayOf(u, id))
                         .use { if (it.moveToFirst()) Triple(it.getString(0), it.getLong(1), it.getLong(2)) else null }
-                if (prior != null && prior.second == e.size && prior.third == version && e.version.isNotEmpty() &&
+                val sameVersion = prior != null && prior.second == e.size && prior.third == version && e.version.isNotEmpty()
+                if (sameVersion && prior != null &&
                     rawNasTrack(prior.first)?.let { !NasMetadata.needsRepair(it) } == true) {
                     writableDatabase.update("locations", cv("available" to 1), "uri=? AND source=?", arrayOf(u, id))
                     bump("unchanged")
@@ -1487,19 +1488,25 @@ class Catalog(private val context: Context) :
                     }
                 val exists =
                     readableDatabase.rawQuery("SELECT id FROM tracks WHERE id=?", arrayOf(track)).use { it.moveToFirst() }
+                var metadataChanged = false
                 if (exists) {
-                    // Same place, new file version: fresh tags, likes and manual edits stay.
-                    // An incomplete read must not erase the existing valid metadata.
+                    // Retrying an unchanged file must not replace good metadata,
+                    // nor report an update unless the retry actually found new tags.
                     val oldRaw = rawNasTrack(track)
-                    if (oldRaw != null && NasMetadata.needsRepair(raw)) {
-                        NasMetadata.mergeMissing(oldRaw, raw)
-                        writableDatabase.update("tracks", cv("raw" to oldRaw.toString()), "id=?", arrayOf(track))
+                    if (oldRaw != null && (sameVersion || NasMetadata.needsRepair(raw))) {
+                        metadataChanged = NasMetadata.mergeMissing(oldRaw, raw)
+                        if (metadataChanged) {
+                            writableDatabase.update("tracks", cv("raw" to oldRaw.toString()), "id=?", arrayOf(track))
+                        }
                     } else {
-                        writableDatabase.update("tracks", cv("raw" to raw.toString()), "id=?", arrayOf(track))
+                        metadataChanged = oldRaw?.toString() != raw.toString()
+                        if (metadataChanged) {
+                            writableDatabase.update("tracks", cv("raw" to raw.toString()), "id=?", arrayOf(track))
+                        }
                     }
                 }
                 bump(record(id, u, Uri.decode(e.name), track, e.size, version, prior?.first, exists, raw).let {
-                    if (it == "unchanged" && prior != null) "updated" else it
+                    if (it == "unchanged" && prior != null && (!sameVersion || metadataChanged)) "updated" else it
                 })
             } catch (x: CancellationException) {
                 throw x
