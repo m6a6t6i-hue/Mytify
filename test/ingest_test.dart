@@ -19,6 +19,7 @@ class IngestFake implements LibraryRepository, IngestRepository {
   ReleaseInfo? details;
   Map<String, dynamic> state = {'running': false, 'stage': '', 'files': <String>[]};
   List<Map<String, dynamic>>? spotifyTracks;
+  List<dynamic> appList = [{'id': 'spotify', 'name': 'Spotify', 'playing': true}];
   Map<String, dynamic> music = {'path': null, 'available': false, 'inLibrary': false, 'stored': 2};
 
   @override
@@ -45,9 +46,7 @@ class IngestFake implements LibraryRepository, IngestRepository {
           ],
         };
       case 'apps':
-        return [
-          {'id': 'spotify', 'name': 'Spotify', 'playing': true},
-        ];
+        return appList;
       case 'record':
         state = {'running': true, 'stage': 'recording', 'frames': 0, 'rate': 44100, 'files': <String>[], 'peaks': [0.3, 0.3]};
         return state;
@@ -516,12 +515,50 @@ void main() {
     expect(t.takeException(), isNull);
   });
 
+  testWidgets('neutral audio selection', (t) async {
+    repo.appList = [
+      {'id': 'spotify', 'name': 'Spotify', 'playing': false},
+      {'id': 'vlc', 'name': 'VLC', 'playing': true},
+    ];
+    await open(t, tab: IngestState.tabApp);
+    expect(state.app, 'vlc');
+    state.selectApp('spotify');
+    await state.refresh();
+    await t.pumpAndSettle();
+    expect(state.app, 'spotify');
+    await close(t);
+  });
+
+  testWidgets('MusicBrainz and Discogs album links', (t) async {
+    final songs = [
+      const ReleaseSong(title: 'One', artist: 'Band', discNumber: 1, trackNumber: 1, durationMs: 60000),
+      const ReleaseSong(title: 'Two', artist: 'Band', discNumber: 1, trackNumber: 2, durationMs: 90000),
+    ];
+    const id = '12345678-1234-1234-1234-123456789abc';
+    repo.details = ReleaseInfo(release(id, 'Album', artist: 'Band'), songs);
+    await open(t, tab: IngestState.tabApp, height: 3200);
+    state.spotifyLink.text = 'https://musicbrainz.org/release/$id';
+    await state.loadSpotify();
+    await t.pumpAndSettle();
+    expect(state.appTracks.map((x) => x.title.text), ['One', 'Two']);
+    expect(state.albumMs, 150000);
+    expect(state.appDescribed, contains('MusicBrainz'));
+    repo.details = ReleaseInfo(release('discogs:1', 'Other album', artist: 'Band'), songs);
+    state.spotifyLink.text = 'https://www.discogs.com/release/1';
+    await state.loadSpotify();
+    await t.pumpAndSettle();
+    expect(state.vinylForm.album.text, 'Other album');
+    expect(state.vinylForm.releaseId, isEmpty);
+    expect(state.appDescribed, contains('Discogs'));
+    await close(t);
+  });
+
   testWidgets('CD: a Spotify link fills names and titles, the disc stays the audio', (t) async {
     await open(t);
     await t.tap(find.text('Odczytaj'));
     await t.pumpAndSettle();
     expect(state.cd, CdState.ready);
-    await t.enterText(find.widgetWithText(TextField, 'Link albumu ze Spotify (okładka i tytuły)'), 'https://open.spotify.com/album/x');
+    await t.enterText(find.widgetWithText(TextField, 'Link do wydania albumu'), 'https://open.spotify.com/album/x');
     await t.tap(find.text('Wczytaj'));
     await t.pumpAndSettle();
     expect(state.cdForm.album.text, 'Album');
@@ -536,8 +573,8 @@ void main() {
       {'id': 'in', 'name': 'USB Audio CODEC', 'rates': [48000], 'channels': 2},
     ];
     await open(t, tab: IngestState.tabVinyl, height: 3200);
-    expect(find.text('Album ze Spotify (link)'), findsOneWidget);
-    await t.enterText(find.widgetWithText(TextField, 'https://open.spotify.com/album/…'), 'https://open.spotify.com/album/x');
+    expect(find.text('Album (link)'), findsOneWidget);
+    await t.enterText(find.widgetWithText(TextField, 'MusicBrainz / Discogs / Spotify'), 'https://open.spotify.com/album/x');
     await t.tap(find.text('Wczytaj'));
     await t.pumpAndSettle();
     expect(state.appTracks.map((x) => x.title.text), ['Pierwszy', 'Drugi']);
@@ -580,7 +617,7 @@ void main() {
       expect(e, isNull, reason: '$what: $e');
     }
 
-    await t.enterText(find.widgetWithText(TextField, 'https://open.spotify.com/album/…'), 'https://open.spotify.com/album/x');
+    await t.enterText(find.widgetWithText(TextField, 'MusicBrainz / Discogs / Spotify'), 'https://open.spotify.com/album/x');
     await t.tap(find.text('Wczytaj'));
     await t.pumpAndSettle();
     expect(state.appTracks.length, 2);
@@ -613,7 +650,7 @@ void main() {
       {'id': 'rec1', 'label': 'Zespół · Album', 'durationMs': 180000, 'markers': <int>[], 'app': 'Spotify'},
     ];
     await open(t, tab: IngestState.tabApp, height: 3200);
-    await t.enterText(find.widgetWithText(TextField, 'https://open.spotify.com/album/…'), 'https://open.spotify.com/album/x');
+    await t.enterText(find.widgetWithText(TextField, 'MusicBrainz / Discogs / Spotify'), 'https://open.spotify.com/album/x');
     await t.tap(find.text('Wczytaj'));
     await t.pumpAndSettle();
     await state.recordApp();

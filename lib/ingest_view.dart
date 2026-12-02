@@ -233,9 +233,11 @@ class _IngestViewState extends State<IngestView> {
     required List<(T, String)> items,
     required ValueChanged<T?>? onChanged,
     String? semantics,
+    String? hint,
   }) => DropdownButtonFormField<T>(
     key: ValueKey('$semantics:$value:${items.length}'),
     initialValue: items.any((i) => i.$1 == value) ? value : null,
+    hint: hint == null ? null : Text(hint, overflow: TextOverflow.ellipsis),
     isExpanded: true,
     isDense: true,
     style: Theme.of(context).textTheme.bodyMedium!.merge(Ctl.fieldText).copyWith(color: primaryText),
@@ -456,7 +458,7 @@ class _IngestViewState extends State<IngestView> {
                         controller: s.cdSpotifyLink,
                         enabled: idle,
                         style: Ctl.fieldText,
-                        decoration: Ctl.field(hint: tr('Link albumu ze Spotify (okładka i tytuły)')),
+                        decoration: Ctl.field(hint: tr('Link do wydania albumu')),
                         onSubmitted: (_) => unawaited(s.loadSpotifyCd()),
                       ),
                     ),
@@ -784,7 +786,7 @@ class _IngestViewState extends State<IngestView> {
             padding: const EdgeInsets.all(Sp.m),
             decoration: BoxDecoration(color: elevated, borderRadius: BorderRadius.circular(Rad.control)),
             child: Text(
-              tr('Nagrywany jest tylko dźwięk wybranej aplikacji, bez dźwięków systemu i innych programów. Głośność Windows nie ma wpływu, głośność w aplikacji ma.\nW Spotify przed nagraniem: najwyższa jakość dźwięku, wyłączona normalizacja głośności, przenikanie (crossfade) i autoodtwarzanie, głośność w aplikacji 100%.\nNagranie trwa tyle, ile album. Zaczyna się od pierwszego dźwięku, więc najpierw kliknij Nagraj, potem włącz album od pierwszego utworu.'),
+              tr('Nagrywany jest tylko dźwięk wybranej aplikacji, bez dźwięków systemu i innych programów. Nagranie zaczyna się od pierwszego dźwięku. Nagrywaj wyłącznie materiały, których kopiowanie jest dozwolone.'),
               style: TextStyle(fontSize: 13, height: 1.45),
             ),
           ),
@@ -804,6 +806,7 @@ class _IngestViewState extends State<IngestView> {
               Expanded(
                 child: _dropdown<String>(
                   semantics: 'app',
+                  hint: tr('Wybierz aplikację do nagrania.'),
                   value: s.app,
                   items: [for (final a in s.apps) (a['id'] as String, a['playing'] == true ? tr('{0} · gra', [a['name']]) : '${a['name']}')],
                   onChanged: idle ? s.selectApp : null,
@@ -838,7 +841,7 @@ class _IngestViewState extends State<IngestView> {
     final tracks = s.tracklist?.tracks.length ?? 0;
     return [
       const SizedBox(height: Sp.l),
-      Text(tr('Album ze Spotify (link)'), style: Ctl.label),
+      Text(tr('Album (link)'), style: Ctl.label),
       const SizedBox(height: Sp.xs),
       Row(
         children: [
@@ -847,7 +850,7 @@ class _IngestViewState extends State<IngestView> {
               controller: s.spotifyLink,
               enabled: idle,
               style: Ctl.fieldText,
-              decoration: Ctl.field(hint: 'https://open.spotify.com/album/…'),
+              decoration: Ctl.field(hint: 'MusicBrainz / Discogs / Spotify'),
               onSubmitted: (_) => unawaited(s.loadSpotify()),
             ),
           ),
