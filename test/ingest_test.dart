@@ -33,6 +33,15 @@ class IngestFake implements LibraryRepository, IngestRepository {
       case 'setImportFolder':
         music = {...music, 'path': request['path'], 'available': request['path'] != null};
         return music;
+      case 'externalAlbum':
+        final d = details!;
+        return {
+          'release': releaseJson(d.release.id, d.release.title),
+          'tracks': [
+            for (final s in d.tracks)
+              {'title': s.title, 'artist': s.artist, 'discNumber': s.discNumber, 'trackNumber': s.trackNumber, 'durationMs': s.durationMs},
+          ],
+        };
       case 'spotifyAlbum':
         if (spotifyTracks != null) return {'title': 'Album', 'artist': 'Zespół', 'date': '2001', 'trackCount': spotifyTracks!.length, 'tracks': spotifyTracks};
         return {
@@ -550,6 +559,20 @@ void main() {
     expect(state.vinylForm.album.text, 'Other album');
     expect(state.vinylForm.releaseId, isEmpty);
     expect(state.appDescribed, contains('Discogs'));
+    repo.details = ReleaseInfo(release(id, 'Linked album', artist: 'Band'), songs);
+    for (final link in [
+      'https://music.apple.com/pl/album/example/123',
+      'https://www.deezer.com/album/123',
+      'https://tidal.com/browse/album/123',
+      'https://example.bandcamp.com/album/example',
+    ]) {
+      state.spotifyLink.text = link;
+      await state.loadSpotify();
+      await t.pumpAndSettle();
+      expect(state.vinylForm.album.text, 'Linked album');
+      expect(state.albumMs, 150000);
+      expect(repo.calls.lastWhere((c) => c['action'] == 'externalAlbum')['url'], link);
+    }
     await close(t);
   });
 
@@ -574,7 +597,7 @@ void main() {
     ];
     await open(t, tab: IngestState.tabVinyl, height: 3200);
     expect(find.text('Album (link)'), findsOneWidget);
-    await t.enterText(find.widgetWithText(TextField, 'MusicBrainz / Discogs / Spotify'), 'https://open.spotify.com/album/x');
+    await t.enterText(find.widgetWithText(TextField, 'https://…'), 'https://open.spotify.com/album/x');
     await t.tap(find.text('Wczytaj'));
     await t.pumpAndSettle();
     expect(state.appTracks.map((x) => x.title.text), ['Pierwszy', 'Drugi']);
@@ -617,7 +640,7 @@ void main() {
       expect(e, isNull, reason: '$what: $e');
     }
 
-    await t.enterText(find.widgetWithText(TextField, 'MusicBrainz / Discogs / Spotify'), 'https://open.spotify.com/album/x');
+    await t.enterText(find.widgetWithText(TextField, 'https://…'), 'https://open.spotify.com/album/x');
     await t.tap(find.text('Wczytaj'));
     await t.pumpAndSettle();
     expect(state.appTracks.length, 2);
@@ -650,7 +673,7 @@ void main() {
       {'id': 'rec1', 'label': 'Zespół · Album', 'durationMs': 180000, 'markers': <int>[], 'app': 'Spotify'},
     ];
     await open(t, tab: IngestState.tabApp, height: 3200);
-    await t.enterText(find.widgetWithText(TextField, 'MusicBrainz / Discogs / Spotify'), 'https://open.spotify.com/album/x');
+    await t.enterText(find.widgetWithText(TextField, 'https://…'), 'https://open.spotify.com/album/x');
     await t.tap(find.text('Wczytaj'));
     await t.pumpAndSettle();
     await state.recordApp();

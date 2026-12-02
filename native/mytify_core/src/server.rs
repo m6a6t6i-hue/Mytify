@@ -333,6 +333,9 @@ fn handle(app: Arc<App>, mut request: Request) -> Result<()> {
             let result = read_json(&mut request).and_then(|v| {
                 if v["action"] == "spotifyAlbum" {
                     spotify_album(&app, v["url"].as_str().unwrap_or(""))
+                } else if v["action"] == "externalAlbum" {
+                    let detail = app.metadata.release_from_url(v["url"].as_str().unwrap_or(""))?;
+                    Ok(serde_json::to_value(detail)?)
                 } else {
                     app.ingest.command(v)
                 }

@@ -625,7 +625,7 @@ class IngestState extends ChangeNotifier {
       return _spotifyRelease(link);
     }
     if (uri == null || uri.scheme != 'https') {
-      throw StateError(tr('Wklej link do wydania z MusicBrainz, Discogs lub Spotify.'));
+      throw StateError(tr('Wklej link do albumu z obsługiwanego serwisu.'));
     }
     final parts = uri.pathSegments;
     final host = uri.host.toLowerCase();
@@ -644,8 +644,11 @@ class IngestState extends ChangeNotifier {
       }
       found = await library.discogsRelease(link);
       source = 'Discogs';
+    } else if (const {'music.apple.com', 'itunes.apple.com', 'deezer.com', 'www.deezer.com', 'tidal.com', 'www.tidal.com', 'listen.tidal.com', 'bandcamp.com'}.contains(host) || host.endsWith('.bandcamp.com')) {
+      found = ReleaseInfo.fromJson(Map<String, dynamic>.from(await api('externalAlbum', {'url': link}) as Map));
+      source = 'MusicBrainz';
     } else {
-      throw StateError(tr('Wklej link do wydania z MusicBrainz, Discogs lub Spotify.'));
+      throw StateError(tr('Wklej link do albumu z obsługiwanego serwisu.'));
     }
     if (found.tracks.isEmpty) throw StateError(tr('Wydanie nie zawiera listy utworów.'));
     return ({

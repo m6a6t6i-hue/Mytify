@@ -842,6 +842,7 @@ class _IngestViewState extends State<IngestView> {
     return [
       const SizedBox(height: Sp.l),
       Text(tr('Album (link)'), style: Ctl.label),
+      Text(tr('MusicBrainz, Discogs, Spotify, Apple Music, Deezer, Tidal, Bandcamp'), style: Ctl.label),
       const SizedBox(height: Sp.xs),
       Row(
         children: [
@@ -850,7 +851,7 @@ class _IngestViewState extends State<IngestView> {
               controller: s.spotifyLink,
               enabled: idle,
               style: Ctl.fieldText,
-              decoration: Ctl.field(hint: 'MusicBrainz / Discogs / Spotify'),
+              decoration: Ctl.field(hint: 'https://…'),
               onSubmitted: (_) => unawaited(s.loadSpotify()),
             ),
           ),

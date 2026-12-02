@@ -424,6 +424,32 @@ pub fn parse_discogs(v: &Value) -> Result<ReleaseDetail> {
     };
     Ok(ReleaseDetail { release, tracks })
 }
+/// Only a unique, explicitly linked release is safe to use for track lengths.
+fn linked_release_id(value: &Value) -> Result<String> {
+    let mut ids: Vec<String> = value["relations"].as_array().into_iter().flatten()
+        .filter_map(|relation| relation["release"]["id"].as_str())
+        .filter(|id| valid_mbid(id))
+        .map(str::to_owned)
+        .collect();
+    ids.sort();
+    ids.dedup();
+    match ids.as_slice() {
+        [id] => Ok(id.clone()),
+        [] => bail!("MusicBrainz nie zna tego linku. Wklej link do wydania z MusicBrainz."),
+        _ => bail!("Link pasuje do kilku wydań. Wklej link do konkretnego wydania z MusicBrainz."),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn external_album_link_requires_one_distinct_release() {
+    let id = "12345678-1234-1234-1234-123456789abc";
+    let other = "12345678-1234-1234-1234-123456789abd";
+    assert_eq!(linked_release_id(&json!({"relations":[{"release":{"id":id}},{"release":{"id":id}}]})).unwrap(), id);
+    assert!(linked_release_id(&json!({"relations":[]})).is_err());
+    assert!(linked_release_id(&json!({"relations":[{"release":{"id":id}},{"release":{"id":other}}]})).is_err());
+}
+
 fn phrase(s: &str) -> Result<String> {
     let s = s.trim();
     if s.chars().count() > 200 || s.contains('\0') {
@@ -623,6 +649,29 @@ impl MetadataService {
             .append_pair("fmt", "json")
             .append_pair("limit", "15");
         parse_search(&self.cached_json(url, 24 * 3600)?)
+    }
+    /// Resolve a public album URL through MusicBrainz's URL relationships.
+    /// No request is made to the supplied third-party site.
+    pub fn release_from_url(&self, input: &str) -> Result<ReleaseDetail> {
+        let mut resource = Url::parse(input.trim())?;
+        let host = resource.host_str().unwrap_or_default();
+        let allowed = matches!(host, "music.apple.com" | "itunes.apple.com" |
+            "www.deezer.com" | "deezer.com" | "tidal.com" | "www.tidal.com" |
+            "listen.tidal.com" | "bandcamp.com") || host.ends_with(".bandcamp.com");
+        if !allowed || resource.scheme() != "https" || resource.port_or_known_default() != Some(443)
+            || !resource.username().is_empty() || resource.password().is_some() || input.len() > 2048 {
+            bail!("Nieobsługiwany link do albumu.");
+        }
+        resource.set_fragment(None);
+        resource.set_query(None);
+        let mut url = Url::parse("https://musicbrainz.org/ws/2/url")?;
+        url.query_pairs_mut()
+            .append_pair("resource", resource.as_str())
+            .append_pair("inc", "release-rels")
+            .append_pair("fmt", "json");
+        let value = self.cached_json(url, 24 * 3600)?;
+        let id = linked_release_id(&value)?;
+        self.release(&id)
     }
     pub fn release(&self, id: &str) -> Result<ReleaseDetail> {
         if !valid_mbid(id) {
