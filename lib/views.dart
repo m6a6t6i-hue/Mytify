@@ -40,6 +40,7 @@ Widget pageFor(LibraryScreenState app, Nav nav) {
     'album' => AlbumPage(app: app, albumKey: nav.arg!),
     'artist' => ArtistPage(app: app, artistKey: nav.arg!),
     'playlist' || 'liked' || 'recent' => CollectionPage(app: app, nav: nav),
+    'recent-albums' || 'played-albums' => RecentAlbumsPage(app: app, played: nav.page == 'played-albums'),
     'settings' when nav.arg == 'sources' => SourcesPage(app: app),
     'settings' when nav.arg == 'import' && app.desktopMode && app.canDigitize => IngestView(state: app.ingest),
     'settings' => SettingsPage(app: app, section: nav.arg),
@@ -64,7 +65,8 @@ String pageTitle(LibraryScreenState app, Nav nav) => switch (nav.page) {
   'artist' => app.index.artistByKey[nav.arg]?.name ?? tr('Artysta'),
   'playlist' => app.playlistById(nav.arg)?.name ?? tr('Playlista'),
   'liked' => tr('Polubione'),
-  'recent' => tr('Ostatnio dodane'),
+  'recent' || 'recent-albums' => tr('Ostatnio dodane'),
+  'played-albums' => tr('Ostatnio słuchane'),
   'settings' => settingsTitle(nav.arg) ?? tr('Ustawienia'),
   'downloads' => tr('Pobrane'),
   'cleanup' => tr('Porządki'),
@@ -113,13 +115,15 @@ class HomePage extends StatelessWidget {
       if (!desktop && app.current != null) HomePlayer(app: app),
       _Shortcuts(app: app),
       if (recentAlbums.isNotEmpty) ...[
-        SectionHeader(tr('Ostatnio słuchane'), padding: _hp(desktop)),
-        _albumShelf(app, recentAlbums, card),
+        SectionHeader(tr('Ostatnio słuchane'), padding: _hp(desktop),
+          onMore: desktop ? () => app.go(const Nav('played-albums')) : null),
+        _albumShelf(app, recentAlbums, card, fitWidth: desktop),
       ],
       if (stations.isNotEmpty) ...[
         SectionHeader(tr('Ostatnio słuchane stacje'), padding: _hp(desktop), onMore: () => app.go(const Nav('radio'))),
         Shelf(
           itemCount: stations.length,
+          fitWidth: desktop,
           height: card + 14,
           textHeight: cardText,
           itemWidth: card,
@@ -131,16 +135,16 @@ class HomePage extends StatelessWidget {
       SectionHeader(
         tr('Ostatnio dodane'),
         padding: _hp(desktop),
-        onMore: () => app.go(const Nav('recent')),
+        onMore: () => app.go(Nav(desktop ? 'recent-albums' : 'recent')),
       ),
-      _albumShelf(app, added, card),
+      _albumShelf(app, added, card, fitWidth: desktop),
       if (top.isNotEmpty) ...[
         SectionHeader(tr('Najczęściej słuchane'), padding: _hp(desktop)),
         _TopTracks(app: app, tracks: top),
       ],
       if (pinnedAlbums.isNotEmpty) ...[
         SectionHeader(tr('Przypięte'), padding: _hp(desktop)),
-        _albumShelf(app, pinnedAlbums, card),
+        _albumShelf(app, pinnedAlbums, card, fitWidth: desktop, wrapRows: true),
       ],
       if (app.playlists.isNotEmpty) ...[
         SectionHeader(
@@ -150,6 +154,7 @@ class HomePage extends StatelessWidget {
         ),
         Shelf(
           itemCount: app.orderedPlaylists.length,
+          fitWidth: desktop,
           height: card + 14,
           textHeight: cardText,
           itemWidth: card,
@@ -166,6 +171,7 @@ class HomePage extends StatelessWidget {
         ),
         Shelf(
           itemCount: artists.length,
+          fitWidth: desktop,
           height: card + 14,
           textHeight: cardText,
           itemWidth: card,
@@ -203,8 +209,10 @@ class HomePage extends StatelessWidget {
 /// Two title lines plus a subtitle line, scaled with system text size.
 const cardText = 52.0;
 
-Widget _albumShelf(LibraryScreenState app, List<AlbumGroup> albums, double card) => Shelf(
+Widget _albumShelf(LibraryScreenState app, List<AlbumGroup> albums, double card, {bool fitWidth = false, bool wrapRows = false}) => Shelf(
   itemCount: albums.length,
+  fitWidth: fitWidth,
+  wrapRows: wrapRows,
   height: card + 14,
   textHeight: cardText,
   itemWidth: card,
@@ -212,6 +220,45 @@ Widget _albumShelf(LibraryScreenState app, List<AlbumGroup> albums, double card)
   padding: EdgeInsets.symmetric(horizontal: app.desktopMode ? Sp.l : Sp.s),
   itemBuilder: (context, i) => albumCard(app, albums[i], card),
 );
+
+/// Complete vertical collection behind Home's "See all" links.
+class RecentAlbumsPage extends StatelessWidget {
+  final LibraryScreenState app;
+  final bool played;
+  const RecentAlbumsPage({super.key, required this.app, required this.played});
+
+  @override
+  Widget build(BuildContext context) {
+    final h = app.prefs.history;
+    final albums = played ? h.recentAlbums(app.index, limit: h.recent.length) : app.index.albums;
+    final desired = app.prefs.number('coverSize', 184).clamp(140, 240).toDouble();
+    return CustomScrollView(
+      key: PageStorageKey(played ? 'played-albums' : 'recent-albums'),
+      slivers: [
+        SliverToBoxAdapter(child: Padding(
+          padding: pagePadding(app).copyWith(top: Sp.xl, bottom: Sp.m),
+          child: Text(tr(played ? 'Ostatnio słuchane' : 'Ostatnio dodane'), style: Txt.display),
+        )),
+        SliverPadding(
+          padding: pagePadding(app),
+          sliver: SliverLayoutBuilder(builder: (context, constraints) {
+            final columns = (constraints.crossAxisExtent / desired).floor().clamp(1, 12);
+            final width = constraints.crossAxisExtent / columns;
+            return SliverGrid.builder(
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: columns,
+                mainAxisExtent: width + 14 + MediaQuery.textScalerOf(context).scale(cardText),
+              ),
+              itemCount: albums.length,
+              itemBuilder: (context, i) => albumCard(app, albums[i], width),
+            );
+          }),
+        ),
+        const SliverToBoxAdapter(child: SizedBox(height: Sp.xxl)),
+      ],
+    );
+  }
+}
 
 Widget albumCard(LibraryScreenState app, AlbumGroup a, double size) {
   final current = app.current?.albumKey == a.key;
@@ -1733,10 +1780,10 @@ class _SearchPageState extends State<SearchPage> {
                   app.searchText.selection = TextSelection.collapsed(offset: r.length);
                 },
               ),
-          ] else
+          ] else if (!desktop)
             Padding(
               padding: const EdgeInsets.all(Sp.xxl),
-              child: Text(desktop ? tr('Wpisz, czego szukasz. Ctrl+F przenosi tu kursor.') : tr('Wpisz tytuł, album lub artystę.'), textAlign: TextAlign.center, style: Txt.sub),
+              child: Text(tr('Wpisz tytuł, album lub artystę.'), textAlign: TextAlign.center, style: Txt.sub),
             ),
         ],
       );

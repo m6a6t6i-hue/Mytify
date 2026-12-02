@@ -14,6 +14,7 @@ import 'playlists.dart';
 import 'views.dart';
 import 'widgets.dart';
 import 'l10n.dart';
+import 'smooth_scroll.dart';
 
 Color get sidebarColor => sidebarTone;
 
@@ -196,7 +197,7 @@ class _DesktopShellState extends State<DesktopShell> {
                     duration: _dragSidebar == null ? motion(context, Dur.standard) : Duration.zero,
                     curve: Curves.easeOutCubic,
                     width: sidebarW,
-                    child: Sidebar(app: app, collapsed: collapsed, onToggle: () => app.refresh(() => app.prefs.set('sidebarCollapsed', !app.prefs.get<bool>('sidebarCollapsed', false)))),
+                    child: SmoothWheelScope(child: Sidebar(app: app, collapsed: collapsed, onToggle: () => app.refresh(() => app.prefs.set('sidebarCollapsed', !app.prefs.get<bool>('sidebarCollapsed', false))))),
                   ),
                   if (!collapsed)
                     _ResizeHandle(
@@ -241,7 +242,12 @@ class _DesktopShellState extends State<DesktopShell> {
                                   ?current,
                                 ],
                               ),
-                              child: KeyedSubtree(key: ValueKey(app.navSerial), child: pageFor(app, route)),
+                              child: KeyedSubtree(
+                                key: ValueKey(app.navSerial),
+                                child: const {'home', 'library', 'album', 'artist', 'playlist', 'liked', 'recent', 'recent-albums', 'played-albums', 'search'}.contains(route.page)
+                                    ? SmoothWheelScope(child: pageFor(app, route))
+                                    : pageFor(app, route),
+                              ),
                             ),
                           ),
                         ),
@@ -255,11 +261,14 @@ class _DesktopShellState extends State<DesktopShell> {
                     ),
                     SizedBox(
                       width: panelW,
-                      child: SidePanel(
-                        app: app,
-                        tab: panelTab,
-                        onTab: (t) => setPanel(true, t),
-                        onClose: () => setPanel(false),
+                      child: SmoothWheelScope(
+                        key: ValueKey(panelTab),
+                        child: SidePanel(
+                          app: app,
+                          tab: panelTab,
+                          onTab: (t) => setPanel(true, t),
+                          onClose: () => setPanel(false),
+                        ),
                       ),
                     ),
                   ],

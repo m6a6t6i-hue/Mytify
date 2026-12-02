@@ -11,6 +11,7 @@ import 'design.dart';
 import 'library_index.dart';
 import 'model.dart';
 import 'l10n.dart';
+import 'smooth_scroll.dart';
 
 bool isDesktopLayout(BuildContext context) =>
     MediaQuery.sizeOf(context).width >= 840;
@@ -181,6 +182,8 @@ class Shelf extends StatefulWidget {
   final double height, itemWidth, gap, textHeight;
   final EdgeInsets padding;
   final Widget Function(BuildContext, int) itemBuilder;
+  /// On desktop Home, show a complete row of cards with no horizontal scrolling.
+  final bool fitWidth, wrapRows;
   const Shelf({
     super.key,
     required this.itemCount,
@@ -190,13 +193,15 @@ class Shelf extends StatefulWidget {
     required this.itemBuilder,
     this.gap = Sp.m,
     this.padding = const EdgeInsets.symmetric(horizontal: Sp.l),
+    this.fitWidth = false,
+    this.wrapRows = false,
   });
   @override
   State<Shelf> createState() => _ShelfState();
 }
 
 class _ShelfState extends State<Shelf> {
-  final controller = ScrollController();
+  final controller = SmoothWheelController();
 
   @override
   void dispose() {
@@ -205,8 +210,27 @@ class _ShelfState extends State<Shelf> {
   }
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-    height: widget.height + MediaQuery.textScalerOf(context).scale(widget.textHeight),
+  Widget build(BuildContext context) {
+    final height = widget.height + MediaQuery.textScalerOf(context).scale(widget.textHeight);
+    if (widget.fitWidth) {
+      return Padding(
+        padding: widget.padding,
+        child: LayoutBuilder(builder: (context, box) {
+          final columns = ((box.maxWidth + widget.gap) / (widget.itemWidth + widget.gap))
+              .floor().clamp(1, math.max(1, widget.itemCount));
+          final count = widget.wrapRows ? widget.itemCount : math.min(columns, widget.itemCount);
+          return Wrap(
+            spacing: widget.gap,
+            children: [
+              for (var i = 0; i < count; i++)
+                SizedBox(width: widget.itemWidth, height: height, child: widget.itemBuilder(context, i)),
+            ],
+          );
+        }),
+      );
+    }
+    return SizedBox(
+    height: height,
     child: Listener(
       onPointerSignal: (event) {
         if (event is PointerScrollEvent &&
@@ -220,7 +244,7 @@ class _ShelfState extends State<Shelf> {
           if (target != p.pixels) {
             GestureBinding.instance.pointerSignalResolver.register(
               event,
-              (_) => controller.jumpTo(target),
+              (_) => p.pointerScroll(event.scrollDelta.dy),
             );
           }
         }
@@ -237,7 +261,8 @@ class _ShelfState extends State<Shelf> {
         ),
       ),
     ),
-  );
+    );
+  }
 }
 
 /// Album, playlist or artist tile. Play appears on hover without moving layout.
@@ -411,9 +436,12 @@ class PlaylistArt extends StatelessWidget {
       if (t.cover != null && !covers.contains(t.cover)) covers.add(t.cover!);
       if (covers.length == 4) break;
     }
-    if (covers.length < 4) {
-      return Artwork(covers.firstOrNull, size: size);
+    if (covers.isEmpty) {
+      return Artwork(null, size: size);
     }
+    // Always a 2×2 mosaic for a non-empty artwork collection. When there
+    // are fewer than four distinct covers, repeat only those real covers.
+    final tiles = List.generate(4, (i) => covers[i % covers.length]);
     final half = size / 2;
     return ClipRRect(
       borderRadius: BorderRadius.circular(Rad.cover),
@@ -422,7 +450,7 @@ class PlaylistArt extends StatelessWidget {
         height: size,
         child: Wrap(
           children: [
-            for (final c in covers) Artwork(c, size: half, radius: 0),
+            for (final c in tiles) Artwork(c, size: half, radius: 0),
           ],
         ),
       ),

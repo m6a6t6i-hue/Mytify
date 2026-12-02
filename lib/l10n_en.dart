@@ -845,7 +845,6 @@ const enStrings = <String, String>{
   'Wpisz nazwę albumu.': 'Enter the album name.',
   'Wpisz tytuł': 'Enter a title',
   'Wpisz tytuł, album lub artystę.': 'Enter a title, album or artist.',
-  'Wpisz, czego szukasz. Ctrl+F przenosi tu kursor.': 'Type what you are looking for. Ctrl+F moves the cursor here.',
   'Wskaż folder ponownie': 'Pick the folder again',
   'Wstecz': 'Back',
   'Wstecz (Alt+←)': 'Back (Alt+←)',
