@@ -59,7 +59,8 @@ class _IngestViewState extends State<IngestView> {
         const SizedBox(height: Sp.xl),
         if (s.tab != IngestState.tabCd) ...[
           _check(tr('Usuwaj nagranie źródłowe po udanym eksporcie'), s.deleteSourceAfterExport,
-            !s.busy && !s.running ? (v) => setState(() => s.deleteSourceAfterExport = v) : null),
+            !s.busy && !s.running ? (v) => setState(() => s.deleteSourceAfterExport = v) : null,
+            sub: !s.appSource && (s.archiveSide || s.selectedSession?['archiveSide'] == true) ? tr('Kopie archiwalne są zachowywane.') : null),
           const SizedBox(height: Sp.m),
         ],
         if (s.tab == IngestState.tabCd) ..._cd() else ..._analog(fromApp: s.appSource),
@@ -1050,6 +1051,10 @@ class _IngestViewState extends State<IngestView> {
                   IconAction(Icons.folder_open_outlined, tr('Otwórz folder nagrań'), s.busy ? null : () => unawaited(s.openFolder()), color: secondaryText),
                 ],
               ),
+              const SizedBox(height: Sp.m),
+              _check(tr('Zachowaj kopię archiwalną całej strony'), s.archiveSide,
+                idle ? (v) => setState(() => s.archiveSide = v) : null,
+                sub: tr('Zgrywanie kończysz ręcznie. Oryginał zostaje po eksporcie.')),
             ],
           ),
         ),
@@ -1139,7 +1144,7 @@ class _IngestViewState extends State<IngestView> {
         if (fromApp)
           Text(tr('Kończy się po długości albumu z linku albo po 8 s ciszy.'), style: Ctl.label)
         else
-          _check(tr('Zakończ po ciszy na końcu strony'), s.autoStop, idle || s.monitoring ? (v) => setState(() => s.autoStop = v) : null, sub: tr('8 s ciszy po co najmniej 30 s nagrania.')),
+          _check(tr('Zakończ po ciszy na końcu strony'), s.autoStop && !s.archiveSide, !s.archiveSide && (idle || s.monitoring) ? (v) => setState(() => s.autoStop = v) : null, sub: tr('8 s ciszy po co najmniej 30 s nagrania.')),
         const SizedBox(height: Sp.l),
         Center(
           child: Text(

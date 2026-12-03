@@ -477,7 +477,7 @@ impl Ingest {
                         let bytes = ["master.wav", "master.wav.partial"].iter()
                             .filter_map(|name| std::fs::symlink_metadata(dir.join(name)).ok())
                             .filter(|m| m.file_type().is_file()).map(|m| m.len()).sum::<u64>();
-                        out.push(json!({"id":id,"path":path,"bytes":bytes,"partial":path.extension().is_some_and(|s|s=="partial"),"rate":info.as_ref().map(|w|w.rate),"channels":info.as_ref().map(|w|w.channels),"durationMs":info.as_ref().map(|w|w.frames()*1000/w.rate as u64),"label":meta["label"],"markers":meta["markers"],"app":meta["app"],"exported":meta["exported"]}));
+                        out.push(json!({"id":id,"path":path,"bytes":bytes,"archiveSide":dir.join("keep-master").is_file(),"partial":path.extension().is_some_and(|s|s=="partial"),"rate":info.as_ref().map(|w|w.rate),"channels":info.as_ref().map(|w|w.channels),"durationMs":info.as_ref().map(|w|w.frames()*1000/w.rate as u64),"label":meta["label"],"markers":meta["markers"],"app":meta["app"],"exported":meta["exported"]}));
                     }
                 }
                 out.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
@@ -663,7 +663,7 @@ impl Ingest {
                 meta["exported"] = json!({"at": at, "tracks": made.len(), "folder": dest.to_string_lossy()});
                 let _ = std::fs::write(&meta_path, serde_json::to_vec_pretty(&meta)?);
             }
-            if v["deleteSource"].as_bool().unwrap_or(true) {
+            if v["deleteSource"].as_bool().unwrap_or(true) && !dir.join("keep-master").try_exists()? {
                 stop_preview();
                 let id = v["id"].as_str().unwrap_or("");
                 if let Err(e) = self.delete_recording_source(id, false) {
@@ -1860,7 +1860,7 @@ mod tests {
         let music = tempfile::tempdir().unwrap();
         let ingest = Ingest::new(Arc::new(Catalog::open(data.path().to_path_buf()).unwrap()));
         ingest.command(json!({"action":"setImportFolder","path":music.path()})).unwrap();
-        for (i, keep) in [false, true].into_iter().enumerate() {
+        for (i, (keep, archive)) in [(false, false), (true, false), (false, true)].into_iter().enumerate() {
             let id = format!("{:032x}", i+1);
             let dir = ingest.session_path(&id).unwrap();
             std::fs::create_dir_all(&dir).unwrap();
@@ -1874,9 +1874,10 @@ mod tests {
             broken["titles"] = json!(["Song", "Another"]);
             assert!(ingest.export(&broken).is_err());
             assert!(master.is_file());
+            if archive { std::fs::write(dir.join("keep-master"), b"").unwrap(); }
             if keep { request["deleteSource"] = json!(false); }
             ingest.export(&request).unwrap();
-            assert_eq!(master.is_file(), keep);
+            assert_eq!(master.is_file(), keep || archive);
             assert!(music.path().join("Artist").join(format!("Album {i}")).join("01 - Song.flac").is_file());
             assert_eq!(ingest.stored_albums().len(), 0);
         }

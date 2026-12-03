@@ -289,6 +289,7 @@ class IngestState extends ChangeNotifier {
   Waveform? waveform;
   int cursorMs = 0;
   bool autoStop = true;
+  bool archiveSide = false;
   bool declick = false, hum = false;
   double speed = 0;
   /// Number of the first exported track (side B continues the album).
@@ -1327,7 +1328,8 @@ class IngestState extends ChangeNotifier {
       'id': input,
       'rate': rate,
       'label': label.text,
-      if (autoStop) 'autoStop': 8,
+      if (archiveSide) 'archiveSide': true,
+      if (autoStop && !archiveSide) 'autoStop': 8,
     });
     _vinylRecording = true;
   });

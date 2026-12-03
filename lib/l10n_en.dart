@@ -1073,4 +1073,7 @@ const enStrings = <String, String>{
   '„{0}” zniknie z Mytify. Utwory zostaną w bibliotece.': '"{0}" will disappear from Mytify. The tracks stay in the library.',
   '„{0}” zniknie z katalogu, a zapisane hasło zostanie usunięte. Pliki na serwerze zostaną bez zmian.': '"{0}" will disappear from the catalog and the saved password will be deleted. The files on the server stay.',
   '„{0}” zniknie z katalogu. Pliki i foldery na dysku zostaną bez zmian.': '"{0}" will disappear from the catalog. Files and folders on disk stay.',
+  'Zachowaj kopię archiwalną całej strony': 'Keep an archive copy of the entire side',
+  'Zgrywanie kończysz ręcznie. Oryginał zostaje po eksporcie.': 'Stop recording manually. The original is kept after export.',
+  'Kopie archiwalne są zachowywane.': 'Archive copies are kept.',
 };

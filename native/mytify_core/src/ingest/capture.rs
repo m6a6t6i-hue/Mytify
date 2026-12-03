@@ -237,8 +237,12 @@ fn write(
     let session = hex(getrandom_bytes()?);
     let dir = engine.root().join(&session);
     let partial = dir.join("master.wav.partial");
+    let archive_side = record && args["archiveSide"] == true && args["app"].is_null();
     let mut wav = if record {
         std::fs::create_dir_all(&dir)?;
+        if archive_side {
+            std::fs::write(dir.join("keep-master"), b"")?;
+        }
         Some(wav::Wav::create(&partial, rate, channels, 24)?)
     } else {
         None
@@ -266,7 +270,7 @@ fn write(
     let mut disk_error = None;
     let mut last_sync = std::time::Instant::now();
     // End of a side: this many seconds below -50 dBFS after at least 30 s of recording.
-    let auto_stop = args["autoStop"].as_u64().filter(|s| *s >= 3 && *s <= 120);
+    let auto_stop = args["autoStop"].as_u64().filter(|s| !archive_side && *s >= 3 && *s <= 120);
     let mut written: u64 = 0;
     let mut quiet_since: Option<u64> = None;
     let mut auto_ended = false;
