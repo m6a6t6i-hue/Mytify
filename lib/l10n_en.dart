@@ -1076,4 +1076,6 @@ const enStrings = <String, String>{
   'Zachowaj kopię archiwalną całej strony': 'Keep an archive copy of the entire side',
   'Zgrywanie kończysz ręcznie. Oryginał zostaje po eksporcie.': 'Stop recording manually. The original is kept after export.',
   'Kopie archiwalne są zachowywane.': 'Archive copies are kept.',
+  'Format utworów': 'Track format',
+  'Jakość MP3': 'MP3 quality',
 };

@@ -58,6 +58,8 @@ class _IngestViewState extends State<IngestView> {
         ),
         const SizedBox(height: Sp.xl),
         if (s.tab != IngestState.tabCd) ...[
+          _formatFields(s.tab),
+          const SizedBox(height: Sp.m),
           _check(tr('Usuwaj nagranie źródłowe po udanym eksporcie'), s.deleteSourceAfterExport,
             !s.busy && !s.running ? (v) => setState(() => s.deleteSourceAfterExport = v) : null,
             sub: !s.appSource && (s.archiveSide || s.selectedSession?['archiveSide'] == true) ? tr('Kopie archiwalne są zachowywane.') : null),
@@ -228,6 +230,32 @@ class _IngestViewState extends State<IngestView> {
       ),
     ),
   );
+
+  Widget _formatFields(int source) {
+    final format = s.formatFor(source);
+    final idle = !s.running && !s.busy;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(tr('Format utworów'), style: Ctl.label),
+        _dropdown<String>(
+          semantics: 'track-format',
+          value: format,
+          items: const [('flac', 'FLAC'), ('mp3', 'MP3'), ('wav', 'WAV'), ('flac+mp3', 'FLAC + MP3')],
+          onChanged: idle ? (v) { if (v != null) s.setFormat(source, v); } : null,
+        ),
+        if (format.contains('mp3')) ...[
+          Text(tr('Jakość MP3'), style: Ctl.label),
+          _dropdown<int>(
+            semantics: 'mp3-bitrate',
+            value: s.bitrateFor(source),
+            items: const [(192, '192 kb/s'), (320, '320 kb/s')],
+            onChanged: idle ? (v) { if (v != null) s.setBitrate(source, v); } : null,
+          ),
+        ],
+      ],
+    );
+  }
 
   Widget _dropdown<T>({
     required T? value,
@@ -525,9 +553,8 @@ class _IngestViewState extends State<IngestView> {
           ),
         ),
       SectionTitle(tr('Zapis')),
-      InfoRow(tr('Format'), tr('FLAC bez strat, 16 bit / 44,1 kHz, z okładką, opisem i ReplayGain')),
+      _formatFields(IngestState.tabCd),
       if (s.folders['cd'] != null) InfoRow(tr('Folder'), s.musicPath ?? '${s.folders['cd']}'),
-      _check(tr('Kopia MP3 192 kb/s na telefon'), s.mp3, idle ? (v) => setState(() => s.mp3 = v) : null),
       _check(tr('Wysuń płytę po imporcie'), s.eject || s.serial, idle && !s.serial ? (v) => setState(() => s.eject = v) : null),
       _check(
         tr('Tryb seryjny'),
@@ -1362,12 +1389,8 @@ class _IngestViewState extends State<IngestView> {
                 ],
               ),
             ),
-            if (!s.appSession) _check(tr('Kopia MP3 192 kb/s na telefon'), s.mp3, idle ? (v) => setState(() => s.mp3 = v) : null),
-            const SizedBox(height: Sp.s),
             Text(
-              s.appSession
-                  ? tr('MP3 320 kb/s')
-                  : tr('FLAC'),
+              s.formatLabel(s.appSession ? IngestState.tabApp : IngestState.tabVinyl),
               style: Ctl.label,
             ),
             const SizedBox(height: Sp.m),

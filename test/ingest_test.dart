@@ -252,7 +252,7 @@ void main() {
     expect(rip['titles'], ['Pierwszy', 'Utwór 2']);
     expect(rip['tracks'], [1]);
     expect(rip['eject'], isFalse);
-    expect(rip['mp3'], isFalse);
+    expect(rip['format'], 'flac');
     expect(rip['offset'], isNull);
     expect(state.cd, CdState.importing);
     await t.tap(find.text('Zatrzymaj i zachowaj gotowe pliki'));
@@ -287,7 +287,9 @@ void main() {
     expect(find.textContaining('Opis z MusicBrainz'), findsOneWidget);
     expect(state.cdForm.various, isTrue);
     expect(find.text('Anna'), findsOneWidget);
-    await t.tap(find.text('Kopia MP3 192 kb/s na telefon'));
+    await t.tap(find.byKey(const ValueKey('track-format:flac:4')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('FLAC + MP3').last);
     await t.pump();
     await t.tap(find.text('Importuj'));
     await t.pump();
@@ -295,7 +297,7 @@ void main() {
     final rip = repo.calls.firstWhere((c) => c['action'] == 'rip');
     expect(rip['releaseId'], 'mb-1');
     expect(rip['artists'], ['Anna', 'Bartek']);
-    expect(rip['mp3'], isTrue);
+    expect(rip['format'], 'flac+mp3');
     // Finished import with verification per track.
     repo.state = {
       'running': false,
