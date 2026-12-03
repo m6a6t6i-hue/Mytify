@@ -479,6 +479,7 @@ class _IngestViewState extends State<IngestView> {
                   )
                 else if (s.described != null)
                   _note(s.described!),
+                if (s.alreadyInLibrary(s.cdForm)) _note(tr('Masz już ten album w bibliotece.')),
                 const SizedBox(height: Sp.s),
                 Row(
                   children: [
@@ -906,6 +907,7 @@ class _IngestViewState extends State<IngestView> {
                     ].join(' · '),
                     style: Ctl.label,
                   ),
+                  if (s.alreadyInLibrary(s.vinylForm)) _note(tr('Masz już ten album w bibliotece.')),
                   if (s.appDescribed != null) Text(s.appDescribed!, style: Ctl.label, maxLines: 2, overflow: TextOverflow.ellipsis),
                 ],
               ),

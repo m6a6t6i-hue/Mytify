@@ -159,6 +159,7 @@ class IngestState extends ChangeNotifier {
   final Future<void> Function()? onMoved;
 
   IngestState({
+    this.containsAlbum,
     UiPrefs? prefs,
     required this.repository,
     required this.library,
@@ -170,6 +171,12 @@ class IngestState extends ChangeNotifier {
   }) : prefs = prefs ?? UiPrefs();
 
   final UiPrefs prefs;
+  final bool Function(String key)? containsAlbum;
+  bool alreadyInLibrary(IngestForm form) {
+    final artist = form.artist.text;
+    final key = albumLibraryKey(form.album.text, artist);
+    return artist.trim().isNotEmpty && key != null && containsAlbum?.call(key) == true;
+  }
 
   /// Music folder for imports (PC): `path`, `available`, `inLibrary` and `stored`
   /// (albums made earlier that still sit in the app data).

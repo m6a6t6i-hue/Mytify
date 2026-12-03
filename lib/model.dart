@@ -139,15 +139,8 @@ class Track {
   String get displayAlbum => album.isEmpty ? tr('Bez albumu') : album;
   // Untagged files must not collapse into an invented album.
   String get albumKey {
-    final normalizedAlbum = albumGroupingPart(album);
-    if (normalizedAlbum.isEmpty) return 'file:$id';
-    final normalizedAlbumArtist = albumGroupingPart(albumArtist);
-    return jsonEncode([
-      normalizedAlbum,
-      normalizedAlbumArtist.isEmpty
-          ? albumGroupingPart(artist)
-          : normalizedAlbumArtist,
-    ]);
+    final groupArtist = albumGroupingPart(albumArtist).isEmpty ? artist : albumArtist;
+    return albumLibraryKey(album, groupArtist) ?? 'file:$id';
   }
 
   Uint8List? get coverBytes {
@@ -499,6 +492,11 @@ List<int> suggestTrackMapping(List<Track> local, List<ReleaseSong> release) =>
     }).toList();
 
 /// Formatting differences in tags must not split an album. Original text is retained.
+String? albumLibraryKey(String album, String artist) {
+  final title = albumGroupingPart(album);
+  return title.isEmpty ? null : jsonEncode([title, albumGroupingPart(artist)]);
+}
+
 String albumGroupingPart(String text) => text
     .replaceAll(RegExp(r'[\u2018\u2019\uff07]'), "'")
     .replaceAll(RegExp(r'[\u2010\u2011]'), '-')

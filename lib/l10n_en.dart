@@ -1078,4 +1078,5 @@ const enStrings = <String, String>{
   'Kopie archiwalne są zachowywane.': 'Archive copies are kept.',
   'Format utworów': 'Track format',
   'Jakość MP3': 'MP3 quality',
+  'Masz już ten album w bibliotece.': 'This album is already in your library.',
 };
