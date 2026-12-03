@@ -6,6 +6,7 @@ import 'capture_stage.dart';
 import 'errors.dart';
 import 'model.dart';
 import 'l10n.dart';
+import 'ui_prefs.dart';
 
 export 'ingest_view.dart';
 
@@ -158,6 +159,8 @@ class IngestState extends ChangeNotifier {
   final Future<void> Function()? onMoved;
 
   IngestState({
+    this.containsAlbum,
+    UiPrefs? prefs,
     required this.repository,
     required this.library,
     required this.beforeCapture,
@@ -165,7 +168,15 @@ class IngestState extends ChangeNotifier {
     this.onImported,
     this.addSource,
     this.onMoved,
-  });
+  }) : prefs = prefs ?? UiPrefs();
+
+  final UiPrefs prefs;
+  final bool Function(String key)? containsAlbum;
+  bool alreadyInLibrary(IngestForm form) {
+    final artist = form.artist.text;
+    final key = albumLibraryKey(form.album.text, artist);
+    return artist.trim().isNotEmpty && key != null && containsAlbum?.call(key) == true;
+  }
 
   /// Music folder for imports (PC): `path`, `available`, `inLibrary` and `stored`
   /// (albums made earlier that still sit in the app data).
@@ -267,7 +278,23 @@ class IngestState extends ChangeNotifier {
   IngestForm get form => tab == 0 ? cdForm : vinylForm;
 
   // Save options.
-  bool mp3 = false, eject = false, serial = false;
+  String formatFor(int source) => prefs.get<String>('ingest.format.$source', source == tabApp ? 'mp3' : 'flac');
+  int bitrateFor(int source) => prefs.get<int>('ingest.bitrate.$source', 320);
+  void setFormat(int source, String value) {
+    prefs.set('ingest.format.$source', value);
+    _changed();
+  }
+  void setBitrate(int source, int value) {
+    prefs.set('ingest.bitrate.$source', value);
+    _changed();
+  }
+  String formatLabel(int source) => formatFor(source).toUpperCase().replaceAll('+', ' + ');
+  Map<String, dynamic> outputOptions(int source) => {
+    'format': formatFor(source),
+    'mp3Kbps': bitrateFor(source),
+  };
+
+  bool eject = false, serial = false;
 
   /// Manual read offset (samples); null = remembered or found automatically.
   int? manualOffset;
@@ -289,6 +316,7 @@ class IngestState extends ChangeNotifier {
   Waveform? waveform;
   int cursorMs = 0;
   bool autoStop = true;
+  bool archiveSide = false;
   bool declick = false, hum = false;
   double speed = 0;
   /// Number of the first exported track (side B continues the album).
@@ -842,7 +870,7 @@ class IngestState extends ChangeNotifier {
       title: finishing || titles.isEmpty ? trMessage(step) : titles[i],
       subtitle: [
         if (total > 0 && !finishing) tr('Utwór {0} z {1}', [(done + 1).clamp(1, total), total]),
-        appSession ? tr('MP3 320 kb/s') : 'FLAC',
+        formatLabel(appSession ? tabApp : tabVinyl),
       ].join(' · '),
       track: part,
       overall: overall,
@@ -1258,7 +1286,7 @@ class IngestState extends ChangeNotifier {
       'disc': ?disc,
       'discs': ?discs,
       'cover': ?cdForm.cover?.hash,
-      'mp3': mp3,
+      ...outputOptions(tabCd),
       'eject': eject || serial,
       'offset': manualOffset,
     });
@@ -1291,7 +1319,6 @@ class IngestState extends ChangeNotifier {
     cdForm.setTracks([]);
     picked = [];
     if (!keepOptions) {
-      mp3 = false;
       eject = false;
       serial = false;
     }
@@ -1327,7 +1354,8 @@ class IngestState extends ChangeNotifier {
       'id': input,
       'rate': rate,
       'label': label.text,
-      if (autoStop) 'autoStop': 8,
+      if (archiveSide) 'archiveSide': true,
+      if (autoStop && !archiveSide) 'autoStop': 8,
     });
     _vinylRecording = true;
   });
@@ -1546,8 +1574,7 @@ class IngestState extends ChangeNotifier {
     final last = picked.length == vinylForm.tracks.length ? picked.lastOrNull?.durationMs ?? 0 : 0;
     final endMs = fromApp && last > 0 ? (markers.lastOrNull ?? 0) + last + 1500 : 0;
     await _start('export', 'export', {
-      if (fromApp) 'mp3Only': true,
-      if (fromApp) 'mp3Kbps': 320,
+      ...outputOptions(fromApp ? tabApp : tabVinyl),
       if (endMs > 0) 'endMs': endMs,
       'id': session,
       'deleteSource': deleteSourceAfterExport,
@@ -1561,7 +1588,6 @@ class IngestState extends ChangeNotifier {
       'date': vinylForm.date,
       'releaseId': vinylForm.releaseId,
       'cover': ?vinylForm.cover?.hash,
-      'mp3': mp3,
       'restore': fromApp
           ? {'declick': false, 'speed': 1}
           : {

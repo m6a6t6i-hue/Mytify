@@ -477,7 +477,7 @@ impl Ingest {
                         let bytes = ["master.wav", "master.wav.partial"].iter()
                             .filter_map(|name| std::fs::symlink_metadata(dir.join(name)).ok())
                             .filter(|m| m.file_type().is_file()).map(|m| m.len()).sum::<u64>();
-                        out.push(json!({"id":id,"path":path,"bytes":bytes,"partial":path.extension().is_some_and(|s|s=="partial"),"rate":info.as_ref().map(|w|w.rate),"channels":info.as_ref().map(|w|w.channels),"durationMs":info.as_ref().map(|w|w.frames()*1000/w.rate as u64),"label":meta["label"],"markers":meta["markers"],"app":meta["app"],"exported":meta["exported"]}));
+                        out.push(json!({"id":id,"path":path,"bytes":bytes,"archiveSide":dir.join("keep-master").is_file(),"partial":path.extension().is_some_and(|s|s=="partial"),"rate":info.as_ref().map(|w|w.rate),"channels":info.as_ref().map(|w|w.channels),"durationMs":info.as_ref().map(|w|w.frames()*1000/w.rate as u64),"label":meta["label"],"markers":meta["markers"],"app":meta["app"],"exported":meta["exported"]}));
                     }
                 }
                 out.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
@@ -589,15 +589,11 @@ impl Ingest {
         };
         let artists: Vec<String> = serde_json::from_value(v["artists"].clone()).unwrap_or_default();
         let restore = encode::Restore::from_json(&v["restore"])?;
-        // A recording of a lossy stream (an app) is kept as MP3 only: FLAC would only
-        // make it look lossless.
-        let mp3_only = v["mp3Only"].as_bool().unwrap_or(false);
-        let mp3 = mp3_only || v["mp3"].as_bool().unwrap_or(false);
-        let kbps = if v["mp3Kbps"].as_u64() == Some(320) { 320 } else { 192 };
+        let format = TrackFormat::parse(v)?;
         // Side B continues the numbering of side A.
         let first = v["firstTrack"].as_u64().unwrap_or(1).clamp(1, 99) as usize;
         let dest = self.album_dest(v, dir.join(format!("export-{}", hex(getrandom_bytes()?))))?;
-        if mp3 && !mp3_only {
+        if format.copy_mp3 {
             std::fs::create_dir_all(dest.join("MP3"))?;
         }
         let cover = self.cover_bytes(v);
@@ -618,23 +614,17 @@ impl Ingest {
                 break;
             }
             self.phase(ENCODING * (b[0] - bounds[0]) as f64 / all, ENCODING * (b[1] - b[0]) as f64 / all);
-            let ext = if mp3_only { "mp3" } else { "flac" };
+            let ext = format.extension;
             let name = free_stem(&track_stem(v, i + first, &titles[i]), |n| vec![dest.join(format!("{n}.{ext}")), dest.join("MP3").join(format!("{n}.mp3"))]);
             let out = dest.join(format!("{name}.{ext}"));
             let partial = pending_audio(&out);
-            let mp3_out = (mp3 && !mp3_only).then(|| dest.join("MP3").join(format!("{name}.mp3")));
+            let mp3_out = format.copy_mp3.then(|| dest.join("MP3").join(format!("{name}.mp3")));
             let mp3_pending = mp3_out.as_ref().map(|p| pending_audio(p));
             let e = encode::encode(
                 &master,
                 b[0],
                 b[1],
-                &encode::Outputs {
-                    flac: (!mp3_only).then_some(partial.as_path()),
-                    mp3: if mp3_only { Some(partial.as_path()) } else { mp3_pending.as_deref() },
-                    mp3_kbps: kbps,
-                    restore: restore.clone(),
-                    progress: Some(&self.signals.part),
-                },
+                &format.outputs(&partial, mp3_pending.as_deref(), restore.clone(), Some(&self.signals.part)),
                 &self.signals.stop,
             )?;
             clicks += e.clicks;
@@ -663,7 +653,7 @@ impl Ingest {
                 meta["exported"] = json!({"at": at, "tracks": made.len(), "folder": dest.to_string_lossy()});
                 let _ = std::fs::write(&meta_path, serde_json::to_vec_pretty(&meta)?);
             }
-            if v["deleteSource"].as_bool().unwrap_or(true) {
+            if v["deleteSource"].as_bool().unwrap_or(true) && !dir.join("keep-master").try_exists()? {
                 stop_preview();
                 let id = v["id"].as_str().unwrap_or("");
                 if let Err(e) = self.delete_recording_source(id, false) {
@@ -959,10 +949,11 @@ impl Ingest {
             bail!("Zaznacz co najmniej jeden utwór")
         };
         let whole = toc.tracks.iter().all(|t| wanted(t.number));
-        let mp3 = v["mp3"].as_bool().unwrap_or(false);
+        let format = TrackFormat::parse(v)?;
+        let ext = format.extension;
         let spsec = verify::SAMPLES_PER_SECTOR;
         let dest = self.album_dest(v, self.catalog.root.join("cd-imports").join(hex(getrandom_bytes()?)))?;
-        if mp3 {
+        if format.copy_mp3 {
             std::fs::create_dir_all(dest.join("MP3"))?;
         }
         // Raw tracks are read into the app folder, never onto the NAS.
@@ -1064,12 +1055,12 @@ impl Ingest {
             wav.finish()?;
             drop(wav);
             if loud && !self.signals.stop.load(Ordering::Acquire) {
-                let name = free_stem(&track_stem(v, 0, "Ukryty utwór"), |n| vec![dest.join(format!("{n}.flac")), dest.join("MP3").join(format!("{n}.mp3"))]);
-                let out = dest.join(format!("{name}.flac"));
+                let name = free_stem(&track_stem(v, 0, "Ukryty utwór"), |n| vec![dest.join(format!("{n}.{ext}")), dest.join("MP3").join(format!("{n}.mp3"))]);
+                let out = dest.join(format!("{name}.{ext}"));
                 let partial = pending_audio(&out);
-                let mp3_out = mp3.then(|| dest.join("MP3").join(format!("{name}.mp3")));
+                let mp3_out = format.copy_mp3.then(|| dest.join("MP3").join(format!("{name}.mp3")));
                 let mp3_pending = mp3_out.as_ref().map(|p| pending_audio(p));
-                let e = encode::encode(&temp, 0, samples, &encode::Outputs { flac: Some(&partial), mp3: mp3_pending.as_deref(), mp3_kbps: 192, restore: Default::default(), progress: None }, &self.signals.stop)?;
+                let e = encode::encode(&temp, 0, samples, &format.outputs(&partial, mp3_pending.as_deref(), Default::default(), None), &self.signals.stop)?;
                 made.push((out.clone(), mp3_out, e.loudness));
                 tags.push(TagInfo::from_request(v, "Ukryty utwór", None, 0, n as u32));
                 self.state.lock().unwrap().files.push(out.to_string_lossy().into_owned());
@@ -1124,12 +1115,12 @@ impl Ingest {
             self.state.lock().unwrap().verdicts.push(verdict.clone());
             verdicts.push(verdict);
             self.step(&format!("Zapis ścieżki {}", track.number));
-            let name = free_stem(&track_stem(v, track.number as usize, &titles[i]), |n| vec![dest.join(format!("{n}.flac")), dest.join("MP3").join(format!("{n}.mp3"))]);
-            let out = dest.join(format!("{name}.flac"));
+            let name = free_stem(&track_stem(v, track.number as usize, &titles[i]), |n| vec![dest.join(format!("{n}.{ext}")), dest.join("MP3").join(format!("{n}.mp3"))]);
+            let out = dest.join(format!("{name}.{ext}"));
             let partial = pending_audio(&out);
-            let mp3_out = mp3.then(|| dest.join("MP3").join(format!("{name}.mp3")));
+            let mp3_out = format.copy_mp3.then(|| dest.join("MP3").join(format!("{name}.mp3")));
             let mp3_pending = mp3_out.as_ref().map(|p| pending_audio(p));
-            let e = encode::encode(&temp, 0, samples, &encode::Outputs { flac: Some(&partial), mp3: mp3_pending.as_deref(), mp3_kbps: 192, restore: Default::default(), progress: None }, &self.signals.stop)?;
+            let e = encode::encode(&temp, 0, samples, &format.outputs(&partial, mp3_pending.as_deref(), Default::default(), None), &self.signals.stop)?;
             std::fs::remove_file(&temp)?;
             made.push((out.clone(), mp3_out, e.loudness));
             tags.push(TagInfo::from_request(v, &titles[i], artists.get(i).map(String::as_str), track.number as u32, n as u32));
@@ -1196,7 +1187,8 @@ impl Ingest {
         for (path, _, _) in made {
             let file = path.file_name().unwrap().to_string_lossy();
             let number: u8 = file[..2].parse().unwrap_or(0);
-            cue.push_str(&format!("FILE \"{}\" WAVE\r\n", q(&file)));
+            let kind = if path.extension().is_some_and(|e| e == "mp3") { "MP3" } else { "WAVE" };
+            cue.push_str(&format!("FILE \"{}\" {kind}\r\n", q(&file)));
             if number == 0 {
                 // Hidden audio before track 1 is that track's index 00.
                 cue.push_str("  TRACK 01 AUDIO\r\n    INDEX 00 00:00:00\r\n");
@@ -1368,7 +1360,7 @@ const READING: f64 = 0.95;
 const ENCODING: f64 = 0.9;
 
 fn is_audio(p: &Path) -> bool {
-    p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("flac") || e.eq_ignore_ascii_case("mp3"))
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("flac") || e.eq_ignore_ascii_case("mp3") || e.eq_ignore_ascii_case("wav"))
 }
 
 /// Audio files directly in a folder, sorted.
@@ -1561,6 +1553,42 @@ fn track_stem(v: &Value, number: usize, title: &str) -> String {
 
 /// A stem none of whose files exist yet: "01 - Title", then "01 - Title (2)"...
 /// Files already in the folder are never overwritten.
+struct TrackFormat {
+    extension: &'static str,
+    copy_mp3: bool,
+    kbps: u32,
+}
+
+impl TrackFormat {
+    fn parse(request: &Value) -> Result<Self> {
+        let legacy = if request["mp3Only"] == true { "mp3" } else if request["mp3"] == true { "flac+mp3" } else { "flac" };
+        let (extension, copy_mp3) = match request["format"].as_str().unwrap_or(legacy) {
+            "mp3" => ("mp3", false),
+            "wav" => ("wav", false),
+            "flac" => ("flac", false),
+            "flac+mp3" => ("flac", true),
+            _ => bail!("Nieobsługiwany format zapisu"),
+        };
+        let kbps = match request["mp3Kbps"].as_u64().unwrap_or(192) {
+            192 => 192,
+            320 => 320,
+            _ => bail!("Nieobsługiwana jakość MP3"),
+        };
+        Ok(Self { extension, copy_mp3, kbps })
+    }
+
+    fn outputs<'a>(&self, primary: &'a Path, copy: Option<&'a Path>, restore: encode::Restore, progress: Option<&'a std::sync::atomic::AtomicU32>) -> encode::Outputs<'a> {
+        encode::Outputs {
+            wav: (self.extension == "wav").then_some(primary),
+            flac: (self.extension == "flac").then_some(primary),
+            mp3: if self.extension == "mp3" { Some(primary) } else { copy },
+            mp3_kbps: self.kbps,
+            restore,
+            progress,
+        }
+    }
+}
+
 fn pending_audio(path: &Path) -> PathBuf {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("audio");
     path.with_extension(format!("{ext}.partial"))
@@ -1641,7 +1669,8 @@ pub(crate) fn write_tags(path: &Path, t: &TagInfo, cover: Option<&[u8]>) -> Resu
     };
     let mp3 = path.extension().is_some_and(|e| e == "mp3")
         || path.to_string_lossy().ends_with(".mp3.partial");
-    let mut tag = Tag::new(if mp3 { TagType::Id3v2 } else { TagType::VorbisComments });
+    let wav = path.extension().is_some_and(|e| e == "wav") || path.to_string_lossy().ends_with(".wav.partial");
+    let mut tag = Tag::new(if mp3 || wav { TagType::Id3v2 } else { TagType::VorbisComments });
     tag.set_title(t.title.clone());
     tag.set_artist(t.artist.clone());
     tag.set_album(t.album.clone());
@@ -1860,7 +1889,7 @@ mod tests {
         let music = tempfile::tempdir().unwrap();
         let ingest = Ingest::new(Arc::new(Catalog::open(data.path().to_path_buf()).unwrap()));
         ingest.command(json!({"action":"setImportFolder","path":music.path()})).unwrap();
-        for (i, keep) in [false, true].into_iter().enumerate() {
+        for (i, (keep, archive)) in [(false, false), (true, false), (false, true)].into_iter().enumerate() {
             let id = format!("{:032x}", i+1);
             let dir = ingest.session_path(&id).unwrap();
             std::fs::create_dir_all(&dir).unwrap();
@@ -1874,11 +1903,39 @@ mod tests {
             broken["titles"] = json!(["Song", "Another"]);
             assert!(ingest.export(&broken).is_err());
             assert!(master.is_file());
+            if archive { std::fs::write(dir.join("keep-master"), b"").unwrap(); }
             if keep { request["deleteSource"] = json!(false); }
             ingest.export(&request).unwrap();
-            assert_eq!(master.is_file(), keep);
+            assert_eq!(master.is_file(), keep || archive);
             assert!(music.path().join("Artist").join(format!("Album {i}")).join("01 - Song.flac").is_file());
             assert_eq!(ingest.stored_albums().len(), 0);
+        }
+    }
+
+    #[test]
+    fn split_export_registers_tracks_in_each_requested_format() {
+        let data = tempfile::tempdir().unwrap();
+        let music = tempfile::tempdir().unwrap();
+        let ingest = Ingest::new(Arc::new(Catalog::open(data.path().to_path_buf()).unwrap()));
+        ingest.command(json!({"action":"setImportFolder","path":music.path()})).unwrap();
+        let id = "b".repeat(32);
+        let dir = ingest.session_path(&id).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let master = dir.join("master.wav");
+        let mut wav = wav::Wav::create(&master, 48000, 2, 24).unwrap();
+        wav.write(&vec![0; 48000 * 6 * 2]).unwrap();
+        wav.finish().unwrap();
+        drop(wav);
+        for (format, extension) in [("wav","wav"), ("mp3","mp3"), ("flac","flac"), ("flac+mp3","flac")] {
+            let album = format!("Album {extension} {format}");
+            ingest.export(&json!({"id":id,"album":album,"artist":"Artist","titles":["One","Two"],
+                "markers":[1000],"format":format,"mp3Kbps":320,"deleteSource":false})).unwrap();
+            let folder = music.path().join("Artist").join(album);
+            for stem in ["01 - One","02 - Two"] {
+                let file = folder.join(format!("{stem}.{extension}"));
+                assert!(ingest.catalog.contains_paths(&[file]).unwrap());
+                assert_eq!(folder.join("MP3").join(format!("{stem}.mp3")).is_file(), format == "flac+mp3");
+            }
         }
     }
 

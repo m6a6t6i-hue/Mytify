@@ -257,6 +257,8 @@ class LibraryScreenState extends State<LibraryScreen> {
   /// Audio CD and vinyl import. Kept for the whole session so leaving the view
   /// keeps the form and a running job.
   IngestState get ingest => _ingest ??= IngestState(
+    containsAlbum: (key) => index.albumByKey.containsKey(key),
+    prefs: prefs,
     repository: repository as IngestRepository,
     library: repository,
     beforeCapture: () async {

@@ -155,7 +155,7 @@ void main() {
     }
     expect(repo.requests.firstWhere((r) => r['action'] == 'align')['durations'], [60000, 91000]);
     final export = repo.requests.lastWhere((r) => r['action'] == 'export');
-    expect(export['mp3Only'], isTrue);
+    expect(export['format'], 'mp3');
     expect(export['mp3Kbps'], 320);
     expect(export['titles'], ['Pierwszy', 'Drugi (wersja)']);
     expect(export['markers'], [61000]);

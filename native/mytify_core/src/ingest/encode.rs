@@ -142,6 +142,7 @@ impl Declick {
 
 pub struct Outputs<'a> {
     /// Lossless copy; None when only MP3 is wanted (recordings of a lossy stream).
+    pub wav: Option<&'a Path>,
     pub flac: Option<&'a Path>,
     pub mp3: Option<&'a Path>,
     /// MP3 bitrate in kb/s (192 or 320).
@@ -279,9 +280,11 @@ pub fn encode(input: &Path, start: u64, end: u64, out: &Outputs, cancel: &Atomic
     let bytes = bits / 8;
     let rate = wav.rate;
     let full = (1i64 << (bits - 1)) as f64;
-    if out.flac.is_none() && out.mp3.is_none() {
+    if out.wav.is_none() && out.flac.is_none() && out.mp3.is_none() {
         bail!("Nie wybrano formatu zapisu")
     }
+    let mut pcm = out.wav.map(|p| Wav::create(p, rate, channels as u16, bits as u16)).transpose()?;
+    let mut pcm_bytes = Vec::new();
     let mut flac = match out.flac {
         Some(p) => Some(Flac::new(p, rate, channels, bits)?),
         None => None,
@@ -362,6 +365,13 @@ pub fn encode(input: &Path, start: u64, end: u64, out: &Outputs, cancel: &Atomic
             }
             loudness.feed(&frame);
         }
+        if let Some(w) = pcm.as_mut() {
+            pcm_bytes.clear();
+            for sample in &ints {
+                pcm_bytes.extend_from_slice(&sample.to_le_bytes()[..bytes]);
+            }
+            w.write(&pcm_bytes)?;
+        }
         if let Some(f) = flac.as_mut() {
             f.push(&ints)?;
         }
@@ -418,6 +428,16 @@ pub fn encode(input: &Path, start: u64, end: u64, out: &Outputs, cancel: &Atomic
             p.store(((pos - start) as f32 / (end - start) as f32).to_bits(), Ordering::Release);
         }
     }
+    if let Some(mut w) = pcm {
+        w.finish()?;
+        // RIFF chunks are word-aligned, including mono 24-bit tracks with an odd frame count.
+        if w.bytes % 2 == 1 {
+            w.file.write_all(&[0])?;
+            w.file.seek(SeekFrom::Start(4))?;
+            let riff_bytes = u32::try_from(w.bytes + 37)?;
+            w.file.write_all(&riff_bytes.to_le_bytes())?;
+        }
+    }
     if let Some(f) = flac {
         f.finish()?;
     }
@@ -470,7 +490,7 @@ mod tests {
         let before = std::fs::read(&src).unwrap();
         let flac = d.path().join("a.flac");
         let mp3 = d.path().join("a.mp3");
-        let r = encode(&src, 0, 44100, &Outputs { flac: Some(&flac), mp3: Some(&mp3), mp3_kbps: 192, restore: Restore::default(), progress: None }, &AtomicBool::new(false)).unwrap();
+        let r = encode(&src, 0, 44100, &Outputs { wav: None, flac: Some(&flac), mp3: Some(&mp3), mp3_kbps: 192, restore: Restore::default(), progress: None }, &AtomicBool::new(false)).unwrap();
         assert_eq!(r.frames, 44100);
         assert_eq!(std::fs::read(&src).unwrap(), before);
         let a = decode(&flac);
@@ -486,12 +506,12 @@ mod tests {
         let src = d.path().join("m.wav");
         sine(&src, 44100, 1.0, false, false);
         let mp3 = d.path().join("a.mp3");
-        let r = encode(&src, 0, 44100, &Outputs { flac: None, mp3: Some(&mp3), mp3_kbps: 320, restore: Restore::default(), progress: None }, &AtomicBool::new(false)).unwrap();
+        let r = encode(&src, 0, 44100, &Outputs { wav: None, flac: None, mp3: Some(&mp3), mp3_kbps: 320, restore: Restore::default(), progress: None }, &AtomicBool::new(false)).unwrap();
         assert_eq!(r.frames, 44100);
         // One second at 320 kb/s is about 40 kB (192 kb/s would be about 24 kB).
         let size = std::fs::metadata(&mp3).unwrap().len();
         assert!(size > 34_000, "{size}");
-        assert!(encode(&src, 0, 44100, &Outputs { flac: None, mp3: None, mp3_kbps: 320, restore: Restore::default(), progress: None }, &AtomicBool::new(false)).is_err());
+        assert!(encode(&src, 0, 44100, &Outputs { wav: None, flac: None, mp3: None, mp3_kbps: 320, restore: Restore::default(), progress: None }, &AtomicBool::new(false)).is_err());
     }
 
     #[test]
@@ -501,7 +521,7 @@ mod tests {
         sine(&src, 48000, 2.0, true, true);
         let flac = d.path().join("b.flac");
         let restore = Restore { hum: Some(50.0), declick: true, speed: 1.0 };
-        let r = encode(&src, 0, 96000, &Outputs { flac: Some(&flac), mp3: None, mp3_kbps: 192, restore, progress: None }, &AtomicBool::new(false)).unwrap();
+        let r = encode(&src, 0, 96000, &Outputs { wav: None, flac: Some(&flac), mp3: None, mp3_kbps: 192, restore, progress: None }, &AtomicBool::new(false)).unwrap();
         assert!(r.clicks >= 8, "{}", r.clicks);
         let out = decode(&flac);
         // After the notch settles, the 50 Hz component is gone: compare 50 Hz energy.
@@ -518,7 +538,7 @@ mod tests {
         assert!(energy(tail, 50.0) < 0.005, "{}", energy(tail, 50.0));
         assert!(energy(tail, 440.0) > 0.1);
         let fast = d.path().join("c.flac");
-        let r = encode(&src, 0, 96000, &Outputs { flac: Some(&fast), mp3: None, mp3_kbps: 192, restore: Restore { hum: None, declick: false, speed: 1.02 }, progress: None }, &AtomicBool::new(false)).unwrap();
+        let r = encode(&src, 0, 96000, &Outputs { wav: None, flac: Some(&fast), mp3: None, mp3_kbps: 192, restore: Restore { hum: None, declick: false, speed: 1.02 }, progress: None }, &AtomicBool::new(false)).unwrap();
         let expected = (96000.0 / 1.02) as i64;
         assert!((r.frames as i64 - expected).abs() < 300, "{} vs {expected}", r.frames);
     }
