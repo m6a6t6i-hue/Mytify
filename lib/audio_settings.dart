@@ -27,6 +27,11 @@ class _AudioSettingsViewState extends State<AudioSettingsView> {
   OutputDevices get out => app.outputs;
   bool get android => defaultTargetPlatform == TargetPlatform.android;
 
+  List<String> _albumIds(AudioSnapshot s) {
+    final track=app.index.byId[s.currentId];
+    if(track==null)return const [];
+    return app.index.albumByKey[track.albumKey]?.tracks.map((t)=>t.id).toList() ?? const [];
+  }
   @override
   void initState() {
     super.initState();
@@ -236,8 +241,14 @@ class _AudioSettingsViewState extends State<AudioSettingsView> {
                 label: Text(tr(s.loudnessBusy == true ? 'Analizowanie głośności…' : 'Analizuj głośność utworu')),
                 onPressed: s.loudnessBusy == true ? null : () => unawaited(out.command({'action':'analyzeLoudness'})),
               )),
+              if (_albumIds(s).length > 1 && s.loudnessBusy != true)
+                Align(alignment: Alignment.centerLeft, child: TextButton.icon(icon: const Icon(Icons.album_outlined),label: Text(tr('Analizuj głośność albumu')),onPressed: ()=>unawaited(out.command({'action':'analyzeAlbumLoudness','ids':_albumIds(s)})))),
+              if (s.loudnessProgress case final p?) ...[
+                LinearProgressIndicator(value: p[1] > 0 ? p[0]/p[1] : null),
+                Row(children:[Text('${p[0]} / ${p[1]}',style:Ctl.label),const Spacer(),TextButton(onPressed:()=>unawaited(out.command({'action':'cancelLoudness'})),child:Text(tr('Anuluj')))]),
+              ],
               if (s.loudnessResult case final m?)
-                Text('${(m['lufs'] as num).toStringAsFixed(1)} LUFS · ${(m['gainDb'] as num).toStringAsFixed(1)} dB', style: Ctl.label),
+                Text('${tr(s.loudnessAlbum ? 'Album' : 'Utwór')}: ${(m['lufs'] as num).toStringAsFixed(1)} LUFS · ${(m['gainDb'] as num).toStringAsFixed(1)} dB', style: Ctl.label),
               if (s.loudnessError != null) Text(s.loudnessError!, style: Ctl.label),
             ],
             SectionTitle(tr('Zaawansowane')),

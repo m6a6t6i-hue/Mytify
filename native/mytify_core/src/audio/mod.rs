@@ -59,6 +59,9 @@ struct Data {
     loudness_result: Option<loudness::Measurement>,
     loudness_id: Option<String>,
     loudness_error: Option<String>,
+    loudness_members: Vec<String>,
+    loudness_progress: Option<(usize,usize)>,
+    loudness_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct RadioEntry {
@@ -131,6 +134,8 @@ pub struct State {
     pub loudness_busy: bool,
     pub loudness_result: Option<loudness::Measurement>,
     pub loudness_error: Option<String>,
+    pub loudness_progress: Option<(usize,usize)>,
+    pub loudness_album: bool,
     pub revision: u64,
     pub equalizer: eq::Equalizer,
     pub radio: Option<RadioState>,
@@ -179,6 +184,8 @@ pub enum Action {
     },
     ReplayGain { mode: replaygain::Mode },
     AnalyzeLoudness,
+    AnalyzeAlbumLoudness { ids:Vec<String> },
+    CancelLoudness,
     ParametricEqualizer { enabled: bool, bands: Vec<eq::Band>, #[serde(rename = "preampDb")] preamp_db: f32 },
     /// A live station: `id` is "radio:" plus the directory id or a hash of the address.
     Radio {
@@ -343,8 +350,10 @@ impl Player {
             direct_pcm: data.selected_device.starts_with("exclusive:") && self.signals.direct_pcm.load(Ordering::Acquire) && !self.signals.paused.load(Ordering::Acquire) && self.signals.ready.load(Ordering::Acquire),
             replay_gain: replaygain::Mode::from_code(self.signals.replay_gain_mode.load(Ordering::Acquire)),
             loudness_busy: data.loudness_busy,
-            loudness_result: if data.loudness_id.as_ref()==data.ids.get(active) {data.loudness_result} else {None},
-            loudness_error: if data.loudness_id.as_ref()==data.ids.get(active) {data.loudness_error.clone()} else {None},
+            loudness_result: if data.ids.get(active).is_some_and(|id|data.loudness_members.contains(id)) {data.loudness_result} else {None},
+            loudness_error: if data.ids.get(active).is_some_and(|id|data.loudness_members.contains(id)) {data.loudness_error.clone()} else {None},
+            loudness_progress:data.loudness_progress,
+            loudness_album:data.loudness_members.len()>1,
             revision: data.revision,
             equalizer: data.equalizer.clone(),
             radio: data.radio.as_ref().map(|r| {
@@ -821,6 +830,8 @@ impl Worker {
                 self.signals.paused.store(false, Ordering::Release);
             }
             Action::AnalyzeLoudness => { self.analyze_loudness(); }
+            Action::AnalyzeAlbumLoudness { ids } => { self.analyze_album_loudness(ids)?; }
+            Action::CancelLoudness => { if let Some(c)=&self.data.lock().unwrap().loudness_cancel {c.store(true,Ordering::Relaxed);} }
             Action::ReplayGain { mode } => {
                 self.settings.replay_gain=mode;
                 self.signals.replay_gain_mode.store(mode as u32,Ordering::Release);
@@ -915,7 +926,7 @@ impl Worker {
             let mut d=self.data.lock().unwrap();
             if d.loudness_busy || d.radio.is_some(){return;}
             let Some(id)=d.ids.get(active).cloned() else{return;};
-            d.loudness_busy=true;d.loudness_id=Some(id.clone());d.loudness_error=None;d.loudness_result=None;id
+            d.loudness_busy=true;d.loudness_members=vec![id.clone()];d.loudness_progress=None;d.loudness_id=Some(id.clone());d.loudness_error=None;d.loudness_result=None;id
         };
         let catalog=self.catalog.clone();let data=self.data.clone();
         std::thread::spawn(move || {
@@ -938,6 +949,53 @@ impl Worker {
                 Err(e)=>d.loudness_error=Some(e.to_string()),
             }
         });
+    }
+    fn analyze_album_loudness(&self,ids:Vec<String>)->Result<()> {
+        let unique:std::collections::HashSet<_>=ids.iter().collect();
+        anyhow::ensure!((2..=500).contains(&ids.len()) && unique.len()==ids.len() && ids.iter().all(|id|id.len()==64 && id.bytes().all(|b|b.is_ascii_hexdigit())),"Invalid album");
+        let cancel=Arc::new(std::sync::atomic::AtomicBool::new(false));
+        {
+            let mut d=self.data.lock().unwrap();
+            anyhow::ensure!(!d.loudness_busy,"Analysis already running");
+            let active=self.signals.active.load(Ordering::Acquire);
+            anyhow::ensure!(d.radio.is_none() && d.ids.get(active).is_some_and(|id|ids.contains(id)),"Album does not contain current track");
+            d.loudness_busy=true;d.loudness_members=ids.clone();d.loudness_progress=Some((0,ids.len()));
+            d.loudness_result=None;d.loudness_error=None;d.loudness_cancel=Some(cancel.clone());
+        }
+        let catalog=self.catalog.clone();let data=self.data.clone();
+        std::thread::spawn(move || {
+            let result=(||->Result<_>{
+                let mut paths=Vec::with_capacity(ids.len());
+                for id in &ids{
+                    anyhow::ensure!(!cancel.load(Ordering::Relaxed),"Analysis cancelled");
+                    anyhow::ensure!(!catalog.network_only(id),"Album analysis requires all tracks locally");
+                    paths.push((id.clone(),catalog.audio_path(id)?));
+                }
+                let (album,tracks)=loudness::measure_album(&paths,&cancel,|done|{
+                    data.lock().unwrap().loudness_progress=Some((done,ids.len()));
+                })?;
+                anyhow::ensure!(!cancel.load(Ordering::Relaxed),"Analysis cancelled");
+                for (id,m) in &tracks{loudness::store(&catalog.root,id,*m)?;}
+                loudness::store_album(&catalog.root,&ids,album)?;
+                Ok((album,tracks))
+            })();
+            let mut d=data.lock().unwrap();d.loudness_busy=false;d.loudness_progress=None;d.loudness_cancel=None;
+            match result{
+                Ok((album,tracks))=>{
+                    d.loudness_result=Some(album);
+                    for id in &ids{
+                        if let Some(i)=d.ids.iter().position(|x|x==id){
+                            if let Some(info)=d.infos.get_mut(i){
+                                loudness::supplement_album(&mut info.replay_gain,album);
+                                if let Some((_,m))=tracks.iter().find(|(t,_)|t==id){loudness::supplement(&mut info.replay_gain,*m);}
+                            }
+                        }
+                    }
+                }
+                Err(e)=>d.loudness_error=Some(e.to_string()),
+            }
+        });
+        Ok(())
     }
     fn produce_live(&mut self) -> Result<bool> {
         let Some(live) = &self.live else {

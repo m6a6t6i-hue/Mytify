@@ -66,6 +66,7 @@ impl QueueInput {
                 .and_then(|input| NativeSource::open_reader(input.reader, &input.name, seek_ms))
                 .and_then(|mut source| {
                     if let Some(m)=super::loudness::cached(&catalog.root,id){super::loudness::supplement(&mut source.info.replay_gain,m);}
+                    if let Some(m)=super::loudness::cached_album(&catalog.root,id){super::loudness::supplement_album(&mut source.info.replay_gain,m);}
                     source.next().map(|first| (source, first))
                 });
             match result {

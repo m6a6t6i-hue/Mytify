@@ -27,6 +27,8 @@ class AudioSnapshot {
   final bool directPcm;
   final String? replayGain;
   final bool? loudnessBusy;
+  final bool loudnessAlbum;
+  final List<int>? loudnessProgress;
   final Map<String,dynamic>? loudnessResult;
   final String? loudnessError;
 
@@ -61,6 +63,8 @@ class AudioSnapshot {
     this.directPcm = false,
     this.replayGain,
     this.loudnessBusy,
+    this.loudnessAlbum = false,
+    this.loudnessProgress,
     this.loudnessResult,
     this.loudnessError,
     this.radio,
@@ -93,6 +97,8 @@ class AudioSnapshot {
     directPcm: j['directPcm'] == true,
     replayGain: j['replayGain'] as String?,
     loudnessBusy: j['loudnessBusy'] as bool?,
+    loudnessAlbum: j['loudnessAlbum'] == true,
+    loudnessProgress: j['loudnessProgress'] is List ? (j['loudnessProgress'] as List).map((v)=>(v as num).toInt()).toList() : null,
     loudnessResult: j['loudnessResult'] is Map ? Map<String,dynamic>.from(j['loudnessResult'] as Map) : null,
     loudnessError: j['loudnessError'] as String?,
     radio: j['radio'] is Map ? Map<String, dynamic>.from(j['radio'] as Map) : null,

@@ -45,5 +45,8 @@ Android reads Vorbis comments (FLAC/Ogg) and ID3 TXXX gain/peak tags from Media3
 ## Offline loudness analysis (Windows first increment)
 Single local track analysis from Audio settings, on a separate worker thread. Mono/stereo K-weighted 48 kHz measurement with 400 ms blocks, 100 ms hop, -70 LUFS absolute and -10 LU relative gates (BS.1770). Playback target -18 LUFS, sample peak guard (not true peak). Results cached by content ID in loudness-v1; original files untouched; embedded track tags win. Album aggregation, Android analysis, cancellation, conformance/reference corpus testing and hardware validation remain outstanding. No automatic whole-library scan.
 
+## Album loudness (Windows)
+Analyze the current album membership from the library view, up to 500 local tracks. Pool K-weighted block energies across independently decoded tracks and apply the absolute and relative gates globally, rather than averaging LUFS. One album gain and peak, with per-track results cached too. Existing embedded album/track tags take precedence. No audio files changed. Progress and cancel during album scan; no album result published on cancellation or unreadable member. Independent track boundary windows and cache by track ID mean a changed album grouping requires reanalysis. Android measurement, reference conformance and true-peak remain outstanding.
+
 ## Gate
 Each phase: automated tests and downloadable Actions artifacts. Final: manual owner acceptance on Android and Windows, regression checks for local playback, network playback, Android Auto, ripping, transfers and library persistence. No release without explicit owner approval. Increment stable version only when preparing approved release. Verify publication and updater paths at merge.
