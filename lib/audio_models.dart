@@ -25,6 +25,7 @@ class AudioSnapshot {
   /// {enabled, gains[10]} when this platform has the equalizer.
   final Map<String, dynamic>? equalizer;
   final bool directPcm;
+  final String? replayGain;
 
   /// The station on air: {id, name, url, logo, title, station, codec, bitrate, reconnecting}.
   /// `title` is only what the station itself reports.
@@ -55,6 +56,7 @@ class AudioSnapshot {
     this.output,
     this.equalizer,
     this.directPcm = false,
+    this.replayGain,
     this.radio,
     this.selectedDevice = 'auto',
   });
@@ -83,6 +85,7 @@ class AudioSnapshot {
     output: j['output'] as Map<String, dynamic>?,
     equalizer: j['equalizer'] as Map<String, dynamic>?,
     directPcm: j['directPcm'] == true,
+    replayGain: j['replayGain'] as String?,
     radio: j['radio'] is Map ? Map<String, dynamic>.from(j['radio'] as Map) : null,
     selectedDevice: j['selectedDevice'] as String,
   );

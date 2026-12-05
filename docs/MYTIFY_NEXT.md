@@ -36,5 +36,8 @@ Offline paste import for standard AutoEQ Equalizer APO parametric presets. Stric
 ## Device EQ profiles
 One named PEQ snapshot per explicitly selected output, saved in UI preferences. Apply on explicit selection; pause around transition and resume only after success. Disable previous bound EQ when moving to an unbound device. System default (auto), DLNA and test sinks are not binding targets. Android local physical Bluetooth/USB routes are not yet exposed individually; OS-driven changes and startup restoration are not implemented. No forced software volume change. Fixed AutoEQ Dart interpolation lint.
 
+## ReplayGain first increment (Windows)
+Read standard track/album gain and peak metadata from the existing Symphonia probe and format reader, including WebDAV readers. Carry both gains in the queued PCM block so prefetched album boundaries use the correct tags. Mode is persisted, Off by default, Album falls back to Track, absent gain is unity, absent peak prevents boost. Peak guard is a sample-peak estimate before DSP, not a true-peak limiter. Direct PCM is disabled when normalization is enabled. Shared UI exposes mode when supported. Android metadata and render integration, measurement/tag writer and physical validation remain outstanding.
+
 ## Gate
 Each phase: automated tests and downloadable Actions artifacts. Final: manual owner acceptance on Android and Windows, regression checks for local playback, network playback, Android Auto, ripping, transfers and library persistence. No release without explicit owner approval. Increment stable version only when preparing approved release. Verify publication and updater paths at merge.

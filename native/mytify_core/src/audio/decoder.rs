@@ -23,6 +23,7 @@ pub struct SourceInfo {
     pub bit_depth: u32,
     pub duration_ms: u64,
     pub resampled: bool,
+    pub replay_gain: super::replaygain::Tags,
 }
 pub(crate) struct NativeSource {
     format: Box<dyn FormatReader>,
@@ -48,7 +49,7 @@ impl NativeSource {
         if let Some(ext) = Path::new(name).extension().and_then(|s| s.to_str()) {
             hint.with_extension(ext);
         }
-        let probed = symphonia::default::get_probe().format(
+        let mut probed = symphonia::default::get_probe().format(
             &hint,
             MediaSourceStream::new(reader, Default::default()),
             &FormatOptions {
@@ -57,7 +58,10 @@ impl NativeSource {
             },
             &MetadataOptions::default(),
         )?;
+        let mut replay_gain=super::replaygain::Tags::default();
+        if let Some(meta)=probed.metadata.get(){if let Some(rev)=meta.current(){replay_gain.read(rev.tags());}}
         let mut format = probed.format;
+        if let Some(rev)=format.metadata().current(){replay_gain.read(rev.tags());}
         let track = format
             .default_track()
             .ok_or_else(|| anyhow!("Brak ścieżki audio"))?;
@@ -102,6 +106,7 @@ impl NativeSource {
                 bit_depth: params.bits_per_sample.unwrap_or(0),
                 duration_ms,
                 resampled: false,
+                replay_gain,
             },
         };
         source.refill()?; // Read one packet to confirm actual decoder parameters before opening DSP.

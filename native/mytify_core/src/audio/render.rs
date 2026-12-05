@@ -17,6 +17,8 @@ pub struct AudioBlock {
     pub terminal: bool,
     /// A nonterminal format boundary; do not mark the queue completed.
     pub drain: bool,
+    pub replay_track: f32,
+    pub replay_album: f32,
 }
 impl AudioBlock {
     fn new() -> Box<Self> {
@@ -28,6 +30,8 @@ impl AudioBlock {
             epoch: 0,
             terminal: false,
             drain: false,
+            replay_track: 1.0,
+            replay_album: 1.0,
         })
     }
 }
@@ -44,6 +48,7 @@ pub struct Signals {
     pub device_failed: AtomicBool,
     /// True only after an exclusive callback emitted frames with unity gain and no EQ.
     pub direct_pcm: AtomicBool,
+    pub replay_gain_mode: AtomicU32,
     /// Epoch-tagged render boundary and hardware acknowledgement; 0 means none.
     pub drain_requested: AtomicU64,
     pub drained: AtomicU64,
@@ -66,6 +71,7 @@ impl Signals {
             rendered_frames: AtomicU64::new(0),
             device_failed: AtomicBool::new(false),
             direct_pcm: AtomicBool::new(false),
+            replay_gain_mode: AtomicU32::new(0),
             drain_requested: AtomicU64::new(0),
             drained: AtomicU64::new(0),
             scope: (0..SCOPE).map(|_| AtomicU32::new(0)).collect(),
@@ -177,7 +183,8 @@ impl Renderer {
         }
         let gain = f32::from_bits(self.signals.gain.load(Ordering::Relaxed));
         self.eq.update(&self.signals.eq);
-        let direct = exclusive && channels == 2 && gain == 1.0 && self.gain == 1.0 && !self.eq.is_active();
+        let mode = super::replaygain::Mode::from_code(self.signals.replay_gain_mode.load(Ordering::Acquire));
+        let direct = exclusive && channels == 2 && gain == 1.0 && self.gain == 1.0 && !self.eq.is_active() && mode == super::replaygain::Mode::Off;
         let mut last = None;
         let mut rendered = 0;
         let mut head = self.signals.scope_head.load(Ordering::Relaxed);
@@ -220,7 +227,10 @@ impl Renderer {
                     self.recycle(old);
                     break;
                 }
-                let sample = if direct { block.samples[self.offset] } else { self.eq.process(block.samples[self.offset]) };
+                let factor=match mode {super::replaygain::Mode::Off=>1.0,super::replaygain::Mode::Track=>block.replay_track,super::replaygain::Mode::Album=>block.replay_album};
+                let mut raw=block.samples[self.offset];
+                if factor!=1.0 {raw[0]*=factor;raw[1]*=factor;}
+                let sample = if direct { raw } else { self.eq.process(raw) };
                 self.signals.scope[(head as usize) & (SCOPE - 1)]
                     .store(((sample[0] + sample[1]) * 0.5).to_bits(), Ordering::Relaxed);
                 head += 1;

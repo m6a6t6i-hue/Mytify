@@ -2,6 +2,7 @@ pub mod decoder;
 pub mod eq;
 mod output;
 pub mod render;
+pub mod replaygain;
 pub(crate) mod live;
 mod sequence;
 pub mod spectrum;
@@ -25,6 +26,7 @@ struct Settings {
     volume: f32,
     #[serde(default)]
     equalizer: eq::Equalizer,
+    #[serde(default)] replay_gain: replaygain::Mode,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -32,6 +34,7 @@ impl Default for Settings {
             device_id: "auto".into(),
             volume: 80.0,
             equalizer: eq::Equalizer::default(),
+            replay_gain: replaygain::Mode::Off,
         }
     }
 }
@@ -119,6 +122,7 @@ pub struct State {
     pub underrun_frames: u64,
     pub rendered_frames: u64,
     pub direct_pcm: bool,
+    pub replay_gain: replaygain::Mode,
     pub revision: u64,
     pub equalizer: eq::Equalizer,
     pub radio: Option<RadioState>,
@@ -165,6 +169,7 @@ pub enum Action {
         enabled: bool,
         gains: Vec<f32>,
     },
+    ReplayGain { mode: replaygain::Mode },
     ParametricEqualizer { enabled: bool, bands: Vec<eq::Band>, #[serde(rename = "preampDb")] preamp_db: f32 },
     /// A live station: `id` is "radio:" plus the directory id or a hash of the address.
     Radio {
@@ -223,6 +228,7 @@ impl Player {
         let signals = Arc::new(Signals::new(settings.volume));
         let equalizer = settings.equalizer.clone().clean();
         signals.eq.set(&equalizer);
+        signals.replay_gain_mode.store(settings.replay_gain as u32,Ordering::Release);
         let data = Arc::new(Mutex::new(Data {
             selected_device: settings.device_id.clone(),
             equalizer,
@@ -282,6 +288,7 @@ impl Player {
             device_id,
             volume: f32::from_bits(self.signals.gain.load(Ordering::Relaxed)) * 100.0,
             equalizer,
+            replay_gain: replaygain::Mode::from_code(self.signals.replay_gain_mode.load(Ordering::Acquire)),
         };
         persist_settings(&self.root, &self.settings_io, &settings)
     }
@@ -325,6 +332,7 @@ impl Player {
             underrun_frames: self.signals.underrun_frames.load(Ordering::Relaxed),
             rendered_frames: self.signals.rendered_frames.load(Ordering::Relaxed),
             direct_pcm: data.selected_device.starts_with("exclusive:") && self.signals.direct_pcm.load(Ordering::Acquire) && !self.signals.paused.load(Ordering::Acquire) && self.signals.ready.load(Ordering::Acquire),
+            replay_gain: replaygain::Mode::from_code(self.signals.replay_gain_mode.load(Ordering::Acquire)),
             revision: data.revision,
             equalizer: data.equalizer.clone(),
             radio: data.radio.as_ref().map(|r| {
@@ -800,6 +808,12 @@ impl Worker {
                 self.reset(base, 0);
                 self.signals.paused.store(false, Ordering::Release);
             }
+            Action::ReplayGain { mode } => {
+                self.settings.replay_gain=mode;
+                self.signals.replay_gain_mode.store(mode as u32,Ordering::Release);
+                self.signals.direct_pcm.store(false,Ordering::Release);
+                self.dirty=true;
+            }
             Action::Equalizer { enabled, gains } => {
                 let eq = eq::Equalizer { enabled, gains, parametric: None }.clean();
                 self.signals.eq.set(&eq);
@@ -908,6 +922,8 @@ impl Worker {
         block.drain = false;
         block.epoch = self.signals.epoch.load(Ordering::Acquire);
         block.track = 0;
+        block.replay_track=1.0;
+        block.replay_album=1.0;
         block.start = self.live_position;
         self.live_position += block.len as u64;
         feeder.send(block);
@@ -1033,6 +1049,9 @@ impl Worker {
             if block.len == 0 {
                 block.track = frame.index;
                 block.start = frame.position;
+                let tags=self.data.lock().unwrap().infos[frame.index].replay_gain;
+                block.replay_track=tags.factor(replaygain::Mode::Track);
+                block.replay_album=tags.factor(replaygain::Mode::Album);
             } else if frame.index != block.track || frame.position != block.start + block.len as u64
             {
                 self.pending_frame = Some(frame);

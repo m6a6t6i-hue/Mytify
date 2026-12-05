@@ -222,6 +222,14 @@ class _AudioSettingsViewState extends State<AudioSettingsView> {
               SectionTitle(tr('Barwa dźwięku')),
               EqualizerModePanel(app: app, snapshot: s),
             ],
+            if (s.replayGain != null) ...[
+              _labelled('ReplayGain', narrow: narrow, DropdownButtonFormField<String>(
+                key: ValueKey(s.replayGain), initialValue: s.replayGain,
+                items: [DropdownMenuItem(value:'off',child:Text(tr('Wyłączony'))),DropdownMenuItem(value:'track',child:Text(tr('Utwór'))),DropdownMenuItem(value:'album',child:Text(tr('Album')))],
+                onChanged:(v){if(v!=null)unawaited(out.command({'action':'replayGain','mode':v}));},
+              )),
+              Text(tr('Normalizacja na podstawie zapisanych tagów ReplayGain. Bez tagów poziom pozostaje bez zmian.'),style:Ctl.label),
+            ],
             SectionTitle(tr('Zaawansowane')),
             Collapsible(title: tr('Diagnostyka dźwięku'), child: _diagnostics(s)),
             Collapsible(title: tr('Protokoły i zgodność'), child: _protocols()),
