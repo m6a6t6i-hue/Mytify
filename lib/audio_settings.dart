@@ -5,7 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'design.dart';
 import 'devices.dart';
-import 'equalizer.dart';
+import 'parametric_equalizer.dart';
 import 'main.dart';
 import 'model.dart';
 import 'player_ui.dart';
@@ -220,7 +220,7 @@ class _AudioSettingsViewState extends State<AudioSettingsView> {
               ),
             if (s.equalizer != null) ...[
               SectionTitle(tr('Barwa dźwięku')),
-              EqualizerPanel(app: app, snapshot: s),
+              EqualizerModePanel(app: app, snapshot: s),
             ],
             SectionTitle(tr('Zaawansowane')),
             Collapsible(title: tr('Diagnostyka dźwięku'), child: _diagnostics(s)),
