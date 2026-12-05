@@ -165,6 +165,7 @@ pub enum Action {
         enabled: bool,
         gains: Vec<f32>,
     },
+    ParametricEqualizer { enabled: bool, bands: Vec<eq::Band>, #[serde(rename = "preampDb")] preamp_db: f32 },
     /// A live station: `id` is "radio:" plus the directory id or a hash of the address.
     Radio {
         id: String,
@@ -800,7 +801,14 @@ impl Worker {
                 self.signals.paused.store(false, Ordering::Release);
             }
             Action::Equalizer { enabled, gains } => {
-                let eq = eq::Equalizer { enabled, gains }.clean();
+                let eq = eq::Equalizer { enabled, gains, parametric: None }.clean();
+                self.signals.eq.set(&eq);
+                self.data.lock().unwrap().equalizer = eq.clone();
+                self.settings.equalizer = eq;
+                self.dirty = true;
+            }
+            Action::ParametricEqualizer { enabled, bands, preamp_db } => {
+                let eq = eq::Equalizer { enabled, gains: self.settings.equalizer.gains.clone(), parametric: Some(eq::Parametric { bands, preamp_db }) }.clean();
                 self.signals.eq.set(&eq);
                 self.data.lock().unwrap().equalizer = eq.clone();
                 self.settings.equalizer = eq;

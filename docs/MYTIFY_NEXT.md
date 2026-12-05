@@ -27,5 +27,8 @@ Exclusive rendering can use a direct PCM bypass only at actual unity software ga
 ## Audio Engine sixth increment
 Exclusive sequences now stop at a different source sample rate and retain the opened next decoder. A nonterminal epoch-tagged boundary drains queued PCM and asks the exclusive hardware thread to stop submitting buffers. After the endpoint reports zero padding, the worker renegotiates the next track rate and resumes. Seeks/stops invalidate old boundaries through the existing generation counter. Same-rate playback and nonexclusive paths keep their prior behavior. Mixed-rate transitions can contain a short silent gap while the DAC relocks; actual hardware drain and switching still need Windows/DAC validation. Added a renderer boundary test.
 
+## Audio Engine seventh increment (Rust DSP)
+Added persisted parametric EQ configuration with up to 20 bands, peak/shelf/pass/notch filters, frequency, gain, Q, enable and negative preamp, with f64 coefficients/state, fixed callback storage and exact disabled bypass. Positive gain headroom is estimated from boosts, not a guarantee against resonant overshoot. Graphic EQ remains default. Android and Flutter controls must match the new configuration before the feature is complete. Native response tests added.
+
 ## Gate
 Each phase: automated tests and downloadable Actions artifacts. Final: manual owner acceptance on Android and Windows, regression checks for local playback, network playback, Android Auto, ripping, transfers and library persistence. No release without explicit owner approval. Increment stable version only when preparing approved release. Verify publication and updater paths at merge.
