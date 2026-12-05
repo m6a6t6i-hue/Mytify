@@ -129,6 +129,7 @@ class PlaybackService : MediaLibraryService() {
         UsbAudio.manager(this).registerAudioDeviceCallback(usbCallback, handler)
         Equalizer.load(this)
         ReplayGain.load(this)
+        HeadphoneCrossfeed.load(this)
         Lang.load(this)
         val p = createPlayer(null)
         val intent =
@@ -456,7 +457,7 @@ class PlaybackService : MediaLibraryService() {
         val next=if(enabled){
             val device=usbDevice ?: error("Select a USB DAC")
             require(android.os.Build.VERSION.SDK_INT>=34)
-            check(networkTarget==null && old.volume==1f && !Equalizer.enabled && ReplayGain.mode==ReplayGainMode.OFF){"PCM32 requires unity volume, EQ and ReplayGain off"}
+            check(networkTarget==null && old.volume==1f && !Equalizer.enabled && ReplayGain.mode==ReplayGainMode.OFF && HeadphoneCrossfeed.mode==0){"PCM32 requires unity volume, EQ and ReplayGain off"}
             check(!usbDirect.armed){"Disable ordinary USB Direct first"}
             IntegerUsbPlayer(this,catalog,device){message->errorMessage=message;errorSerial++;revision++}
         }else createPlayer(null).also{it.setPreferredAudioDevice(usbDevice)}
@@ -679,6 +680,7 @@ class PlaybackService : MediaLibraryService() {
             "selectedDevice" to selectedOutputId(),
             "equalizer" to if (p is IntegerUsbPlayer) null else Equalizer.json(),
             "replayGain" to if (p is DlnaPlayer || p is IntegerUsbPlayer) null else ReplayGain.mode.wire,
+            "crossfeed" to if (p is DlnaPlayer || p is IntegerUsbPlayer) null else HeadphoneCrossfeed.mode,
             "loudnessBusy" to if (p is DlnaPlayer) null else ls.busy,
             "loudnessAlbum" to (ls.members.size > 1),
             "loudnessProgress" to if (ls.busy) JSONArray(listOf(ls.done,ls.members.size)) else null,

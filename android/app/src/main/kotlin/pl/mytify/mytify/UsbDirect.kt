@@ -37,11 +37,11 @@ internal class UsbDirect(private val context:Context,private val fail:(String)->
     val armed get()=device!=null
     val requestedRate get()=rate
     fun volume(value:Float){volume=value}
-    fun compatibleControls()=volume==1f && !Equalizer.enabled && ReplayGain.mode==ReplayGainMode.OFF
+    fun compatibleControls()=volume==1f && !Equalizer.enabled && ReplayGain.mode==ReplayGainMode.OFF && HeadphoneCrossfeed.mode==0
     @Synchronized fun arm(d:AudioDeviceInfo, userVolume:Float) {
         check(Build.VERSION.SDK_INT>=34){"Requires Android 14"}
         volume=userVolume
-        check(compatibleControls()){"Set Mytify volume to 100%, disable EQ and ReplayGain, and use external volume control"}
+        check(compatibleControls()){"Set Mytify volume to 100%, disable EQ, ReplayGain and Crossfeed, and use external volume control"}
         clear()
         device=d;configured=false;rate=0;encoding=0;output=null;routeVerified=false;state="armed";repacked24=false
     }

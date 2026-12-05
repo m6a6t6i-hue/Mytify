@@ -159,6 +159,8 @@ internal class EqSink(sink: AudioSink, private val loudnessCache: LoudnessCache?
     private var encoding = C.ENCODING_PCM_16BIT
     private var channels = 2
     private var filter: EqFilter? = null
+    private var crossfeed: CrossfeedFilter? = null
+    private val frame = FloatArray(2)
     private var out: ByteBuffer? = null
     private var source: ByteBuffer? = null
     private var sourceStart = 0
@@ -177,12 +179,14 @@ internal class EqSink(sink: AudioSink, private val loudnessCache: LoudnessCache?
         encoding = f.pcmEncoding
         channels = max(1, f.channelCount)
         filter = if (f.sampleRate > 0) EqFilter(f.sampleRate, channels) else null
+        crossfeed = if (f.sampleRate > 0 && channels == 2) CrossfeedFilter(f.sampleRate) else null
         source = null
         super.configure(audioSinkConfig)
     }
 
     override fun flush() {
         filter?.reset()
+        crossfeed?.reset()
         source = null
         super.flush()
     }
@@ -192,6 +196,7 @@ internal class EqSink(sink: AudioSink, private val loudnessCache: LoudnessCache?
         replayTrack = 1f
         replayAlbum = 1f
         filter?.reset()
+        crossfeed?.reset()
         source = null
         super.reset()
     }
@@ -215,12 +220,14 @@ internal class EqSink(sink: AudioSink, private val loudnessCache: LoudnessCache?
             val f = filter
             val size = bytes()
             f?.update()
+            crossfeed?.set(if (usbDirect?.armed == true) 0 else HeadphoneCrossfeed.mode)
+            if (usbDirect?.armed == true) crossfeed?.reset()
             val factor = when (ReplayGain.mode) {
                 ReplayGainMode.OFF -> 1f
                 ReplayGainMode.TRACK -> replayTrack
                 ReplayGainMode.ALBUM -> replayAlbum
             }
-            filtered = usbDirect?.armed != true && f != null && size != 0 && (f.active || factor != 1f)
+            filtered = usbDirect?.armed != true && f != null && size != 0 && (f.active || factor != 1f || crossfeed?.active == true)
             if (filtered) fill(buffer, f!!, size, factor)
         }
         if (!filtered) {
@@ -247,6 +254,35 @@ internal class EqSink(sink: AudioSink, private val loudnessCache: LoudnessCache?
         val b = buffer.duplicate().order(ByteOrder.nativeOrder())
         val frames = n / (size * channels)
         var at = b.position()
+        val cross = crossfeed
+        if (channels == 2 && cross?.active == true) {
+            for (fr in 0 until frames) {
+                for (ch in 0..1) {
+                    val x = when (encoding) {
+                        C.ENCODING_PCM_16BIT -> b.getShort(at) / 32768f
+                        C.ENCODING_PCM_24BIT -> ((b.get(at).toInt() and 0xff) or ((b.get(at+1).toInt() and 0xff) shl 8) or (b.get(at+2).toInt() shl 16)) / 8388608f
+                        C.ENCODING_PCM_32BIT -> b.getInt(at) / 2147483648f
+                        else -> b.getFloat(at)
+                    }
+                    frame[ch] = f.process(x * factor, ch)
+                    at += size
+                }
+                cross.process(frame[0], frame[1])
+                frame[0]=cross.left;frame[1]=cross.right
+                for (ch in 0..1) {
+                    val y=frame[ch]
+                    when (encoding) {
+                        C.ENCODING_PCM_16BIT -> o.putShort((y*32768.0).coerceIn(-32768.0,32767.0).toInt().toShort())
+                        C.ENCODING_PCM_24BIT -> {
+                            val v=(y*8388608.0).coerceIn(-8388608.0,8388607.0).toInt()
+                            o.put(v.toByte()).put((v shr 8).toByte()).put((v shr 16).toByte())
+                        }
+                        C.ENCODING_PCM_32BIT -> o.putInt((y*2147483648.0).coerceIn(-2147483648.0,2147483647.0).toInt())
+                        else -> o.putFloat(y)
+                    }
+                }
+            }
+        } else {
         for (fr in 0 until frames) {
             for (ch in 0 until channels) {
                 when (encoding) {
@@ -267,6 +303,7 @@ internal class EqSink(sink: AudioSink, private val loudnessCache: LoudnessCache?
                 }
                 at += size
             }
+        }
         }
         // A trailing partial frame (should not happen) passes unchanged.
         while (at < b.limit()) o.put(b.get(at++))

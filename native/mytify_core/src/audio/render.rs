@@ -56,6 +56,7 @@ pub struct Signals {
     pub scope: Box<[AtomicU32]>,
     pub scope_head: AtomicU64,
     pub eq: eq::Shared,
+    pub crossfeed: AtomicU32,
 }
 impl Signals {
     pub fn new(volume: f32) -> Self {
@@ -77,6 +78,7 @@ impl Signals {
             scope: (0..SCOPE).map(|_| AtomicU32::new(0)).collect(),
             scope_head: AtomicU64::new(0),
             eq: eq::Shared::new(&eq::Equalizer::default()),
+            crossfeed: AtomicU32::new(0),
         }
     }
 }
@@ -108,6 +110,8 @@ pub struct Renderer {
     gain: f32,
     step: f32,
     eq: eq::Filter,
+    crossfeed: super::crossfeed::Crossfeed,
+    crossfeed_epoch: u64,
 }
 pub fn pipe(rate: u32, signals: Arc<Signals>) -> (Feeder, Renderer) {
     let count = ((rate as usize * 3) / BLOCK).clamp(32, 2048);
@@ -131,6 +135,8 @@ pub fn pipe(rate: u32, signals: Arc<Signals>) -> (Feeder, Renderer) {
             gain: f32::from_bits(signals.gain.load(Ordering::Relaxed)),
             step: 1.0 / (rate as f32 * 0.005),
             eq: eq::Filter::new(rate),
+            crossfeed: super::crossfeed::Crossfeed::new(rate),
+            crossfeed_epoch: 0,
             signals,
         },
     )
@@ -174,6 +180,7 @@ impl Renderer {
         }
         let epoch = self.signals.epoch.load(Ordering::Acquire);
         self.purge(epoch);
+        if self.crossfeed_epoch != epoch { self.crossfeed.reset(); self.crossfeed_epoch=epoch; }
         if self.signals.paused.load(Ordering::Acquire)
             || !self.signals.ready.load(Ordering::Acquire)
             || self.signals.drain_requested.load(Ordering::Acquire) == epoch
@@ -183,8 +190,10 @@ impl Renderer {
         }
         let gain = f32::from_bits(self.signals.gain.load(Ordering::Relaxed));
         self.eq.update(&self.signals.eq);
+        let crossfeed = if channels == 2 { self.signals.crossfeed.load(Ordering::Acquire) } else { 0 };
+        self.crossfeed.set(crossfeed);
         let mode = super::replaygain::Mode::from_code(self.signals.replay_gain_mode.load(Ordering::Acquire));
-        let direct = exclusive && channels == 2 && gain == 1.0 && self.gain == 1.0 && !self.eq.is_active() && mode == super::replaygain::Mode::Off;
+        let direct = exclusive && channels == 2 && gain == 1.0 && self.gain == 1.0 && !self.eq.is_active() && !self.crossfeed.active() && mode == super::replaygain::Mode::Off;
         let mut last = None;
         let mut rendered = 0;
         let mut head = self.signals.scope_head.load(Ordering::Relaxed);
@@ -230,7 +239,8 @@ impl Renderer {
                 let factor=match mode {super::replaygain::Mode::Off=>1.0,super::replaygain::Mode::Track=>block.replay_track,super::replaygain::Mode::Album=>block.replay_album};
                 let mut raw=block.samples[self.offset];
                 if factor!=1.0 {raw[0]*=factor;raw[1]*=factor;}
-                let sample = if direct { raw } else { self.eq.process(raw) };
+                let mut sample = if direct { raw } else { self.eq.process(raw) };
+                if channels == 2 && !direct { sample=self.crossfeed.process(sample); }
                 self.signals.scope[(head as usize) & (SCOPE - 1)]
                     .store(((sample[0] + sample[1]) * 0.5).to_bits(), Ordering::Relaxed);
                 head += 1;

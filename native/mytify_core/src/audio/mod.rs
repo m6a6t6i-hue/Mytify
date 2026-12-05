@@ -4,6 +4,7 @@ pub mod eq;
 mod output;
 pub mod render;
 pub mod replaygain;
+pub mod crossfeed;
 pub mod loudness;
 pub(crate) mod live;
 mod sequence;
@@ -29,6 +30,7 @@ struct Settings {
     #[serde(default)]
     equalizer: eq::Equalizer,
     #[serde(default)] replay_gain: replaygain::Mode,
+    #[serde(default)] crossfeed: u32,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -37,6 +39,7 @@ impl Default for Settings {
             volume: 80.0,
             equalizer: eq::Equalizer::default(),
             replay_gain: replaygain::Mode::Off,
+            crossfeed: 0,
         }
     }
 }
@@ -132,6 +135,7 @@ pub struct State {
     pub rendered_frames: u64,
     pub direct_pcm: bool,
     pub replay_gain: replaygain::Mode,
+    pub crossfeed: u32,
     pub loudness_busy: bool,
     pub loudness_result: Option<loudness::Measurement>,
     pub loudness_error: Option<String>,
@@ -184,6 +188,7 @@ pub enum Action {
         gains: Vec<f32>,
     },
     ReplayGain { mode: replaygain::Mode },
+    Crossfeed { mode: u32 },
     AnalyzeLoudness,
     AnalyzeAlbumLoudness { ids:Vec<String> },
     CancelLoudness,
@@ -246,6 +251,7 @@ impl Player {
         let equalizer = settings.equalizer.clone().clean();
         signals.eq.set(&equalizer);
         signals.replay_gain_mode.store(settings.replay_gain as u32,Ordering::Release);
+        signals.crossfeed.store(settings.crossfeed.min(3), Ordering::Release);
         let data = Arc::new(Mutex::new(Data {
             selected_device: settings.device_id.clone(),
             equalizer,
@@ -306,6 +312,7 @@ impl Player {
             volume: f32::from_bits(self.signals.gain.load(Ordering::Relaxed)) * 100.0,
             equalizer,
             replay_gain: replaygain::Mode::from_code(self.signals.replay_gain_mode.load(Ordering::Acquire)),
+            crossfeed: self.signals.crossfeed.load(Ordering::Acquire),
         };
         persist_settings(&self.root, &self.settings_io, &settings)
     }
@@ -350,6 +357,7 @@ impl Player {
             rendered_frames: self.signals.rendered_frames.load(Ordering::Relaxed),
             direct_pcm: data.selected_device.starts_with("exclusive:") && self.signals.direct_pcm.load(Ordering::Acquire) && !self.signals.paused.load(Ordering::Acquire) && self.signals.ready.load(Ordering::Acquire),
             replay_gain: replaygain::Mode::from_code(self.signals.replay_gain_mode.load(Ordering::Acquire)),
+            crossfeed: self.signals.crossfeed.load(Ordering::Acquire),
             loudness_busy: data.loudness_busy,
             loudness_result: if data.ids.get(active).is_some_and(|id|data.loudness_members.contains(id)) {data.loudness_result} else {None},
             loudness_error: if data.ids.get(active).is_some_and(|id|data.loudness_members.contains(id)) {data.loudness_error.clone()} else {None},
@@ -833,6 +841,12 @@ impl Worker {
             Action::AnalyzeLoudness => { self.analyze_loudness(); }
             Action::AnalyzeAlbumLoudness { ids } => { self.analyze_album_loudness(ids)?; }
             Action::CancelLoudness => { if let Some(c)=&self.data.lock().unwrap().loudness_cancel {c.store(true,Ordering::Relaxed);} }
+            Action::Crossfeed { mode } => {
+                self.settings.crossfeed=mode.min(3);
+                self.signals.crossfeed.store(self.settings.crossfeed, Ordering::Release);
+                self.signals.direct_pcm.store(false, Ordering::Release);
+                self.dirty=true;
+            }
             Action::ReplayGain { mode } => {
                 self.settings.replay_gain=mode;
                 self.signals.replay_gain_mode.store(mode as u32,Ordering::Release);

@@ -26,6 +26,7 @@ class AudioSnapshot {
   final Map<String, dynamic>? equalizer;
   final bool directPcm;
   final String? replayGain;
+  final int? crossfeed;
   final bool? loudnessBusy;
   final bool loudnessAlbum;
   final List<int>? loudnessProgress;
@@ -62,6 +63,7 @@ class AudioSnapshot {
     this.equalizer,
     this.directPcm = false,
     this.replayGain,
+    this.crossfeed,
     this.loudnessBusy,
     this.loudnessAlbum = false,
     this.loudnessProgress,
@@ -96,6 +98,7 @@ class AudioSnapshot {
     equalizer: j['equalizer'] as Map<String, dynamic>?,
     directPcm: j['directPcm'] == true,
     replayGain: j['replayGain'] as String?,
+    crossfeed: (j['crossfeed'] as num?)?.toInt(),
     loudnessBusy: j['loudnessBusy'] as bool?,
     loudnessAlbum: j['loudnessAlbum'] == true,
     loudnessProgress: j['loudnessProgress'] is List ? (j['loudnessProgress'] as List).map((v)=>(v as num).toInt()).toList() : null,

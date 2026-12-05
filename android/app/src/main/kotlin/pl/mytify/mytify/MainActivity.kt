@@ -590,6 +590,7 @@ class MainActivity : FlutterActivity() {
                                 "usbDirect" -> PlaybackService.instance?.setUsbDirect(args["enabled"] == true)
                                 "usbPcm32" -> PlaybackService.instance?.setUsbPcm32(args["enabled"] == true)
                                 "replayGain" -> ReplayGain.set(args["mode"] as? String, applicationContext)
+                                "crossfeed" -> HeadphoneCrossfeed.set((args["mode"] as? Number)?.toInt() ?: 0, applicationContext)
                                 "analyzeLoudness" -> PlaybackService.instance?.analyzeLoudness()
                                 "analyzeAlbumLoudness" -> PlaybackService.instance?.analyzeLoudness((args["ids"] as? List<*>)?.map { it as String } ?: error("Invalid album"))
                                 "cancelLoudness" -> PlaybackService.instance?.cancelLoudness()

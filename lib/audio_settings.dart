@@ -229,7 +229,7 @@ class _AudioSettingsViewState extends State<AudioSettingsView> {
                 _labelled('USB Direct (experimental)', narrow:narrow, SwitchListTile(
                   contentPadding:EdgeInsets.zero,
                   title:Text(tr('Tryb bit-perfect (eksperymentalny)')),
-                  subtitle:Text(tr('Wymaga zgodnego PCM stereo 16/24/32 bit, 100% głośności Mytify oraz wyłączonego EQ i ReplayGain.')),
+                  subtitle:Text(tr('Wymaga zgodnego PCM stereo 16/24/32 bit, 100% głośności Mytify oraz wyłączonego EQ, ReplayGain i Crossfeed.')),
                   value:s.output?['usbDirectState']!='off',
                   onChanged:(v) async {
                     if(v){
@@ -264,6 +264,14 @@ class _AudioSettingsViewState extends State<AudioSettingsView> {
             if (s.equalizer != null) ...[
               SectionTitle(tr('Barwa dźwięku')),
               EqualizerModePanel(app: app, snapshot: s),
+            ],
+            if (s.crossfeed != null && kindOf(selected) != DeviceKind.dlna && (s.output?['usbDirectState'] == null || s.output?['usbDirectState'] == 'off')) ...[
+              _labelled(tr('Crossfeed słuchawek'), narrow: narrow, DropdownButtonFormField<int>(
+                key: ValueKey(s.crossfeed), initialValue: s.crossfeed,
+                items: [DropdownMenuItem(value:0,child:Text(tr('Wyłączony'))),DropdownMenuItem(value:1,child:Text(tr('Delikatny'))),DropdownMenuItem(value:2,child:Text(tr('Naturalny'))),DropdownMenuItem(value:3,child:Text(tr('Mocny')))],
+                onChanged:(v){if(v!=null)unawaited(out.command({'action':'crossfeed','mode':v}));},
+              )),
+              Text(tr('Łagodzi skrajne rozdzielenie stereo w słuchawkach. Włącz tylko przy słuchaniu na słuchawkach.'),style:Ctl.label),
             ],
             if (s.replayGain != null && kindOf(selected) != DeviceKind.dlna) ...[
               _labelled('ReplayGain', narrow: narrow, DropdownButtonFormField<String>(
@@ -361,7 +369,7 @@ class _AudioSettingsViewState extends State<AudioSettingsView> {
             InfoRow('Bit-perfect', usb['bitPerfectFormats'] is List ? ((usb['bitPerfectFormats'] as List).isEmpty ? tr('Brak deklarowanych formatów') : tr('Deklarowana obsługa; bez weryfikacji sprzętowej')) : tr('Nieustalona obsługa')),
           ],
           if (s.selectedDevice.startsWith('exclusive:')) ...[
-            InfoRow(tr('Przetwarzanie PCM'), s.directPcm ? tr('Bez EQ i regulacji głośności') : tr('Bypass nieaktywny')),
+            InfoRow(tr('Przetwarzanie PCM'), s.directPcm ? tr('Bez DSP i regulacji głośności') : tr('Bypass nieaktywny')),
             InfoRow(tr('Bit-perfect'), tr('Niezweryfikowane sprzętowo')),
           ],
           if (android && kind == DeviceKind.local && srcRate > 0)

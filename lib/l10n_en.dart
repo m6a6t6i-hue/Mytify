@@ -1,5 +1,12 @@
 // English UI texts keyed by the Polish source text (generated from tools/en_strings.tsv).
 const enStrings = <String, String>{
+  'Bez DSP i regulacji głośności': 'No DSP or volume processing',
+  'Wymaga zgodnego PCM stereo 16/24/32 bit, 100% głośności Mytify oraz wyłączonego EQ, ReplayGain i Crossfeed.': 'Requires compatible stereo PCM 16/24/32 bit, 100% Mytify volume and EQ, ReplayGain and crossfeed off.',
+  'Łagodzi skrajne rozdzielenie stereo w słuchawkach. Włącz tylko przy słuchaniu na słuchawkach.': 'Softens hard stereo separation on headphones. Enable only when listening on headphones.',
+  'Mocny': 'Strong',
+  'Naturalny': 'Natural',
+  'Delikatny': 'Subtle',
+  'Crossfeed słuchawek': 'Headphone crossfeed',
   ' · powtórzone sektory: {0}': ' · re-read sectors: {0}',
   ' · przerwane': ' · interrupted',
   ' · płyta {0} z {1}': ' · disc {0} of {1}',
