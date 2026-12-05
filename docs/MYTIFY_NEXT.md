@@ -42,5 +42,8 @@ Read standard track/album gain and peak metadata from the existing Symphonia pro
 ## ReplayGain Android
 Android reads Vorbis comments (FLAC/Ogg) and ID3 TXXX gain/peak tags from Media3's decoded output format metadata on the audio thread, with per-sink state replaced on configure. Modes and peak policy match Windows; normalization precedes EQ and never changes user volume. Buffer retries retain the already processed PCM. No tag guessing, true-peak limiter or scan/tag writer. Format handoff and gapless transitions must be verified on device, and normalization is not applied to DLNA receivers. Mode persists independently of EQ.
 
+## Offline loudness analysis (Windows first increment)
+Single local track analysis from Audio settings, on a separate worker thread. Mono/stereo K-weighted 48 kHz measurement with 400 ms blocks, 100 ms hop, -70 LUFS absolute and -10 LU relative gates (BS.1770). Playback target -18 LUFS, sample peak guard (not true peak). Results cached by content ID in loudness-v1; original files untouched; embedded track tags win. Album aggregation, Android analysis, cancellation, conformance/reference corpus testing and hardware validation remain outstanding. No automatic whole-library scan.
+
 ## Gate
 Each phase: automated tests and downloadable Actions artifacts. Final: manual owner acceptance on Android and Windows, regression checks for local playback, network playback, Android Auto, ripping, transfers and library persistence. No release without explicit owner approval. Increment stable version only when preparing approved release. Verify publication and updater paths at merge.

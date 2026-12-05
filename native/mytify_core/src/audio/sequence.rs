@@ -64,7 +64,10 @@ impl QueueInput {
             let result = catalog
                 .open_audio(id)
                 .and_then(|input| NativeSource::open_reader(input.reader, &input.name, seek_ms))
-                .and_then(|mut source| source.next().map(|first| (source, first)));
+                .and_then(|mut source| {
+                    if let Some(m)=super::loudness::cached(&catalog.root,id){super::loudness::supplement(&mut source.info.replay_gain,m);}
+                    source.next().map(|first| (source, first))
+                });
             match result {
                 Ok((source, Some(first))) => {
                     return Ok(Some(Opened {

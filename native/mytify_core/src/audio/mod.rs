@@ -3,6 +3,7 @@ pub mod eq;
 mod output;
 pub mod render;
 pub mod replaygain;
+pub mod loudness;
 pub(crate) mod live;
 mod sequence;
 pub mod spectrum;
@@ -54,6 +55,10 @@ struct Data {
     radio: Option<RadioNow>,
     /// Stations next/previous walk through while on air (favourites first, chosen by the app).
     radio_list: Vec<RadioEntry>,
+    loudness_busy: bool,
+    loudness_result: Option<loudness::Measurement>,
+    loudness_id: Option<String>,
+    loudness_error: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct RadioEntry {
@@ -123,6 +128,9 @@ pub struct State {
     pub rendered_frames: u64,
     pub direct_pcm: bool,
     pub replay_gain: replaygain::Mode,
+    pub loudness_busy: bool,
+    pub loudness_result: Option<loudness::Measurement>,
+    pub loudness_error: Option<String>,
     pub revision: u64,
     pub equalizer: eq::Equalizer,
     pub radio: Option<RadioState>,
@@ -170,6 +178,7 @@ pub enum Action {
         gains: Vec<f32>,
     },
     ReplayGain { mode: replaygain::Mode },
+    AnalyzeLoudness,
     ParametricEqualizer { enabled: bool, bands: Vec<eq::Band>, #[serde(rename = "preampDb")] preamp_db: f32 },
     /// A live station: `id` is "radio:" plus the directory id or a hash of the address.
     Radio {
@@ -333,6 +342,9 @@ impl Player {
             rendered_frames: self.signals.rendered_frames.load(Ordering::Relaxed),
             direct_pcm: data.selected_device.starts_with("exclusive:") && self.signals.direct_pcm.load(Ordering::Acquire) && !self.signals.paused.load(Ordering::Acquire) && self.signals.ready.load(Ordering::Acquire),
             replay_gain: replaygain::Mode::from_code(self.signals.replay_gain_mode.load(Ordering::Acquire)),
+            loudness_busy: data.loudness_busy,
+            loudness_result: if data.loudness_id.as_ref()==data.ids.get(active) {data.loudness_result} else {None},
+            loudness_error: if data.loudness_id.as_ref()==data.ids.get(active) {data.loudness_error.clone()} else {None},
             revision: data.revision,
             equalizer: data.equalizer.clone(),
             radio: data.radio.as_ref().map(|r| {
@@ -808,6 +820,7 @@ impl Worker {
                 self.reset(base, 0);
                 self.signals.paused.store(false, Ordering::Release);
             }
+            Action::AnalyzeLoudness => { self.analyze_loudness(); }
             Action::ReplayGain { mode } => {
                 self.settings.replay_gain=mode;
                 self.signals.replay_gain_mode.store(mode as u32,Ordering::Release);
@@ -895,6 +908,36 @@ impl Worker {
             }
         }
         Ok(())
+    }
+    fn analyze_loudness(&self) {
+        let active=self.signals.active.load(Ordering::Acquire);
+        let id={
+            let mut d=self.data.lock().unwrap();
+            if d.loudness_busy || d.radio.is_some(){return;}
+            let Some(id)=d.ids.get(active).cloned() else{return;};
+            d.loudness_busy=true;d.loudness_id=Some(id.clone());d.loudness_error=None;d.loudness_result=None;id
+        };
+        let catalog=self.catalog.clone();let data=self.data.clone();
+        std::thread::spawn(move || {
+            let result=(||->Result<loudness::Measurement>{
+                if let Some(m)=loudness::cached(&catalog.root,&id){return Ok(m);}
+                anyhow::ensure!(!catalog.network_only(&id),"Analysis requires a local file");
+                let path=catalog.audio_path(&id)?;
+                let m=loudness::measure(&path)?;
+                loudness::store(&catalog.root,&id,m)?;
+                Ok(m)
+            })();
+            let mut d=data.lock().unwrap();d.loudness_busy=false;
+            match result {
+                Ok(m)=>{
+                    d.loudness_result=Some(m);
+                    if let Some(i)=d.ids.iter().position(|x|x==&id){
+                        if let Some(info)=d.infos.get_mut(i){loudness::supplement(&mut info.replay_gain,m);}
+                    }
+                }
+                Err(e)=>d.loudness_error=Some(e.to_string()),
+            }
+        });
     }
     fn produce_live(&mut self) -> Result<bool> {
         let Some(live) = &self.live else {

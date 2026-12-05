@@ -230,6 +230,16 @@ class _AudioSettingsViewState extends State<AudioSettingsView> {
               )),
               Text(tr('Normalizacja na podstawie zapisanych tagów ReplayGain. Bez tagów poziom pozostaje bez zmian.'),style:Ctl.label),
             ],
+            if (s.loudnessBusy != null && s.currentId != null && s.radio == null) ...[
+              Align(alignment: Alignment.centerLeft, child: TextButton.icon(
+                icon: const Icon(Icons.analytics_outlined),
+                label: Text(tr(s.loudnessBusy == true ? 'Analizowanie głośności…' : 'Analizuj głośność utworu')),
+                onPressed: s.loudnessBusy == true ? null : () => unawaited(out.command({'action':'analyzeLoudness'})),
+              )),
+              if (s.loudnessResult case final m?)
+                Text('${(m['lufs'] as num).toStringAsFixed(1)} LUFS · ${(m['gainDb'] as num).toStringAsFixed(1)} dB', style: Ctl.label),
+              if (s.loudnessError != null) Text(s.loudnessError!, style: Ctl.label),
+            ],
             SectionTitle(tr('Zaawansowane')),
             Collapsible(title: tr('Diagnostyka dźwięku'), child: _diagnostics(s)),
             Collapsible(title: tr('Protokoły i zgodność'), child: _protocols()),
