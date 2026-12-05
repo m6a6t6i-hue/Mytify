@@ -56,6 +56,7 @@ class PlaybackService : MediaLibraryService() {
     private var usbDevice: android.media.AudioDeviceInfo? = null
     private var usbCapabilities: JSONObject? = null
     private lateinit var usbDirect: UsbDirect
+    private var routes:AudioRouteMonitor?=null
     private val usbCallback = object : android.media.AudioDeviceCallback() {
         override fun onAudioDevicesRemoved(removed: Array<out android.media.AudioDeviceInfo>) {
             val selected = usbDevice ?: return
@@ -177,6 +178,8 @@ class PlaybackService : MediaLibraryService() {
 
     private fun createPlayer(a: AirplaySession?): ExoPlayer {
         levels = null
+        val routeMonitor=AudioRouteMonitor()
+        routes=if(a==null)routeMonitor else null
         val factory =
             if (a == null)
                 object : DefaultRenderersFactory(this) {
@@ -188,7 +191,7 @@ class PlaybackService : MediaLibraryService() {
                         ): AudioSink? =
                             super.buildAudioSink(context, enableFloatOutput, enableAudioOutputPlaybackParams)
                                 ?.let {
-                                    it.setAudioOutputProvider(UsbOutputProvider(context,usbDirect))
+                                    it.setAudioOutputProvider(UsbOutputProvider(context,usbDirect,routeMonitor))
                                     EqSink(LevelSink(it).also { sink -> levels = sink }, loudnessCache, usbDirect)
                                 }
                     }
@@ -645,6 +648,7 @@ class PlaybackService : MediaLibraryService() {
         snapshot(session?.player ?: error("Brak odtwarzacza"), knownQueue)
 
     fun snapshot(p: Player, knownQueue: String? = null): JSONObject {
+        val route=if(p is ExoPlayer && networkTarget==null && airplay==null)routes?.current() else null
         val f = (session?.player as? ExoPlayer)?.audioFormat
         // ExoPlayer publishes immutable timelines. Other output implementations
         // retain the full protocol until they expose the same guarantee.
@@ -722,7 +726,10 @@ class PlaybackService : MediaLibraryService() {
                 },
             "output" to
                 obj(
-                    "name" to (networkTarget?.name ?: usbDevice?.let(UsbAudio::name) ?: "Wyjście systemowe Android"),
+                    "name" to (networkTarget?.name ?: route?.name ?: usbDevice?.let(UsbAudio::name) ?: "Wyjście systemowe Android"),
+                    "physicalRouteName" to route?.name,
+                    "physicalRouteKind" to route?.kind,
+                    "physicalProfileId" to (if(usbDevice==null && !usbDirect.armed)route?.profileId else null),
                     "usbCapabilities" to usbCapabilities,
                     "usbPcm32" to (p is IntegerUsbPlayer),
                     "usbPcm32Phase" to (p as? IntegerUsbPlayer)?.pcmStatus?.phase,

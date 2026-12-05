@@ -69,12 +69,12 @@ class _EqualizerModePanelState extends State<EqualizerModePanel> {
     if (mounted && result != null) await apply(bands, result, enabled);
   }
   Future<void> bindProfile() async {
-    final id=widget.snapshot.selectedDevice;
+    final id=widget.app.outputs.profileDevice(widget.snapshot);
     final items=bands;
     final gain=preamp;
     final on=enabled;
     final name=await showDialog<String>(context:context,builder:(_)=>const _ProfileNameDialog());
-    if(!mounted||name==null||widget.app.player.state.selectedDevice!=id)return;
+    if(!mounted||name==null||widget.app.outputs.profileDevice(widget.app.player.state)!=id)return;
     final profiles=widget.app.outputs.eqProfiles;
     profiles.save(id,name,items,gain,on);
     widget.app.outputs.saveEqProfiles(profiles);
@@ -90,7 +90,7 @@ class _EqualizerModePanelState extends State<EqualizerModePanel> {
   Widget build(BuildContext context) {
     final param = advanced != null;
     final items = bands;
-    final device=widget.snapshot.selectedDevice;
+    final device=widget.app.outputs.profileDevice(widget.snapshot);
     final binding=widget.app.outputs.eqProfiles.profile(device);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Wrap(spacing: Sp.s, children: [
@@ -100,13 +100,15 @@ class _EqualizerModePanelState extends State<EqualizerModePanel> {
       Align(alignment: Alignment.centerLeft, child: TextButton.icon(icon: const Icon(Icons.download), label: Text(tr('Import AutoEQ')), onPressed: busy ? null : importAutoEq)),
       if (!param) EqualizerPanel(app: widget.app, snapshot: widget.snapshot)
       else ...[
-        if (EqDeviceProfiles.supports(device)) ...[
+        if (EqDeviceProfiles.supports(device) && !EqDeviceProfiles.directLocked(widget.snapshot.output)) ...[
           ListTile(contentPadding:EdgeInsets.zero,title:Text(tr('Profil urządzenia')),
-            subtitle:Text(binding==null?tr('Brak przypisanego profilu'):binding['name'].toString()),
+            subtitle:Text([if(widget.snapshot.output?['physicalRouteName'] case final String name)name, binding==null?tr('Brak przypisanego profilu'):binding['name'].toString()].join(' · ')),
             trailing:binding==null?null:IconButton(tooltip:tr('Usuń'),icon:const Icon(Icons.close),onPressed:busy?null:(){final p=widget.app.outputs.eqProfiles;p.remove(device);widget.app.outputs.saveEqProfiles(p);widget.app.outputs.markEqBinding(device);setState((){});}),
             onTap:busy?null:bindProfile),
           Align(alignment:Alignment.centerLeft,child:TextButton.icon(icon:const Icon(Icons.save_outlined),label:Text(tr('Zapisz profil dla tego wyjścia')),onPressed:busy||items.isEmpty?null:bindProfile)),
         ],
+        if(device=='auto' && !EqDeviceProfiles.directLocked(widget.snapshot.output))
+          Text(tr('Profil urządzenia dostępny po rozpoznaniu wyjścia audio.'),style:Ctl.label),
         SwitchListTile(contentPadding: EdgeInsets.zero, title: Text(tr('Korektor')), value: enabled,
           onChanged: busy ? null : (on) => apply(items, preamp, on)),
         ListTile(contentPadding: EdgeInsets.zero, title: Text(tr('Preamp')), subtitle: Text(tr('Automatyczna rezerwa dla podbić')), trailing: Text('${preamp.toStringAsFixed(1)} dB'), onTap: busy ? null : editPreamp),

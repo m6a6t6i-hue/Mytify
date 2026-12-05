@@ -14,12 +14,13 @@ import androidx.media3.exoplayer.audio.ForwardingAudioOutputProvider
  * Float cannot preserve arbitrary 32-bit integer samples, so that path stays blocked.
  */
 @UnstableApi
-internal class UsbOutputProvider(context:Context,private val direct:UsbDirect):
+internal class UsbOutputProvider(context:Context,private val direct:UsbDirect,private val routes:AudioRouteMonitor):
     ForwardingAudioOutputProvider(AudioTrackAudioOutputProvider.Builder(context).build()) {
     override fun getAudioOutput(config:AudioOutputProvider.OutputConfig):AudioOutput {
         val actual=direct.outputConfig(config)
         val output=super.getAudioOutput(actual)
         val track=(output as? AudioTrackAudioOutput)?.audioTrack
+        routes.attach(track)
         if(!direct.armed)return output
         if(track==null){
             output.release()

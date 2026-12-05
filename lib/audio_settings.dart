@@ -336,6 +336,7 @@ class _AudioSettingsViewState extends State<AudioSettingsView> {
         ),
         if (active) ...[
           InfoRow(tr('Wyjście'), '${o['name'] ?? ''}'),
+          if(o['physicalRouteKind'] case final String routeKind) InfoRow(tr('Rzeczywista trasa audio'), routeKind),
           if (o['testSink'] == true) InfoRow(tr('Uwaga'), tr('Wyjście testowe, bez dźwięku'), color: warningText),
           if (kind == DeviceKind.dlna)
             InfoRow(tr('Dekodowanie'), tr('Odbiornik DLNA, z oryginalnego pliku'))

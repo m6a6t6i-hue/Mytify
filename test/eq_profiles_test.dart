@@ -22,6 +22,18 @@ void main(){
   expect(p.restore('auto','wasapi:a',{'enabled':true,'gains':[1,2]}),isNull);
   expect(p.restore('wasapi:a','',null),isNull);
  });
+ test('physical route keys only come from observed stable identities',(){
+  final bt='android-route:bt:${List.filled(64,'a').join()}';
+  expect(EqDeviceProfiles.routeKey('auto',{'physicalProfileId':bt}),bt);
+  expect(EqDeviceProfiles.routeKey('auto',{'physicalProfileId':'android-route:bt:unknown'}),'auto');
+  expect(EqDeviceProfiles.routeKey('auto',{'physicalRouteName':'My headphones'}),'auto');
+  expect(EqDeviceProfiles.routeKey('auto',{'deviceId':'wasapi:abc'}),'wasapi:abc');
+  expect(EqDeviceProfiles.routeKey('auto',{'deviceId':'wasapi:abc','testSink':true}),'auto');
+  expect(EqDeviceProfiles.routeKey('exclusive:wasapi:abc',{'deviceId':'wasapi:abc'}),'exclusive:wasapi:abc');
+  expect(EqDeviceProfiles.directLocked({'usbDirectState':'requested'}),true);
+  expect(EqDeviceProfiles.directLocked({'usbPcm32':true}),true);
+  expect(EqDeviceProfiles.directLocked({'usbDirectState':'off'}),false);
+ });
  test('system default and DLNA are not physical profile bindings',(){
   final p=EqDeviceProfiles({});
   p.save('auto','Unknown',[],0,true);

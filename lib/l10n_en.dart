@@ -258,6 +258,8 @@ const enStrings = <String, String>{
   'Import AutoEQ': 'Import AutoEQ',
   'Wklej profil parametryczny AutoEQ (Equalizer APO). Import zastępuje filtry, ale pozostawia korektor wyłączony.': 'Paste an AutoEQ parametric (Equalizer APO) preset. Import replaces the filters but leaves the EQ disabled.',
   'Profil urządzenia': 'Device profile',
+  'Profil urządzenia dostępny po rozpoznaniu wyjścia audio.': 'Device profile is available after the audio output is identified.',
+  'Rzeczywista trasa audio': 'Actual audio route',
   'Brak przypisanego profilu': 'No assigned profile',
   'Zapisz profil dla tego wyjścia': 'Save profile for this output',
   'Nazwa profilu': 'Profile name',

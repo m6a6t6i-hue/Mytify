@@ -64,6 +64,7 @@ class OutputDevices extends ChangeNotifier {
   String? _observedDevice;
   static const _bindingKey='audio.lastBoundEqDevice';
 
+  String profileDevice(AudioSnapshot s)=>EqDeviceProfiles.routeKey(s.selectedDevice,s.output);
   void markEqBinding(String id) => app.prefs.set(_bindingKey,eqProfiles.profile(id)!=null?id:'');
   void prefsReady(){_prefsReady=true;_syncProfile();}
   void observeSnapshot(){_snapshotReady=true;_syncProfile();}
@@ -71,8 +72,8 @@ class OutputDevices extends ChangeNotifier {
   void _syncProfile(){
     if(!_prefsReady || !_snapshotReady || connecting!=null || !app.mounted)return;
     final s=app.player.state;
-    if(!s.available)return;
-    final selected=s.selectedDevice;
+    if(!s.available || s.equalizer==null || EqDeviceProfiles.directLocked(s.output))return;
+    final selected=profileDevice(s);
     if(_startupSynced && _observedDevice==selected)return;
     _startupSynced=true;
     _observedDevice=selected;
@@ -86,13 +87,12 @@ class OutputDevices extends ChangeNotifier {
     connecting=id;
     notifyListeners();
     try{
-      final wasPlaying=app.player.state.playing;
-      if(wasPlaying)await app.player.command({'action':'pause'});
-      if(app.player.state.selectedDevice!=id)return;
+      // A passive hardware route change must not issue its own play/pause commands.
+      // Native EQ transitions already crossfade; recheck the route before applying.
+      if(profileDevice(app.player.state)!=id || EqDeviceProfiles.directLocked(app.player.state.output))return;
       await app.player.command(action);
-      if(app.player.state.selectedDevice!=id)return;
+      if(profileDevice(app.player.state)!=id)return;
       markEqBinding(id);
-      if(wasPlaying)await app.player.command({'action':'play'});
     }catch(e){error='$e';}
     finally{connecting=null;notifyListeners();_syncProfile();}
   }
@@ -132,7 +132,7 @@ class OutputDevices extends ChangeNotifier {
     notifyListeners();
     try {
       final before = app.player.state;
-      final eq = eqProfiles.transition(before.selectedDevice, id);
+      final eq = EqDeviceProfiles.directLocked(before.output)?null:eqProfiles.transition(profileDevice(before), id);
       // A profile transition is explicit. Pause before switching, so no old
       // headphone correction is played through the newly selected device.
       if (eq != null && before.playing) await app.player.command({'action':'pause'});
@@ -142,7 +142,10 @@ class OutputDevices extends ChangeNotifier {
         await app.player.command(eq);
         if (before.playing) await app.player.command({'action':'play'});
       }
-      if(app.player.state.selectedDevice==id){_observedDevice=id;_startupSynced=true;markEqBinding(id);}
+      if(app.player.state.selectedDevice==id){
+        if(eq!=null)markEqBinding(id);
+        _observedDevice=null; // reconcile the real route after selection
+      }
     } catch (e) {
       error = '$e'.replaceFirst('Bad state: ', '');
     } finally {
