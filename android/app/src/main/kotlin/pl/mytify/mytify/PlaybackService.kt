@@ -28,6 +28,7 @@ class PlaybackService : MediaLibraryService() {
     private lateinit var carCallback: CarSessionCallback
     private lateinit var catalog: Catalog
     private lateinit var loudness: LoudnessScan
+    private lateinit var loudnessCache: LoudnessCache
     private val handler = Handler(Looper.getMainLooper())
     private val saver =
         object : Runnable {
@@ -95,7 +96,9 @@ class PlaybackService : MediaLibraryService() {
         super.onCreate()
         instance = this
         catalog = Catalog(this)
-        loudness = LoudnessScan(applicationContext)
+        loudnessCache = LoudnessCache(applicationContext)
+        loudness = LoudnessScan(applicationContext, loudnessCache)
+        Thread({ loudnessCache.reload() }, "mytify-loudness-cache").start()
         Equalizer.load(this)
         ReplayGain.load(this)
         Lang.load(this)
@@ -155,7 +158,7 @@ class PlaybackService : MediaLibraryService() {
                             enableAudioOutputPlaybackParams: Boolean,
                         ): AudioSink? =
                             super.buildAudioSink(context, enableFloatOutput, enableAudioOutputPlaybackParams)
-                                ?.let { EqSink(LevelSink(it).also { sink -> levels = sink }) }
+                                ?.let { EqSink(LevelSink(it).also { sink -> levels = sink }, loudnessCache) }
                     }
                     .setEnableAudioFloatOutput(true)
             else
@@ -169,7 +172,7 @@ class PlaybackService : MediaLibraryService() {
                             DefaultAudioSink.Builder(context)
                                 .setEnableFloatOutput(false)
                                 .setAudioProcessors(arrayOf<AudioProcessor>(AirplayProcessor(a)))
-                                .build()
+                                .build(), loudnessCache
                         )
                 }
         return ExoPlayer.Builder(this, factory)

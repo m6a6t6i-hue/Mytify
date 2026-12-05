@@ -155,7 +155,7 @@ class EqFilter(private val rate: Int, private val channels: Int) {
  * custom audio processors on its float path, which is why this sits in the sink.
  */
 @UnstableApi
-class EqSink(sink: AudioSink) : ForwardingAudioSink(sink) {
+internal class EqSink(sink: AudioSink, private val loudnessCache: LoudnessCache? = null) : ForwardingAudioSink(sink) {
     private var encoding = C.ENCODING_PCM_16BIT
     private var channels = 2
     private var filter: EqFilter? = null
@@ -169,7 +169,8 @@ class EqSink(sink: AudioSink) : ForwardingAudioSink(sink) {
 
     override fun configure(audioSinkConfig: AudioSink.AudioSinkConfig) {
         val f = audioSinkConfig.format
-        replayTags = ReplayGainTags.fromMetadata(f.metadata)
+        val embedded = ReplayGainTags.fromMetadata(f.metadata)
+        replayTags = loudnessCache?.supplement(LoudnessCache.sourceId(audioSinkConfig), embedded) ?: embedded
         replayTrack = replayTags.factor(ReplayGainMode.TRACK)
         replayAlbum = replayTags.factor(ReplayGainMode.ALBUM)
         encoding = f.pcmEncoding

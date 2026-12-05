@@ -20,6 +20,16 @@ class LoudnessTest {
         assertEquals(-6.0206,tone(48000,1,.5f).lufs-mono.lufs,.03)
         assertEquals(mono.lufs,tone(44100,1,1f).lufs,.15)
     }
+    @Test fun measuredGainNeverOverridesEmbeddedTags(){
+        val track=LoudnessResult(-24.0,.6f,6f)
+        val album=LoudnessResult(-12.0,.9f,-6f)
+        val embedded=ReplayGainTags(trackGain=-3f,trackPeak=.8f)
+        val merged=LoudnessCache.merge(embedded,track,album)
+        assertEquals(-3f,merged.trackGain!!,0f)
+        assertEquals(.8f,merged.trackPeak!!,0f)
+        assertEquals(-6f,merged.albumGain!!,0f)
+        assertEquals(1f, LoudnessCache.merge(ReplayGainTags(),null,null).factor(ReplayGainMode.ALBUM),0f)
+    }
     @Test fun pooledGate(){
         val album=LoudnessMeter.integrated(listOf(.1,.1,.001,.001),.8f)
         val loud=LoudnessMeter.integrated(listOf(.1,.1),.8f)

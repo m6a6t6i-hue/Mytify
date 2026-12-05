@@ -181,7 +181,7 @@ internal object LoudnessDecoder {
 }
 
 /** Dedicated scan worker; state is immutable and published atomically. */
-internal class LoudnessScan(private val context:Context) {
+internal class LoudnessScan(private val context:Context, private val cache:LoudnessCache) {
     data class Status(val busy:Boolean=false,val members:List<String> = emptyList(),val done:Int=0,
         val result:LoudnessResult?=null,val error:String?=null)
     @Volatile var status=Status()
@@ -223,6 +223,7 @@ internal class LoudnessScan(private val context:Context) {
                         val data=obj("members" to org.json.JSONArray(ids),"measurement" to result.json()).toString().toByteArray()
                         for(id in ids)write("$id.album.json",data)
                     }
+                    cache.reload()
                     status=Status(false,ids,ids.size,result)
                 }finally{catalog.close()}
             }catch(e:Exception){status=Status(false,ids,error=e.message ?: "Analysis failed")}
