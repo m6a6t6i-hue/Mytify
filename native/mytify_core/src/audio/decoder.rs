@@ -14,7 +14,8 @@ use symphonia::core::{
     units::Time,
 };
 
-pub type Stereo = [f32; 2];
+// f64 exactly represents every normalized signed integer PCM32 sample.
+pub type Stereo = [f64; 2];
 #[derive(Clone, Debug, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceInfo {
@@ -146,7 +147,7 @@ impl NativeSource {
             }
             self.info.sample_rate = spec.rate;
             self.info.channels = channels;
-            let mut samples = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
+            let mut samples = SampleBuffer::<f64>::new(decoded.capacity() as u64, spec);
             samples.copy_interleaved_ref(decoded);
             self.buffer.clear();
             self.offset = 0;
@@ -291,7 +292,7 @@ impl<I: StereoInput> Converter<I> {
                     self.done = true;
                     break;
                 }
-                self.pending.push([l as f32, r as f32]);
+                self.pending.push([l, r]);
                 self.output_frames += 1;
             }
             if self.eof && self.output_frames >= target {

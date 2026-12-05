@@ -8,13 +8,13 @@ impl Crossfeed {
     pub fn set(&mut self,mode:u32){self.target=match mode {1=>0.12,2=>0.22,3=>0.32,_=>0.0};}
     pub fn active(&self)->bool {self.target!=0.0 || self.mix!=0.0}
     pub fn reset(&mut self){self.state=[0.0;2];self.mix=0.0;}
-    #[inline] pub fn process(&mut self,x:[f32;2])->[f32;2]{
+    #[inline] pub fn process(&mut self,x:[f64;2])->[f64;2]{
         if !self.active(){return x;}
         self.mix+=(self.target-self.mix).clamp(-self.step,self.step);
         for (s,v) in self.state.iter_mut().zip(x){*s+=self.a*(v as f64-*s);}
         if self.mix==0.0{self.state=[0.0;2];return x;}
         let m=self.mix;
-        [(x[0] as f64*(1.0-m)+self.state[1]*m) as f32,(x[1] as f64*(1.0-m)+self.state[0]*m) as f32]
+        [x[0]*(1.0-m)+self.state[1]*m,x[1]*(1.0-m)+self.state[0]*m]
     }
 }
 #[cfg(test)]

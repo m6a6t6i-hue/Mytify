@@ -30,7 +30,7 @@ impl Biquad {
 #[derive(Default)]
 struct Channel { shelf:Biquad, highpass:Biquad }
 impl Channel {
-    fn filter(&mut self,x:f32)->f64 {
+    fn filter(&mut self,x:f64)->f64 {
         let y=self.shelf.run(x as f64,[1.53512485958697,-2.69169618940638,1.19839281085285],[-1.69065929318241,0.73248077421585]);
         self.highpass.run(y,[1.0,-2.0,1.0],[-1.99004745483398,0.99007225036621])
     }
@@ -51,7 +51,7 @@ impl Meter {
         for (i,&sample) in frame.iter().take(self.channels).enumerate(){
             let y=self.filter[i].filter(sample);
             self.energy+=y*y;
-            self.peak=self.peak.max(sample.abs());
+            self.peak=self.peak.max(sample.abs() as f32);
         }
         self.count+=1;
         if self.count==HOP {
@@ -82,7 +82,7 @@ struct PeakReader { inner:NativeSource,peak:f32,true_peak:super::true_peak::True
 impl StereoInput for PeakReader {
     fn next_input(&mut self)->Result<Option<Stereo>> {
         let frame=self.inner.next()?;
-        if let Some(f)=frame {self.peak=self.peak.max(f[0].abs()).max(f[1].abs());self.true_peak.push(f);}
+        if let Some(f)=frame {self.peak=self.peak.max(f[0].abs() as f32).max(f[1].abs() as f32);self.true_peak.push(f);}
         Ok(frame)
     }
 }
@@ -172,7 +172,7 @@ mod tests{
         let mut m=Meter::new(channels);
         for i in 0..RATE as usize*3 {
             let x=amplitude*(2.0*std::f32::consts::PI*997.0*i as f32/RATE as f32).sin();
-            m.push([x,x]);
+            m.push([x as f64,x as f64]);
         }
         for _ in 0..RATE as usize*silent_seconds{m.push([0.0,0.0]);}
         m.finish(amplitude).unwrap()

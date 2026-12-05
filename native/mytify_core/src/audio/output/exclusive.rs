@@ -83,7 +83,7 @@ pub(super) fn probe(endpoint: String, preferred: u32, default_rate: u32) -> Resu
         for rate in [preferred, default_rate, 48000, 44100, 96000, 88200, 192000, 176400, 384000, 352800] {
             if !(8000..=384000).contains(&rate) || seen.contains(&rate) { continue; }
             seen.push(rate);
-            for (bits, container) in [(24, 32), (24, 24), (16, 16)] {
+            for (bits, container) in [(32, 32), (24, 32), (24, 24), (16, 16)] {
                 let f = Format { rate, bits, container };
                 let wave = f.wave();
                 let hr = unsafe {
@@ -147,7 +147,7 @@ fn run(endpoint: &str, format: Format, mut renderer: Renderer, stop: &AtomicBool
         if frames == 0 || frames > format.rate { bail!("WASAPI Exclusive: invalid buffer size"); }
         let render: IAudioRenderClient = audio.GetService()?;
         let bytes = usize::from(format.container / 8);
-        let mut scratch = vec![0f32; frames as usize * 2];
+        let mut scratch = vec![0f64; frames as usize * 2];
         // Prime with silence before starting the hardware clock.
         let ptr = render.GetBuffer(frames)?;
         std::ptr::write_bytes(ptr, 0, frames as usize * 2 * bytes);

@@ -164,17 +164,21 @@ impl Renderer {
         }
     }
     pub fn render(&mut self, output: &mut [f32], channels: usize) {
-        self.render_inner(output, channels, false);
+        self.render_inner(output, channels, false, |v| v as f32);
+    }
+
+    pub fn render_f64(&mut self, output: &mut [f64], channels: usize) {
+        self.render_inner(output, channels, false, |v| v);
     }
 
     /// Returns true only for an exclusive block rendered without gain, EQ or clipping.
     /// Never changes the user's requested volume to make the direct path possible.
-    pub fn render_exclusive(&mut self, output: &mut [f32]) -> bool {
-        self.render_inner(output, 2, true)
+    pub fn render_exclusive(&mut self, output: &mut [f64]) -> bool {
+        self.render_inner(output, 2, true, |v| v)
     }
 
-    fn render_inner(&mut self, output: &mut [f32], channels: usize, exclusive: bool) -> bool {
-        output.fill(0.0);
+    fn render_inner<T:Copy>(&mut self, output: &mut [T], channels: usize, exclusive: bool, convert: impl Fn(f64)->T) -> bool {
+        output.fill(convert(0.0));
         if channels == 0 {
             return false;
         }
@@ -238,21 +242,21 @@ impl Renderer {
                 }
                 let factor=match mode {super::replaygain::Mode::Off=>1.0,super::replaygain::Mode::Track=>block.replay_track,super::replaygain::Mode::Album=>block.replay_album};
                 let mut raw=block.samples[self.offset];
-                if factor!=1.0 {raw[0]*=factor;raw[1]*=factor;}
+                if factor!=1.0 {raw[0]*=factor as f64;raw[1]*=factor as f64;}
                 let mut sample = if direct { raw } else { self.eq.process(raw) };
                 if channels == 2 && !direct { sample=self.crossfeed.process(sample); }
                 self.signals.scope[(head as usize) & (SCOPE - 1)]
-                    .store(((sample[0] + sample[1]) * 0.5).to_bits(), Ordering::Relaxed);
+                    .store((((sample[0] + sample[1]) * 0.5) as f32).to_bits(), Ordering::Relaxed);
                 head += 1;
                 self.gain += (gain - self.gain).clamp(-self.step, self.step);
-                let gain = self.gain;
+                let gain = self.gain as f64;
                 if direct {
-                    target.copy_from_slice(&sample);
+                    target[0]=convert(sample[0]);target[1]=convert(sample[1]);
                 } else if channels == 1 {
-                    target[0] = ((sample[0] + sample[1]) * 0.5 * gain).clamp(-1.0, 1.0);
+                    target[0] = convert(((sample[0] + sample[1]) * 0.5 * gain).clamp(-1.0, 1.0));
                 } else {
-                    target[0] = (sample[0] * gain).clamp(-1.0, 1.0);
-                    target[1] = (sample[1] * gain).clamp(-1.0, 1.0);
+                    target[0] = convert((sample[0] * gain).clamp(-1.0, 1.0));
+                    target[1] = convert((sample[1] * gain).clamp(-1.0, 1.0));
                 }
                 self.offset += 1;
                 last = Some((block.track, block.start + self.offset as u64));

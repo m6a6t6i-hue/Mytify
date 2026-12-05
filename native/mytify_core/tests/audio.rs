@@ -39,7 +39,7 @@ fn fixture(name: &str) -> PathBuf {
         .join("../../test/fixtures")
         .join(name)
 }
-fn decode(name: &str, rate: u32) -> Vec<[f32; 2]> {
+fn decode(name: &str, rate: u32) -> Vec<[f64; 2]> {
     let mut source = AudioSource::open(&fixture(name), rate, 0).unwrap();
     let mut data = vec![];
     while let Some(frame) = source.next_frame().unwrap() {
@@ -140,6 +140,34 @@ fn decoder_seek_reaches_requested_pcm_sample() {
     assert_eq!(first, full[16800]);
 }
 #[test]
+fn wav32_keeps_every_low_bit_through_decode_and_exclusive_renderer(){
+    let dir=tempfile::tempdir().unwrap();
+    let path=dir.path().join("lowbits.wav");
+    let values=[i32::MIN,i32::MIN+1,-16777217,-1,0,1,16777217,i32::MAX];
+    let bytes=(values.len()*4) as u32;
+    let mut wav=Vec::new();
+    wav.extend(b"RIFF");wav.extend((36+bytes).to_le_bytes());wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());wav.extend(1u16.to_le_bytes());wav.extend(2u16.to_le_bytes());
+    wav.extend(48000u32.to_le_bytes());wav.extend(384000u32.to_le_bytes());wav.extend(8u16.to_le_bytes());
+    wav.extend(32u16.to_le_bytes());wav.extend(b"data");wav.extend(bytes.to_le_bytes());
+    for x in values {wav.extend(x.to_le_bytes());}
+    std::fs::write(&path,wav).unwrap();
+    let mut source=AudioSource::open(&path,48000,0).unwrap();
+    assert_eq!(source.info.bit_depth,32);
+    let sig=Arc::new(Signals::new(100.0));
+    let (mut feeder,mut renderer)=pipe(48000,sig.clone());
+    let mut block=feeder.take().unwrap();block.epoch=1;block.len=values.len()/2;
+    for (i,pair) in values.chunks_exact(2).enumerate(){
+        let x=source.next_frame().unwrap().unwrap();
+        assert_eq!(x,[pair[0] as f64/2147483648.0,pair[1] as f64/2147483648.0]);
+        block.samples[i]=x;
+    }
+    assert!(source.next_frame().unwrap().is_none());
+    feeder.send(block);sig.ready.store(true,Ordering::Release);sig.paused.store(false,Ordering::Release);
+    let mut samples=[0.0f64;8];assert!(renderer.render_exclusive(&mut samples));
+    assert_eq!(samples.map(|x|(x*2147483648.0) as i32),values);
+}
+#[test]
 fn invalid_audio_is_rejected() {
     assert!(AudioSource::open(&fixture("cover.png"), 48000, 0).is_err());
     assert!(AudioSource::open(&fixture("sample.wav"), 1, 0).is_err());
@@ -169,11 +197,11 @@ fn pcm_and_flac_boundary_has_no_inserted_samples_or_callback_allocations() {
     feeder.send(end);
     signals.ready.store(true, Ordering::Release);
     signals.paused.store(false, Ordering::Release);
-    let mut result = vec![0f32; (reference.len() + 512) * 2];
+    let mut result = vec![0f64; (reference.len() + 512) * 2];
     let before = ALLOCS.load(Ordering::Relaxed);
     WATCH.with(|v| v.set(true));
     for chunk in result.chunks_mut(512 * 2) {
-        renderer.render(chunk, 2);
+        renderer.render_f64(chunk, 2);
     }
     WATCH.with(|v| v.set(false));
     assert_eq!(
@@ -197,12 +225,12 @@ fn exclusive_direct_pcm_keeps_samples_exact_and_never_forces_volume() {
     let mut block = feeder.take().unwrap();
     block.len = BLOCK;
     block.epoch = 1;
-    let sample = [1234567.0 / 8388608.0, -7654321.0 / 8388608.0];
+    let sample = [2147483647.0 / 2147483648.0, -2147483647.0 / 2147483648.0];
     block.samples.fill(sample);
     feeder.send(block);
     sig.ready.store(true, Ordering::Release);
     sig.paused.store(false, Ordering::Release);
-    let mut output = [0.0f32; 32];
+    let mut output = [0.0f64; 32];
     assert!(renderer.render_exclusive(&mut output));
     assert!(output.chunks_exact(2).all(|s| s == sample.as_slice()));
     assert!(sig.direct_pcm.load(Ordering::Acquire));

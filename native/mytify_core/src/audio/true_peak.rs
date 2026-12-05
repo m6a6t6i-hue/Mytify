@@ -15,7 +15,7 @@ impl TruePeak {
         });
         Self{channels:channels.clamp(1,2),ring:[[0.0;N];2],next:0,weights,peak:0.0,finished:false}
     }
-    pub fn push(&mut self,frame:[f32;2]){
+    pub fn push(&mut self,frame:[f64;2]){
         debug_assert!(!self.finished);
         for (ch,&s) in frame.iter().take(self.channels).enumerate(){
             let x=s as f64;self.peak=self.peak.max(x.abs());self.ring[ch][self.next]=x;
@@ -40,7 +40,7 @@ mod tests{
     #[test]fn phase_shifted_quarter_rate_tone(){
         let mut m=TruePeak::new(2);
         for i in 0..4800{
-            let s=(std::f64::consts::FRAC_PI_2*i as f64+std::f64::consts::FRAC_PI_4).sin() as f32;
+            let s=(std::f64::consts::FRAC_PI_2*i as f64+std::f64::consts::FRAC_PI_4).sin();
             m.push([0.1,s]);
         }
         let p=m.finish();assert!((0.99..1.12).contains(&p),"{p}");assert_eq!(p,m.finish());

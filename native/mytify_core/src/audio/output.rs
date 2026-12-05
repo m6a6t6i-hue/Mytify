@@ -320,9 +320,9 @@ pub fn open(
                 device.build_output_stream(
                     config,
                     move |data: &mut [i16], _| {
-                        let mut scratch = [0f32; 4096];
+                        let mut scratch = [0f64; 4096];
                         for chunk in data.chunks_mut(512 * channels) {
-                            renderer.render(&mut scratch[..chunk.len()], channels);
+                            renderer.render_f64(&mut scratch[..chunk.len()], channels);
                             for (dest, &sample) in chunk.iter_mut().zip(scratch.iter()) {
                                 *dest = pcm::quantize(sample, 16, Some(&mut dither)) as i16;
                             }
@@ -335,9 +335,9 @@ pub fn open(
             cpal::SampleFormat::I24 => device.build_output_stream(
                 config,
                 move |data: &mut [cpal::I24], _| {
-                    let mut scratch = [0f32; 4096];
+                    let mut scratch = [0f64; 4096];
                     for chunk in data.chunks_mut(512 * channels) {
-                        renderer.render(&mut scratch[..chunk.len()], channels);
+                        renderer.render_f64(&mut scratch[..chunk.len()], channels);
                         for (dest, &sample) in chunk.iter_mut().zip(scratch.iter()) {
                             *dest = cpal::I24::new_unchecked(pcm::quantize(sample, 24, None));
                         }
@@ -349,9 +349,9 @@ pub fn open(
             cpal::SampleFormat::I32 => device.build_output_stream(
                 config,
                 move |data: &mut [i32], _| {
-                    let mut scratch = [0f32; 4096];
+                    let mut scratch = [0f64; 4096];
                     for chunk in data.chunks_mut(512 * channels) {
-                        renderer.render(&mut scratch[..chunk.len()], channels);
+                        renderer.render_f64(&mut scratch[..chunk.len()], channels);
                         for (dest, &sample) in chunk.iter_mut().zip(scratch.iter()) {
                             *dest = pcm::quantize(sample, 32, None);
                         }

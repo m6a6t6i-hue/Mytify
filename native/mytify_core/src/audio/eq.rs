@@ -117,11 +117,11 @@ impl FilterCore {
         self.active==other.active && self.preamp==other.preamp && self.on==other.on &&
             (0..MAX_FILTERS).all(|i| !self.on[i] || self.bands[i]==other.bands[i])
     }
-    #[inline] pub fn process(&mut self,sample:[f32;2])->[f32;2] {
+    #[inline] pub fn process(&mut self,sample:[f64;2])->[f64;2] {
         if !self.active{return sample;}
         let mut out=[sample[0] as f64*self.preamp,sample[1] as f64*self.preamp];
         for i in 0..MAX_FILTERS {if !self.on[i]{continue;}let c=self.coef[i];for (ch,x) in out.iter_mut().enumerate(){let z=&mut self.z[i][ch];let y=c.b0**x+z[0];z[0]=c.b1**x-c.a1*y+z[1];z[1]=c.b2**x-c.a2*y;*x=y;}}
-        [out[0] as f32,out[1] as f32]
+        out
     }
 }
 /// Two independent stable cascades; never interpolate IIR coefficients.
@@ -141,12 +141,12 @@ impl Filter {
     }
     pub fn reset(&mut self){self.previous=None;self.frames=0;self.current.reset();}
     pub fn is_active(&self)->bool {self.current.active || self.previous.is_some()}
-    #[inline] pub fn process(&mut self,x:[f32;2])->[f32;2]{
+    #[inline] pub fn process(&mut self,x:[f64;2])->[f64;2]{
         let y=self.current.process(x);
         let Some(old)=self.previous.as_mut() else {return y;};
         let z=old.process(x);
         let m=self.frames as f64/self.total as f64;
-        let result=std::array::from_fn(|i|(z[i] as f64*(1.0-m)+y[i] as f64*m) as f32);
+        let result=std::array::from_fn(|i|z[i]*(1.0-m)+y[i]*m);
         self.frames+=1;
         if self.frames>=self.total{self.previous=None;}
         result
@@ -165,7 +165,7 @@ mod tests {
         let (mut inp, mut out) = (0f32, 0f32);
         for i in 0..n {
             let x = 0.25 * (2.0 * std::f32::consts::PI * f * i as f32 / rate).sin();
-            let y = filter.process([x, x])[0];
+            let y = filter.process([x as f64, x as f64])[0] as f32;
             if i > n / 2 {
                 inp += x * x;
                 out += y * y;
