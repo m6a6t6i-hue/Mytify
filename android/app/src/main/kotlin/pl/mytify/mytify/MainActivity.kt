@@ -593,6 +593,11 @@ class MainActivity : FlutterActivity() {
                                         (args["gains"] as? List<*>).orEmpty().map { (it as? Number)?.toFloat() ?: 0f },
                                         applicationContext,
                                     )
+                                "parametricEqualizer" ->
+                                    Equalizer.set(
+                                        args["enabled"] == true, Equalizer.gains.toList(), applicationContext,
+                                        ParametricEq((args["bands"] as? List<*>).orEmpty().take(20).mapNotNull { (it as? Map<*, *>)?.let(EqBand::fromMap) }, (args["preampDb"] as? Number)?.toFloat() ?: 0f),
+                                    )
                                 "jump" -> {
                                     val i =
                                         (0 until p.mediaItemCount).firstOrNull {

@@ -13,10 +13,35 @@ import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.math.sqrt
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** 10-band graphic equalizer, same bands and filters as the PC engine. */
+data class EqBand(val kind: String = "peak", val hz: Float = 1000f, val db: Float = 0f, val q: Float = 1f, val enabled: Boolean = true) {
+    fun clean() = copy(
+        kind = kind.takeIf { it in listOf("peak", "lowShelf", "highShelf", "lowPass", "highPass", "notch") } ?: "peak",
+        hz = hz.takeIf { it.isFinite() }?.coerceIn(20f, 20000f) ?: 1000f,
+        db = db.takeIf { it.isFinite() }?.coerceIn(-24f, 24f) ?: 0f,
+        q = q.takeIf { it.isFinite() }?.coerceIn(.1f, 18f) ?: 1f,
+    )
+    fun json() = JSONObject().put("kind", kind).put("hz", hz.toDouble()).put("db", db.toDouble()).put("q", q.toDouble()).put("enabled", enabled)
+    companion object {
+        fun fromMap(m: Map<*, *>) = EqBand(m["kind"] as? String ?: "peak", (m["hz"] as? Number)?.toFloat() ?: 1000f, (m["db"] as? Number)?.toFloat() ?: 0f, (m["q"] as? Number)?.toFloat() ?: 1f, m["enabled"] != false).clean()
+        fun fromJson(o: JSONObject) = EqBand(o.optString("kind", "peak"), o.optDouble("hz", 1000.0).toFloat(), o.optDouble("db", 0.0).toFloat(), o.optDouble("q", 1.0).toFloat(), o.optBoolean("enabled", true)).clean()
+    }
+}
+data class ParametricEq(val bands: List<EqBand>, val preampDb: Float) {
+    fun clean() = ParametricEq(bands.take(20).map { it.clean() }, preampDb.takeIf { it.isFinite() }?.coerceIn(-60f, 0f) ?: 0f)
+    fun json() = JSONObject().put("bands", JSONArray(bands.map { it.json() })).put("preampDb", preampDb.toDouble())
+    companion object {
+        fun fromJson(o: JSONObject): ParametricEq {
+            val a = o.optJSONArray("bands") ?: JSONArray()
+            return ParametricEq((0 until minOf(a.length(), 20)).mapNotNull { a.optJSONObject(it)?.let(EqBand::fromJson) }, o.optDouble("preampDb", 0.0).toFloat()).clean()
+        }
+    }
+}
+
+/** Graphic/parametric equalizer, same filter model as the PC engine. */
 object Equalizer {
     val BANDS = floatArrayOf(31f, 62f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f)
     const val MAX_DB = 12f
@@ -25,77 +50,93 @@ object Equalizer {
         private set
     @Volatile var gains = FloatArray(10)
         private set
-    @Volatile var version = 1L
+    @Volatile var parametric: ParametricEq? = null
+        private set
+    @Volatile var version = 0L
         private set
 
     fun load(context: Context) {
         val p = context.getSharedPreferences("player", 0)
         val list = p.getString("eqGains", null)?.split(',')?.mapNotNull { it.toFloatOrNull() }.orEmpty()
-        set(p.getBoolean("eqEnabled", false), list, null)
+        val saved = p.getString("eqParametric", null)?.let { runCatching { ParametricEq.fromJson(JSONObject(it)) }.getOrNull() }
+        set(p.getBoolean("eqEnabled", false), list, null, saved)
     }
 
-    fun set(on: Boolean, values: List<Float>, context: Context?) {
+    @Synchronized fun set(on: Boolean, values: List<Float>, context: Context?, advanced: ParametricEq? = null) {
         val g = FloatArray(10) { i -> values.getOrNull(i)?.takeIf { it.isFinite() }?.coerceIn(-MAX_DB, MAX_DB) ?: 0f }
+        version++ // odd/even publication; readers never use a partially updated profile
         gains = g
         enabled = on
+        parametric = advanced?.clean()
         version++
         context?.getSharedPreferences("player", 0)?.edit()
             ?.putBoolean("eqEnabled", on)
             ?.putString("eqGains", g.joinToString(","))
+            ?.putString("eqParametric", parametric?.json()?.toString())
             ?.apply()
     }
 
     fun json(): JSONObject =
-        JSONObject().put("enabled", enabled).put("gains", JSONArray(gains.map { it.toDouble() }))
+        JSONObject().put("enabled", enabled).put("gains", JSONArray(gains.map { it.toDouble() })).put("parametric", parametric?.json())
 }
 
-/** Peaking biquads (RBJ, Q about one octave) with a preamp that keeps boosts from clipping. */
+/** Fixed-size double-precision biquads; no allocation per PCM frame. */
 class EqFilter(private val rate: Int, private val channels: Int) {
-    private var version = 0L
+    private var version = -1L
     var active = false
         private set
-    private var preamp = 1f
-    private val on = BooleanArray(10)
-    private val c = Array(10) { FloatArray(5) }
-    private val z = Array(10) { Array(max(1, channels)) { FloatArray(2) } }
+    private var preamp = 1.0
+    private val on = BooleanArray(20)
+    private val c = Array(20) { DoubleArray(5) }
+    private val z = Array(20) { Array(max(1, channels)) { DoubleArray(2) } }
 
     fun update() {
-        if (version == Equalizer.version) return
-        version = Equalizer.version
+        val v = Equalizer.version
+        if (version == v || v % 2L != 0L) return
         val enabled = Equalizer.enabled
         val gains = Equalizer.gains
+        val advanced = Equalizer.parametric
+        if (Equalizer.version != v) return
+        version = v
+        val bands = advanced?.bands ?: Equalizer.BANDS.mapIndexed { i, f -> EqBand(hz = f, db = gains[i], q = 1.41f) }
         var peak = 0f
         var any = false
-        for (i in 0 until 10) {
-            val db = gains[i]
-            val f = Equalizer.BANDS[i]
-            val use = enabled && abs(db) > 0.05f && f < rate * 0.45f
-            if (use) {
-                val a = 10.0.pow(db / 40.0)
-                val w = 2 * PI * f / rate
-                val alpha = sin(w) / (2 * 1.41)
-                val a0 = 1 + alpha / a
-                c[i][0] = ((1 + alpha * a) / a0).toFloat()
-                c[i][1] = (-2 * cos(w) / a0).toFloat()
-                c[i][2] = ((1 - alpha * a) / a0).toFloat()
-                c[i][3] = (-2 * cos(w) / a0).toFloat()
-                c[i][4] = ((1 - alpha / a) / a0).toFloat()
-                peak = max(peak, db)
+        for (i in 0 until 20) {
+            val b = bands.getOrNull(i)
+            val gainFilter = b?.kind in listOf("peak", "lowShelf", "highShelf")
+            val use = enabled && b != null && b.enabled && b.hz < rate * .45f && (!gainFilter || abs(b.db) > .05f)
+            if (use && b != null) {
+                val a = 10.0.pow(b.db / 40.0)
+                val w = 2 * PI * b.hz / rate
+                val co = cos(w)
+                val alpha = sin(w) / (2 * b.q)
+                val beta = 2 * sqrt(a) * alpha
+                val k = when (b.kind) {
+                    "lowPass" -> doubleArrayOf((1-co)/2,1-co,(1-co)/2,1+alpha,-2*co,1-alpha)
+                    "highPass" -> doubleArrayOf((1+co)/2,-(1+co),(1+co)/2,1+alpha,-2*co,1-alpha)
+                    "notch" -> doubleArrayOf(1.0,-2*co,1.0,1+alpha,-2*co,1-alpha)
+                    "lowShelf" -> doubleArrayOf(a*((a+1)-(a-1)*co+beta),2*a*((a-1)-(a+1)*co),a*((a+1)-(a-1)*co-beta),(a+1)+(a-1)*co+beta,-2*((a-1)+(a+1)*co),(a+1)+(a-1)*co-beta)
+                    "highShelf" -> doubleArrayOf(a*((a+1)+(a-1)*co+beta),-2*a*((a-1)+(a+1)*co),a*((a+1)+(a-1)*co-beta),(a+1)-(a-1)*co+beta,2*((a-1)-(a+1)*co),(a+1)-(a-1)*co-beta)
+                    else -> doubleArrayOf(1+alpha*a,-2*co,1-alpha*a,1+alpha/a,-2*co,1-alpha/a)
+                }
+                c[i][0] = k[0]/k[3]; c[i][1] = k[1]/k[3]; c[i][2] = k[2]/k[3]; c[i][3] = k[4]/k[3]; c[i][4] = k[5]/k[3]
+                if (gainFilter) peak = if (advanced != null) peak + max(0f,b.db) else max(peak,b.db)
                 any = true
-            } else if (on[i]) {
-                z[i].forEach { it.fill(0f) }
             }
+            if (!use || !on[i]) z[i].forEach { it.fill(0.0) }
             on[i] = use
         }
-        active = any
-        preamp = 10.0.pow(-peak / 20.0).toFloat()
+        val attenuation = if (enabled) minOf(advanced?.preampDb ?: 0f, -peak) else 0f
+        active = any || attenuation != 0f
+        preamp = 10.0.pow(attenuation / 20.0)
     }
 
-    fun reset() = z.forEach { band -> band.forEach { it.fill(0f) } }
+    fun reset() = z.forEach { band -> band.forEach { it.fill(0.0) } }
 
     fun process(x: Float, ch: Int): Float {
-        var y = x * preamp
-        for (i in 0 until 10) {
+        if (!active) return x
+        var y = x.toDouble() * preamp
+        for (i in 0 until 20) {
             if (!on[i]) continue
             val k = c[i]
             val s = z[i][ch]
@@ -104,7 +145,7 @@ class EqFilter(private val rate: Int, private val channels: Int) {
             s[1] = k[2] * y - k[4] * out
             y = out
         }
-        return y
+        return y.toFloat()
     }
 }
 

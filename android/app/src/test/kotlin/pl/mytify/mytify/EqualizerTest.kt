@@ -54,6 +54,23 @@ class EqualizerTest {
     }
 
     @Test
+    fun parametricNotchSuppressesCenterAndDisabledIsExact() {
+        Equalizer.set(true, emptyList(), null, ParametricEq(listOf(EqBand("notch", 1000f, 0f, 4f)), 0f))
+        val filter = EqFilter(48000, 2)
+        filter.update()
+        var energy = 0.0
+        repeat(48000) { i ->
+            val x = kotlin.math.sin(2 * kotlin.math.PI * 1000 * i / 48000).toFloat()
+            val y = filter.process(x, 0)
+            if (i > 24000) energy += y * y
+        }
+        assertTrue(energy < 0.01)
+        Equalizer.set(false, emptyList(), null)
+        filter.update()
+        assertEquals(0.123456f, filter.process(0.123456f, 0), 0f)
+    }
+
+    @Test
     fun switchingPresetMidBufferKeepsTheSameBuffer() {
         for (start in listOf(false, true)) {
             Equalizer.set(start, List(10) { 6f }, null)
