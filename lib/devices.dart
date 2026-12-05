@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import 'design.dart';
+import 'eq_profiles.dart';
 import 'main.dart';
 import 'model.dart';
 import 'player_ui.dart';
@@ -59,6 +60,12 @@ class OutputDevices extends ChangeNotifier {
   bool searching = false, searched = false;
   String? connecting, error;
 
+  EqDeviceProfiles get eqProfiles => EqDeviceProfiles(app.prefs.get<Map>('audio.eqDeviceProfiles', const {}));
+  void saveEqProfiles(EqDeviceProfiles profiles) {
+    app.prefs.set('audio.eqDeviceProfiles', profiles.toJson());
+    notifyListeners();
+  }
+
   /// Discovery only lists devices; it never switches the output.
   Future<void> refresh() async {
     if (searching) return;
@@ -87,7 +94,17 @@ class OutputDevices extends ChangeNotifier {
     error = null;
     notifyListeners();
     try {
+      final before = app.player.state;
+      final eq = eqProfiles.transition(before.selectedDevice, id);
+      // A profile transition is explicit. Pause before switching, so no old
+      // headphone correction is played through the newly selected device.
+      if (eq != null && before.playing) await app.player.command({'action':'pause'});
       await app.player.selectDevice(id);
+      if (eq != null) {
+        if (app.player.state.selectedDevice != id) throw StateError(tr('Nie udało się zmienić urządzenia'));
+        await app.player.command(eq);
+        if (before.playing) await app.player.command({'action':'play'});
+      }
     } catch (e) {
       error = '$e'.replaceFirst('Bad state: ', '');
     } finally {

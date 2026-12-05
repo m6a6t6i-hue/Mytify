@@ -33,5 +33,8 @@ Added persisted parametric EQ configuration with up to 20 bands, peak/shelf/pass
 ## AutoEQ import
 Offline paste import for standard AutoEQ Equalizer APO parametric presets. Strict validation, up to 20 filters, preserves preamp and enabled flags. Imported EQ starts disabled to prevent unexpected level changes. No remote headphone search, file picker or per-device automation yet. Corrected Rust negative comparison syntax in response test.
 
+## Device EQ profiles
+One named PEQ snapshot per explicitly selected output, saved in UI preferences. Apply on explicit selection; pause around transition and resume only after success. Disable previous bound EQ when moving to an unbound device. System default (auto), DLNA and test sinks are not binding targets. Android local physical Bluetooth/USB routes are not yet exposed individually; OS-driven changes and startup restoration are not implemented. No forced software volume change. Fixed AutoEQ Dart interpolation lint.
+
 ## Gate
 Each phase: automated tests and downloadable Actions artifacts. Final: manual owner acceptance on Android and Windows, regression checks for local playback, network playback, Android Auto, ripping, transfers and library persistence. No release without explicit owner approval. Increment stable version only when preparing approved release. Verify publication and updater paths at merge.

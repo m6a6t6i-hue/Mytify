@@ -3,6 +3,7 @@ import 'audio_models.dart';
 import 'autoeq.dart';
 import 'design.dart';
 import 'equalizer.dart';
+import 'eq_profiles.dart';
 import 'l10n.dart';
 import 'main.dart';
 
@@ -67,6 +68,18 @@ class _EqualizerModePanelState extends State<EqualizerModePanel> {
     final result = await showDialog<double>(context: context, builder: (context) => _PreampDialog(value: preamp));
     if (mounted && result != null) await apply(bands, result, enabled);
   }
+  Future<void> bindProfile() async {
+    final id=widget.snapshot.selectedDevice;
+    final items=bands;
+    final gain=preamp;
+    final on=enabled;
+    final name=await showDialog<String>(context:context,builder:(_)=>const _ProfileNameDialog());
+    if(!mounted||name==null||widget.app.player.state.selectedDevice!=id)return;
+    final profiles=widget.app.outputs.eqProfiles;
+    profiles.save(id,name,items,gain,on);
+    widget.app.outputs.saveEqProfiles(profiles);
+    setState((){});
+  }
   Future<void> importAutoEq() async {
     final result=await showDialog<AutoEqProfile>(context:context,builder:(_)=>const _AutoEqDialog());
     if(!mounted||result==null)return;
@@ -76,6 +89,8 @@ class _EqualizerModePanelState extends State<EqualizerModePanel> {
   Widget build(BuildContext context) {
     final param = advanced != null;
     final items = bands;
+    final device=widget.snapshot.selectedDevice;
+    final binding=widget.app.outputs.eqProfiles.profile(device);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Wrap(spacing: Sp.s, children: [
         ChoiceChip(label: Text(tr('Graficzny')), selected: !param, onSelected: busy || !param ? null : (_) => mode(false)),
@@ -84,6 +99,13 @@ class _EqualizerModePanelState extends State<EqualizerModePanel> {
       Align(alignment: Alignment.centerLeft, child: TextButton.icon(icon: const Icon(Icons.download), label: Text(tr('Import AutoEQ')), onPressed: busy ? null : importAutoEq)),
       if (!param) EqualizerPanel(app: widget.app, snapshot: widget.snapshot)
       else ...[
+        if (EqDeviceProfiles.supports(device)) ...[
+          ListTile(contentPadding:EdgeInsets.zero,title:Text(tr('Profil urządzenia')),
+            subtitle:Text(binding==null?tr('Brak przypisanego profilu'):binding['name'].toString()),
+            trailing:binding==null?null:IconButton(tooltip:tr('Usuń'),icon:const Icon(Icons.close),onPressed:busy?null:(){final p=widget.app.outputs.eqProfiles;p.remove(device);widget.app.outputs.saveEqProfiles(p);setState((){});}),
+            onTap:busy?null:bindProfile),
+          Align(alignment:Alignment.centerLeft,child:TextButton.icon(icon:const Icon(Icons.save_outlined),label:Text(tr('Zapisz profil dla tego wyjścia')),onPressed:busy||items.isEmpty?null:bindProfile)),
+        ],
         SwitchListTile(contentPadding: EdgeInsets.zero, title: Text(tr('Korektor')), value: enabled,
           onChanged: busy ? null : (on) => apply(items, preamp, on)),
         ListTile(contentPadding: EdgeInsets.zero, title: Text(tr('Preamp')), subtitle: Text(tr('Automatyczna rezerwa dla podbić')), trailing: Text('${preamp.toStringAsFixed(1)} dB'), onTap: busy ? null : editPreamp),
@@ -173,5 +195,20 @@ class _AutoEqDialogState extends State<_AutoEqDialog> {
     ]))),
     actions:[TextButton(onPressed:()=>Navigator.pop(context),child:Text(tr('Anuluj'))),
       FilledButton(onPressed:(){try{Navigator.pop(context,AutoEqProfile.parse(controller.text));}on FormatException catch(e){setState(()=>error=e.message.toString());}},child:Text(tr('Importuj')))],
+  );
+}
+
+class _ProfileNameDialog extends StatefulWidget {
+  const _ProfileNameDialog();
+  @override State<_ProfileNameDialog> createState()=>_ProfileNameDialogState();
+}
+class _ProfileNameDialogState extends State<_ProfileNameDialog> {
+  final name=TextEditingController();
+  @override void dispose(){name.dispose();super.dispose();}
+  @override Widget build(BuildContext context)=>AlertDialog(
+    title:Text(tr('Zapisz profil dla tego wyjścia')),
+    content:TextField(controller:name,maxLength:80,decoration:InputDecoration(labelText:tr('Nazwa profilu')),onChanged:(_)=>setState((){})),
+    actions:[TextButton(onPressed:()=>Navigator.pop(context),child:Text(tr('Anuluj'))),
+      FilledButton(onPressed:name.text.trim().isEmpty?null:()=>Navigator.pop(context,name.text.trim()),child:Text(tr('Zapisz')))],
   );
 }

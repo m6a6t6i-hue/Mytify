@@ -28,7 +28,7 @@ class AutoEqProfile {
       final f=filter.firstMatch(line);
       if(f==null)throw FormatException('Unsupported line: $line');
       final kind=kinds[f[2]!.toUpperCase()];
-      if(kind==null)throw FormatException('Unsupported filter: '+f[2]!);
+      if(kind==null)throw FormatException('Unsupported filter: ${f[2]}');
       if(bands.length>=20)throw const FormatException('Maximum 20 filters');
       final needsGain=['peak','lowShelf','highShelf'].contains(kind);
       bands.add({'enabled':f[1]!.toUpperCase()=='ON','kind':kind,
