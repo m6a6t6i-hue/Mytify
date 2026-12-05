@@ -68,3 +68,6 @@ Where Media3 is configured from known integer PCM24 and its internal processing 
 
 ## Gate
 Each phase: automated tests and downloadable Actions artifacts. Final: manual owner acceptance on Android and Windows, regression checks for local playback, network playback, Android Auto, ripping, transfers and library persistence. No release without explicit owner approval. Increment stable version only when preparing approved release. Verify publication and updater paths at merge.
+
+## Integer PCM32 prototype (Android)
+Standalone RIFF/WAVE integer PCM32 stereo reader (including extensible PCM with 32 valid bits), frame-aligned read/skip, and isolated AudioTrack PCM32 writer prototype. No float, rounding or dithering. Tests include signed extremes and low bits that float32 cannot retain. The writer is deliberately not wired into playback: mixer preference ownership, confirmed-route startup handshake, focus, queue, seek/pause, drain, and FLAC32 decoding remain outstanding. Existing Media3 PCM32-to-float block remains in force. No claim of working PCM32 playback yet.
