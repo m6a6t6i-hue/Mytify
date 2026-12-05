@@ -1,4 +1,5 @@
 pub mod decoder;
+pub mod dop;
 pub mod eq;
 mod output;
 pub mod render;
