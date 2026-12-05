@@ -17,10 +17,13 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
-      - run: flutter analyze --no-pub > analyze.txt 2>&1 || true
+      - run: flutter analyze --no-pub > analyze.txt 2>&1
       - run: cat analyze.txt
-      - run: flutter test ${WIP_TESTS:-test/radio_test.dart} > tests.txt 2>&1 || true
+        if: always()
+      - run: flutter test ${WIP_TESTS:-test/radio_test.dart} > tests.txt 2>&1
         env:
           WIP_TESTS: test/radio_test.dart test/desktop_panels_test.dart test/l10n_test.dart test/audio_player_test.dart test/ingest_test.dart
-      - run: |
-          tr '\r' '\n' < tests.txt | grep -vE '^[0-9:]+ \+[0-9]+(: | ~[0-9]+: )(loading|[^-]*$)' | tail -150
+      - if: always()
+        run: |
+          test -f tests.txt || exit 0
+          tr '\r' '\n' < tests.txt | grep -vE '^[0-9:]+ \+[0-9]+(: | ~[0-9]+: )(loading|[^-]*$)' | tail -150 || true

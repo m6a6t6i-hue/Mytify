@@ -1,6 +1,6 @@
 # Mytify Next — development and release gate
 
-All development on `wip-mytify-next`; do not merge to main, create public releases/tags, push builds-android/builds-windows, or update Myappz before owner acceptance of the complete roadmap. Existing stable release remains available. Test builds via manually dispatched Android/Windows workflows on this branch: Actions artifacts only. Android test package `pl.mytify.app.test`, debug signing, separate app data; updater UI disabled in both test builds. Windows test EXE is portable; close stable Mytify first (desktop singleton is still shared). CI-built test EXE defaults to `%LOCALAPPDATA%/Mytify-Test/library-v2` and port 47174; never pass a production `--data-dir`. Public repo source and Actions artifacts are not confidential.
+All development on `wip-mytify-next`; do not merge to main, create public releases/tags, push builds-android/builds-windows, or update Myappz before owner acceptance of the complete roadmap. Existing stable release remains available. Android/Windows workflows run on pushes to this branch (or manual dispatch): Actions artifacts only. Android test package `pl.mytify.app.test`, debug signing, separate app data; updater UI disabled in both test builds. Windows test EXE is portable; close stable Mytify first (desktop singleton is still shared). CI-built test EXE defaults to `%LOCALAPPDATA%/Mytify-Test/library-v2` and port 47174; never pass a production `--data-dir`. Public repo source and Actions artifacts are not confidential.
 
 ## Ordered roadmap
 1. Audio Engine: truthful source/output diagnostics, WASAPI exclusive, native rate negotiation, bit-perfect validation (no DSP/gain/resampling), USB DAC Android, parametric EQ, AutoEQ per device, ReplayGain, gapless, high-precision DSP, crossfeed/dither and DSD/DoP where supported. Preserve default compatible playback.
@@ -11,6 +11,9 @@ All development on `wip-mytify-next`; do not merge to main, create public releas
 
 ## Audio Engine first increment
 Do not infer lossy encoding from unknown bit depth, and do not claim no resampling on Android's system output when the mixer path has not been measured. This change is diagnostics only, not a bit-perfect implementation.
+
+## Audio Engine second increment
+Signed PCM conversion is now a separately tested component; shared Windows output accepts I24 in addition to F32/I16/I32. Existing 16-bit dither stays enabled; integer conversion tests exercise exact 16-bit and sampled 24-bit roundtrips without dither. These tests are not proof of bit-perfect hardware output. CPAL 0.18 uses shared WASAPI; exclusive output requires a separate native backend and per-track rate renegotiation. Analysis failures must fail CI, not be swallowed.
 
 ## Gate
 Each phase: automated tests and downloadable Actions artifacts. Final: manual owner acceptance on Android and Windows, regression checks for local playback, network playback, Android Auto, ripping, transfers and library persistence. No release without explicit owner approval. Increment stable version only when preparing approved release. Verify publication and updater paths at merge.

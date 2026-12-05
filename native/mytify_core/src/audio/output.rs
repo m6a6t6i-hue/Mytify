@@ -1,4 +1,6 @@
 use super::render::{Renderer, Signals};
+#[cfg(any(windows, test))]
+mod pcm;
 #[cfg(windows)]
 use anyhow::anyhow;
 use anyhow::{bail, Result};
@@ -164,7 +166,7 @@ pub fn select(id: &str, test: bool) -> Result<Spec> {
             .unwrap_or(default);
         if !matches!(
             config.sample_format(),
-            cpal::SampleFormat::F32 | cpal::SampleFormat::I16 | cpal::SampleFormat::I32
+            cpal::SampleFormat::F32 | cpal::SampleFormat::I16 | cpal::SampleFormat::I24 | cpal::SampleFormat::I32
         ) {
             bail!("Wyjście wymaga nieobsługiwanego formatu próbek. Wybierz inne urządzenie.");
         }
@@ -270,7 +272,7 @@ pub fn open(
                 None,
             )?,
             cpal::SampleFormat::I16 => {
-                let mut rng = 1u32;
+                let mut dither = pcm::Tpdf::new(1);
                 device.build_output_stream(
                     config,
                     move |data: &mut [i16], _| {
@@ -278,19 +280,7 @@ pub fn open(
                         for chunk in data.chunks_mut(512 * channels) {
                             renderer.render(&mut scratch[..chunk.len()], channels);
                             for (dest, &sample) in chunk.iter_mut().zip(scratch.iter()) {
-                                rng ^= rng << 13;
-                                rng ^= rng >> 17;
-                                rng ^= rng << 5;
-                                let a = rng as f64 / u32::MAX as f64;
-                                rng ^= rng << 13;
-                                rng ^= rng >> 17;
-                                rng ^= rng << 5;
-                                let b = rng as f64 / u32::MAX as f64;
-                                *dest = (sample as f64 * 32768.0
-                                    + if sample == 0.0 { 0.0 } else { a - b })
-                                .round()
-                                .clamp(-32768.0, 32767.0)
-                                    as i16;
+                                *dest = pcm::quantize(sample, 16, Some(&mut dither)) as i16;
                             }
                         }
                     },
@@ -298,6 +288,20 @@ pub fn open(
                     None,
                 )?
             }
+            cpal::SampleFormat::I24 => device.build_output_stream(
+                config,
+                move |data: &mut [cpal::I24], _| {
+                    let mut scratch = [0f32; 4096];
+                    for chunk in data.chunks_mut(512 * channels) {
+                        renderer.render(&mut scratch[..chunk.len()], channels);
+                        for (dest, &sample) in chunk.iter_mut().zip(scratch.iter()) {
+                            *dest = cpal::I24::new_unchecked(pcm::quantize(sample, 24, None));
+                        }
+                    }
+                },
+                error,
+                None,
+            )?,
             cpal::SampleFormat::I32 => device.build_output_stream(
                 config,
                 move |data: &mut [i32], _| {
@@ -305,10 +309,7 @@ pub fn open(
                     for chunk in data.chunks_mut(512 * channels) {
                         renderer.render(&mut scratch[..chunk.len()], channels);
                         for (dest, &sample) in chunk.iter_mut().zip(scratch.iter()) {
-                            *dest = (sample as f64 * 2147483648.0)
-                                .round()
-                                .clamp(-2147483648.0, 2147483647.0)
-                                as i32;
+                            *dest = pcm::quantize(sample, 32, None);
                         }
                     }
                 },

@@ -1,0 +1,75 @@
+//! Signed PCM conversion. Keep integer packing separate from the renderer so
+//! exact lossless conversion can be tested independently of a hardware device.
+
+pub(super) struct Tpdf(u32);
+impl Tpdf {
+    pub(super) fn new(seed: u32) -> Self {
+        Self(seed.max(1))
+    }
+
+    fn uniform(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        self.0 as f64 / u32::MAX as f64
+    }
+
+    fn noise(&mut self) -> f64 {
+        self.uniform() - self.uniform()
+    }
+}
+
+/// Convert normalized float PCM to signed integer PCM. The scale is asymmetric
+/// (negative full scale is exactly representable); never wrap on overflow.
+/// Dither is only used when requested and leaves digital silence untouched.
+pub(super) fn quantize(sample: f32, bits: u32, dither: Option<&mut Tpdf>) -> i32 {
+    debug_assert!((2..=32).contains(&bits));
+    if !sample.is_finite() || sample == 0.0 {
+        return 0;
+    }
+    let scale = (1u64 << (bits - 1)) as f64;
+    let noise = dither.map_or(0.0, Tpdf::noise);
+    (sample as f64 * scale + noise)
+        .round()
+        .clamp(-scale, scale - 1.0) as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_roundtrip_for_16bit_pcm() {
+        for value in -32768..=32767 {
+            assert_eq!(quantize(value as f32 / 32768.0, 16, None), value);
+        }
+    }
+
+    #[test]
+    fn exact_roundtrip_for_24bit_pcm() {
+        // Cover boundaries and a deterministic sample spanning the entire range.
+        for value in (-8388608..=8388607).step_by(97).chain([-8388608, -1, 0, 1, 8388607]) {
+            assert_eq!(quantize(value as f32 / 8388608.0, 24, None), value);
+        }
+    }
+
+    #[test]
+    fn clipping_and_nonfinite_samples_are_safe() {
+        for bits in [16, 24, 32] {
+            let scale = 1i64 << (bits - 1);
+            assert_eq!(quantize(-2.0, bits, None), -scale as i32);
+            assert_eq!(quantize(2.0, bits, None), (scale - 1) as i32);
+            assert_eq!(quantize(f32::NAN, bits, None), 0);
+            assert_eq!(quantize(f32::INFINITY, bits, None), 0);
+        }
+    }
+
+    #[test]
+    fn optional_dither_does_not_add_noise_to_digital_silence() {
+        let mut d = Tpdf::new(1);
+        for _ in 0..1024 {
+            assert_eq!(quantize(0.0, 16, Some(&mut d)), 0);
+            assert!((quantize(0.25, 16, Some(&mut d)) - 8192).abs() <= 1);
+        }
+    }
+}
