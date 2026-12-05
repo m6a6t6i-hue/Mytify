@@ -20,6 +20,18 @@ class LoudnessTest {
         assertEquals(-6.0206,tone(48000,1,.5f).lufs-mono.lufs,.03)
         assertEquals(mono.lufs,tone(44100,1,1f).lufs,.15)
     }
+    @Test fun ffmpegReference997Hz(){
+        for(rate in listOf(44100,48000,96000))for(channels in 1..2){
+            val m=LoudnessMeter(rate,channels)
+            repeat(rate*3){i->
+                val t=i.toDouble()/rate
+                val fade=(min(t,3.0-t)*100).coerceIn(0.0,1.0)
+                val x=(.1*fade*sin(2*PI*997*t)).toFloat()
+                m.push(x,x)
+            }
+            assertEquals(if(channels==1)-23.0 else -20.0,m.result().lufs,.15)
+        }
+    }
     @Test fun measuredGainNeverOverridesEmbeddedTags(){
         val track=LoudnessResult(-24.0,.6f,6f)
         val album=LoudnessResult(-12.0,.9f,-6f)

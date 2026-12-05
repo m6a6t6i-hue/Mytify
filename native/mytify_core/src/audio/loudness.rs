@@ -184,6 +184,20 @@ mod tests{
         assert!((tone(0.5,1,0).lufs-mono.lufs+6.0206).abs()<0.02);
         assert!((tone(1.0,1,15).lufs-mono.lufs).abs()<0.5);
     }
+    #[test]fn ffmpeg_reference_997hz_mono_stereo(){
+        for channels in [1,2]{
+            let mut m=Meter::new(channels);
+            for i in 0..RATE*3{
+                let t=i as f64/RATE as f64;
+                let fade=(t.min(3.0-t)*100.0).clamp(0.0,1.0);
+                let x=0.1*fade*(std::f64::consts::TAU*997.0*t).sin();
+                m.push([x,x]);
+            }
+            let measured=m.finish(0.1).unwrap();
+            let reference=if channels==1{-23.0}else{-20.0};
+            assert!((measured.lufs-reference).abs()<=0.15,"{} vs {reference}",measured.lufs);
+        }
+    }
     #[test]fn pooled_album_gate_is_not_mean_of_track_lufs(){
         let equal=integrated(&[0.1,0.1,0.001,0.001],0.8).unwrap();
         let loud=integrated(&[0.1,0.1],0.8).unwrap();

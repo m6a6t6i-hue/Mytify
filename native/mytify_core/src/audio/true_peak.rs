@@ -45,6 +45,21 @@ mod tests{
         }
         let p=m.finish();assert!((0.99..1.12).contains(&p),"{p}");assert_eq!(p,m.finish());
     }
+    #[test]fn ffmpeg_reference_faded_tones(){
+        for rate in [44100,48000,96000]{
+            for (relative,phase,reference) in [(0.25,std::f64::consts::FRAC_PI_4,-1.9),(0.4,0.37,if rate==96000{-2.0}else{-1.9}),(0.49,0.37,-1.9)]{
+                let mut m=TruePeak::new(2);
+                for i in 0..rate*3{
+                    let t=i as f64/rate as f64;
+                    let fade=(t.min(3.0-t)*100.0).clamp(0.0,1.0);
+                    let x=0.8*fade*(std::f64::consts::TAU*relative*i as f64+phase).sin();
+                    m.push([x,x]);
+                }
+                let db=20.0*(m.finish() as f64).log10();
+                assert!((db-reference).abs()<0.2,"{rate} {relative}: {db} vs {reference}");
+            }
+        }
+    }
     #[test]fn silence_and_single_sample(){
         let mut m=TruePeak::new(1);m.push([0.0,1.0]);assert_eq!(m.finish(),0.0);
         let mut m=TruePeak::new(1);m.push([-0.8,0.0]);assert!(m.finish()>=0.8);
