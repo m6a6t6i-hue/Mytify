@@ -255,6 +255,7 @@ const enStrings = <String, String>{
   'Zapisz profil dla tego wyjścia': 'Save profile for this output',
   'Nazwa profilu': 'Profile name',
   'Nie udało się zmienić urządzenia': 'Could not switch output',
+  'Normalizacja na podstawie zapisanych tagów ReplayGain. Bez tagów poziom pozostaje bez zmian.': 'Normalizes volume using existing ReplayGain tags. Untagged tracks remain unchanged.',
   'Konwersja częstotliwości': 'Sample rate conversion',
   'Przetwarzanie PCM': 'PCM processing',
   'Bez EQ i regulacji głośności': 'No EQ or software volume adjustment',

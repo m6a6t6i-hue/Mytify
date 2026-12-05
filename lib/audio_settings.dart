@@ -222,7 +222,7 @@ class _AudioSettingsViewState extends State<AudioSettingsView> {
               SectionTitle(tr('Barwa dźwięku')),
               EqualizerModePanel(app: app, snapshot: s),
             ],
-            if (s.replayGain != null) ...[
+            if (s.replayGain != null && kindOf(selected) != DeviceKind.dlna) ...[
               _labelled('ReplayGain', narrow: narrow, DropdownButtonFormField<String>(
                 key: ValueKey(s.replayGain), initialValue: s.replayGain,
                 items: [DropdownMenuItem(value:'off',child:Text(tr('Wyłączony'))),DropdownMenuItem(value:'track',child:Text(tr('Utwór'))),DropdownMenuItem(value:'album',child:Text(tr('Album')))],

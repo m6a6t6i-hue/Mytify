@@ -587,6 +587,7 @@ class MainActivity : FlutterActivity() {
                                         if (args["value"] == true) Player.REPEAT_MODE_ALL
                                         else Player.REPEAT_MODE_OFF
                                 "shuffle" -> p.shuffleModeEnabled = args["value"] == true
+                                "replayGain" -> ReplayGain.set(args["mode"] as? String, applicationContext)
                                 "equalizer" ->
                                     Equalizer.set(
                                         args["enabled"] == true,

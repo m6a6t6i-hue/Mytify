@@ -95,6 +95,7 @@ class PlaybackService : MediaLibraryService() {
         instance = this
         catalog = Catalog(this)
         Equalizer.load(this)
+        ReplayGain.load(this)
         Lang.load(this)
         val p = createPlayer(null)
         val intent =
@@ -564,6 +565,7 @@ class PlaybackService : MediaLibraryService() {
             "durationMs" to maxOf(0, p.duration),
             "selectedDevice" to (networkTarget?.id ?: "auto"),
             "equalizer" to Equalizer.json(),
+            "replayGain" to if (p is DlnaPlayer) null else ReplayGain.mode.wire,
             "radio" to
                 p.currentMediaItem?.takeIf { onAir(p) }?.let { item ->
                     val s = carCallback.library.station(item.mediaId)

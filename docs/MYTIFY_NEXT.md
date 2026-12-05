@@ -39,5 +39,8 @@ One named PEQ snapshot per explicitly selected output, saved in UI preferences. 
 ## ReplayGain first increment (Windows)
 Read standard track/album gain and peak metadata from the existing Symphonia probe and format reader, including WebDAV readers. Carry both gains in the queued PCM block so prefetched album boundaries use the correct tags. Mode is persisted, Off by default, Album falls back to Track, absent gain is unity, absent peak prevents boost. Peak guard is a sample-peak estimate before DSP, not a true-peak limiter. Direct PCM is disabled when normalization is enabled. Shared UI exposes mode when supported. Android metadata and render integration, measurement/tag writer and physical validation remain outstanding.
 
+## ReplayGain Android
+Android reads Vorbis comments (FLAC/Ogg) and ID3 TXXX gain/peak tags from Media3's decoded output format metadata on the audio thread, with per-sink state replaced on configure. Modes and peak policy match Windows; normalization precedes EQ and never changes user volume. Buffer retries retain the already processed PCM. No tag guessing, true-peak limiter or scan/tag writer. Format handoff and gapless transitions must be verified on device, and normalization is not applied to DLNA receivers. Mode persists independently of EQ.
+
 ## Gate
 Each phase: automated tests and downloadable Actions artifacts. Final: manual owner acceptance on Android and Windows, regression checks for local playback, network playback, Android Auto, ripping, transfers and library persistence. No release without explicit owner approval. Increment stable version only when preparing approved release. Verify publication and updater paths at merge.
