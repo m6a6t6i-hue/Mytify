@@ -334,6 +334,7 @@ class _AudioSettingsViewState extends State<AudioSettingsView> {
               InfoRow(tr('Obsługiwane częstotliwości'), (usb['rates'] as List).whereType<num>().map((v)=>sampleRateLabel(v.toInt())).join(' · ')),
             if (o['usbDirectState'] == 'requested') ...[
               InfoRow('USB Direct', o['usbDirectRouteVerified']==true ? tr('Routing DAC potwierdzony przez Android') : tr('Preferencja zaakceptowana, routing niezweryfikowany')),
+              if (o['usbDirectRepacked24']==true) InfoRow(tr('Przetwarzanie PCM'), tr('Odwracalne pakowanie PCM24')),
               if ((o['usbDirectRate'] as num? ?? 0)>0) InfoRow(tr('Żądany format PCM'), '${sampleRateLabel((o['usbDirectRate'] as num).toInt())} · ${o['usbDirectBits']} bit'),
             ],
             if (o['usbDirectState'] == 'blocked') InfoRow('USB Direct', tr('Odtwarzanie zablokowane'), color: warningText),

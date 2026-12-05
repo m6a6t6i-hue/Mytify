@@ -31,6 +31,9 @@ internal class UsbDirect(private val context:Context,private val fail:(String)->
     @Volatile var routeVerified=false
         private set
     val requestedBits get()=bits(encoding)
+    val requestedEncoding get()=encoding
+    @Volatile var repacked24=false
+        private set
     val armed get()=device!=null
     val requestedRate get()=rate
     fun volume(value:Float){volume=value}
@@ -40,11 +43,11 @@ internal class UsbDirect(private val context:Context,private val fail:(String)->
         volume=userVolume
         check(compatibleControls()){"Set Mytify volume to 100%, disable EQ and ReplayGain, and use external volume control"}
         clear()
-        device=d;configured=false;rate=0;encoding=0;output=null;routeVerified=false;state="armed"
+        device=d;configured=false;rate=0;encoding=0;output=null;routeVerified=false;state="armed";repacked24=false
     }
     @Synchronized fun clear() {
         val old=device
-        device=null;configured=false;rate=0;encoding=0;output=null;routeVerified=false;state="off"
+        device=null;configured=false;rate=0;encoding=0;output=null;routeVerified=false;state="off";repacked24=false
         if(old!=null && Build.VERSION.SDK_INT>=34)clearPreference(old)
     }
     @android.annotation.TargetApi(34)
@@ -59,7 +62,7 @@ internal class UsbDirect(private val context:Context,private val fail:(String)->
     @Synchronized fun configure(format:Format) {
         val d=device ?: return
         if(state=="blocked")return
-        configured=false;routeVerified=false
+        configured=false;routeVerified=false;repacked24=false
         if(!compatibleControls() || !eligible(format.sampleRate,format.channelCount,format.pcmEncoding)){
             reject("USB direct requires unmodified stereo integer PCM and unity gain")
             return
@@ -83,12 +86,24 @@ internal class UsbDirect(private val context:Context,private val fail:(String)->
             manager.getPreferredMixerAttributes(attributes,d)==match
     }.getOrDefault(false)
     /** Final output configuration check, after Media3's internal PCM processors. */
-    @Synchronized fun checkOutput(config:AudioOutputProvider.OutputConfig) {
-        if(!armed)return
-        if(state=="blocked" || !configured || config.isOffload || config.isTunneling || !matches(rate,encoding,config.sampleRate,config.encoding,config.channelMask)){
+    @Synchronized fun outputConfig(config:AudioOutputProvider.OutputConfig):AudioOutputProvider.OutputConfig {
+        if(!armed)return config
+        if(state!="blocked" && configured && !config.isOffload && !config.isTunneling && !config.usePlaybackParameters && config.sampleRate==rate && config.channelMask==AudioFormat.CHANNEL_OUT_STEREO && Pcm24.canBridge(encoding,config.encoding)){
+            // Same number of stereo frames; 8 bytes float -> 6 bytes packed PCM24.
+            val size=(config.bufferSize/8)*6
+            val minSize=AudioTrack.getMinBufferSize(rate,AudioFormat.CHANNEL_OUT_STEREO,AudioFormat.ENCODING_PCM_24BIT_PACKED)
+            if(minSize>0 && size>0){
+                repacked24=true
+                val aligned=((maxOf(size,minSize)+5)/6)*6
+                return config.buildUpon().setEncoding(C.ENCODING_PCM_24BIT).setBufferSize(aligned).build()
+            }
+        }
+        if(state=="blocked" || !configured || config.isOffload || config.isTunneling || config.usePlaybackParameters || !matches(rate,encoding,config.sampleRate,config.encoding,config.channelMask)){
             reject("USB direct blocked: Media3 changed the output PCM format")
             throw AudioOutputProvider.InitializationException(IllegalStateException("USB Direct output format mismatch"))
         }
+        repacked24=false
+        return config
     }
     fun attach(track:AudioTrack?){output=track;routeVerified=false}
     /** Poll actual AudioTrack instead of equating requested routing with actual routing. */

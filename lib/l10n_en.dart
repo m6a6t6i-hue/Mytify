@@ -272,6 +272,7 @@ const enStrings = <String, String>{
   'Wymaga zgodnego PCM stereo 16/24/32 bit, 100% głośności Mytify oraz wyłączonego EQ i ReplayGain.': 'Requires compatible stereo 16/24/32-bit PCM, Mytify volume at 100%, and EQ and ReplayGain off.',
   'Routing DAC potwierdzony przez Android': 'DAC routing confirmed by Android',
   'Żądany format PCM': 'Requested PCM format',
+  'Odwracalne pakowanie PCM24': 'Reversible PCM24 packing',
   'Konwersja częstotliwości': 'Sample rate conversion',
   'Przetwarzanie PCM': 'PCM processing',
   'Bez EQ i regulacji głośności': 'No EQ or software volume adjustment',

@@ -700,6 +700,7 @@ class PlaybackService : MediaLibraryService() {
                     "usbDirectState" to if (usbDevice != null) usbDirect.state else null,
                     "usbDirectRate" to usbDirect.requestedRate,
                     "usbDirectBits" to usbDirect.requestedBits,
+                    "usbDirectRepacked24" to usbDirect.repacked24,
                     "usbDirectRouteVerified" to usbDirect.routeVerified,
                     "backend" to
                         (if (networkTarget?.kind == "airplay") "AirPlay · 16 bit / 44,1 kHz"
