@@ -405,6 +405,7 @@ struct Worker {
     rate: u32,
     source: Option<SequenceSource>,
     pending_frame: Option<TaggedFrame>,
+    rate_switch_pending: bool,
     ended: bool,
     cursor: usize,
     seek_ms: u64,
@@ -444,6 +445,7 @@ impl Worker {
             rate: 48000,
             source: None,
             pending_frame: None,
+            rate_switch_pending: false,
             ended: true,
             cursor: 0,
             seek_ms: 0,
@@ -474,6 +476,7 @@ impl Worker {
             .position
             .store(ms * self.rate as u64 / 1000, Ordering::Release);
         self.source = None;
+        self.rate_switch_pending = false;
         self.waiting = None;
         self.seek_ms = ms;
         self.terminal_sent = false;
@@ -717,6 +720,7 @@ impl Worker {
                 self.signals.position.store(0, Ordering::Release);
                 self.source = None;
                 self.pending_frame = None;
+                self.rate_switch_pending = false;
                 self.ended = true;
                 self.terminal_sent = true;
                 let mut data = self.data.lock().unwrap();
@@ -772,6 +776,7 @@ impl Worker {
                     self.signals.completed.store(true, Ordering::Release);
                     self.signals.epoch.fetch_add(1, Ordering::AcqRel);
                     self.source = None;
+                    self.rate_switch_pending = false;
                     self.terminal_sent = true;
                     return Ok(());
                 };
@@ -892,6 +897,7 @@ impl Worker {
         };
         block.len = live.take(&mut block.samples);
         block.terminal = false;
+        block.drain = false;
         block.epoch = self.signals.epoch.load(Ordering::Acquire);
         block.track = 0;
         block.start = self.live_position;
@@ -902,10 +908,30 @@ impl Worker {
         }
         Ok(true)
     }
+    fn finish_rate_switch(&mut self) -> Result<bool> {
+        let epoch = self.signals.epoch.load(Ordering::Acquire);
+        if self.signals.paused.load(Ordering::Acquire)
+            || self.signals.drained.load(Ordering::Acquire) != epoch {
+            return Ok(false);
+        }
+        let (cursor, index, mut next) = self.source.as_mut()
+            .ok_or_else(|| anyhow!("Missing rate transition source"))?
+            .take_rate_transition()?.ok_or_else(|| anyhow!("Missing next rate segment"))?;
+        let id = self.settings.device_id.clone();
+        let preferred = next.initial_rate();
+        self.open_output_rate(&id, Some(preferred))?;
+        next = next.with_initial_output_rate(self.rate)?;
+        self.cursor = cursor;
+        self.reset(index, 0);
+        self.source = Some(next);
+        Ok(true)
+    }
+
     fn produce(&mut self) -> Result<bool> {
         if self.live.is_some() {
             return self.produce_live();
         }
+        if self.rate_switch_pending { return self.finish_rate_switch(); }
         if self.terminal_sent || self.feeder.is_none() {
             return Ok(false);
         }
@@ -971,7 +997,11 @@ impl Worker {
             let next = if let Some(frame) = self.pending_frame.take() {
                 Some(frame)
             } else if !self.ended {
-                match self.source.as_mut().unwrap().next() {
+                let source = self.source.as_mut().unwrap();
+                let result = if self.settings.device_id.starts_with("exclusive:") {
+                    source.next_until_rate_change()
+                } else { source.next() };
+                match result {
                     Ok(v) => {
                         if v.is_none() {
                             self.ended = true;
@@ -1002,11 +1032,16 @@ impl Worker {
             block.len += 1;
         }
         if block.len == 0 && self.ended {
-            block.terminal = true;
-            self.terminal_sent = true;
+            if self.settings.device_id.starts_with("exclusive:") && self.source.as_ref().and_then(SequenceSource::pending_rate).is_some() {
+                block.drain = true;
+                self.rate_switch_pending = true;
+            } else {
+                block.terminal = true;
+                self.terminal_sent = true;
+            }
         }
         self.feeder.as_mut().unwrap().send(block);
-        if self.feeder.as_ref().unwrap().pushed >= 4 || self.terminal_sent {
+        if self.feeder.as_ref().unwrap().pushed >= 4 || self.terminal_sent || self.rate_switch_pending {
             self.signals.ready.store(true, Ordering::Release);
         }
         Ok(true)

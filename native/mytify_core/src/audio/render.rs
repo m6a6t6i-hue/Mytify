@@ -15,6 +15,8 @@ pub struct AudioBlock {
     pub start: u64,
     pub epoch: u64,
     pub terminal: bool,
+    /// A nonterminal format boundary; do not mark the queue completed.
+    pub drain: bool,
 }
 impl AudioBlock {
     fn new() -> Box<Self> {
@@ -25,6 +27,7 @@ impl AudioBlock {
             start: 0,
             epoch: 0,
             terminal: false,
+            drain: false,
         })
     }
 }
@@ -41,6 +44,9 @@ pub struct Signals {
     pub device_failed: AtomicBool,
     /// True only after an exclusive callback emitted frames with unity gain and no EQ.
     pub direct_pcm: AtomicBool,
+    /// Epoch-tagged render boundary and hardware acknowledgement; 0 means none.
+    pub drain_requested: AtomicU64,
+    pub drained: AtomicU64,
     /// Ring of rendered mono samples (f32 bits, before volume) and the count written so far.
     pub scope: Box<[AtomicU32]>,
     pub scope_head: AtomicU64,
@@ -60,6 +66,8 @@ impl Signals {
             rendered_frames: AtomicU64::new(0),
             device_failed: AtomicBool::new(false),
             direct_pcm: AtomicBool::new(false),
+            drain_requested: AtomicU64::new(0),
+            drained: AtomicU64::new(0),
             scope: (0..SCOPE).map(|_| AtomicU32::new(0)).collect(),
             scope_head: AtomicU64::new(0),
             eq: eq::Shared::new(&eq::Equalizer::default()),
@@ -162,6 +170,7 @@ impl Renderer {
         self.purge(epoch);
         if self.signals.paused.load(Ordering::Acquire)
             || !self.signals.ready.load(Ordering::Acquire)
+            || self.signals.drain_requested.load(Ordering::Acquire) == epoch
         {
             if exclusive { self.signals.direct_pcm.store(false, Ordering::Release); }
             return false;
@@ -177,7 +186,7 @@ impl Renderer {
                 if self
                     .current
                     .as_ref()
-                    .is_some_and(|b| self.offset >= b.len && !b.terminal)
+                    .is_some_and(|b| self.offset >= b.len && !b.terminal && !b.drain)
                 {
                     let old = self.current.take().unwrap();
                     self.recycle(old);
@@ -195,6 +204,14 @@ impl Renderer {
                     let old = self.current.take().unwrap();
                     self.recycle(old);
                     continue;
+                }
+                if block.drain {
+                    let old = self.current.take().unwrap();
+                    self.recycle(old);
+                    self.offset = 0;
+                    self.signals.drain_requested.store(epoch, Ordering::Release);
+                    self.signals.ready.store(false, Ordering::Release);
+                    break;
                 }
                 if block.terminal {
                     self.signals.completed.store(true, Ordering::Release);
@@ -222,7 +239,7 @@ impl Renderer {
                 rendered += 1;
                 break;
             }
-            if self.signals.paused.load(Ordering::Relaxed) {
+            if self.signals.paused.load(Ordering::Relaxed) || self.signals.drain_requested.load(Ordering::Acquire) == epoch {
                 break;
             }
         }

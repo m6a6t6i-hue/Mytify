@@ -213,6 +213,43 @@ fn exclusive_direct_pcm_keeps_samples_exact_and_never_forces_volume() {
 }
 
 #[test]
+fn format_boundary_drains_without_completing_queue_or_consuming_next_frames() {
+    let sig = Arc::new(Signals::new(100.0));
+    let (mut feeder, mut renderer) = pipe(48000, sig.clone());
+    let mut music = feeder.take().unwrap();
+    music.len = 2;
+    music.epoch = 1;
+    music.samples[..2].copy_from_slice(&[[0.125, -0.125], [0.25, -0.25]]);
+    feeder.send(music);
+    let mut marker = feeder.take().unwrap();
+    marker.epoch = 1;
+    marker.drain = true;
+    feeder.send(marker);
+    sig.ready.store(true, Ordering::Release);
+    sig.paused.store(false, Ordering::Release);
+    let mut out = [0.0; 16];
+    renderer.render_exclusive(&mut out);
+    assert_eq!(&out[..4], &[0.125, -0.125, 0.25, -0.25]);
+    assert!(out[4..].iter().all(|v| *v == 0.0));
+    assert_eq!(sig.drain_requested.load(Ordering::Acquire), 1);
+    assert_eq!(sig.drained.load(Ordering::Acquire), 0);
+    assert!(!sig.completed.load(Ordering::Acquire));
+    assert!(!sig.paused.load(Ordering::Acquire));
+    assert_eq!(sig.underrun_frames.load(Ordering::Acquire), 0);
+    // A user seek invalidates the old drain marker, rather than blocking new audio.
+    sig.epoch.store(2, Ordering::Release);
+    let mut new_music = feeder.take().unwrap();
+    new_music.epoch = 2;
+    new_music.len = 1;
+    new_music.drain = false;
+    new_music.samples[0] = [0.5, -0.5];
+    feeder.send(new_music);
+    sig.ready.store(true, Ordering::Release);
+    renderer.render_exclusive(&mut out[..2]);
+    assert_eq!(&out[..2], &[0.5, -0.5]);
+}
+
+#[test]
 fn pause_keeps_buffer_and_seek_generation_discards_stale_audio() {
     let sig = Arc::new(Signals::new(100.0));
     let (mut feeder, mut renderer) = pipe(48000, sig.clone());

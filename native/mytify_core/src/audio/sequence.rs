@@ -262,6 +262,30 @@ impl SequenceSource {
     }
 
     pub fn next(&mut self) -> Result<Option<TaggedFrame>> {
+        self.next_inner(false)
+    }
+
+    /// Stop at a change of source sample rate, retaining the already opened reader.
+    pub fn next_until_rate_change(&mut self) -> Result<Option<TaggedFrame>> {
+        self.next_inner(true)
+    }
+
+    pub fn pending_rate(&self) -> Option<u32> {
+        self.converter.input.pending.as_ref().map(|p| p.source.info.sample_rate)
+    }
+
+    /// Called only after the previous renderer and device buffers have drained.
+    pub fn take_rate_transition(&mut self) -> Result<Option<(usize, usize, SequenceSource)>> {
+        let input = &mut self.converter.input;
+        let Some(opened) = input.pending.take() else { return Ok(None); };
+        let cursor = opened.cursor;
+        let index = input.plan.order[cursor];
+        let rate = opened.source.info.sample_rate;
+        let input = QueueInput::new(input.catalog.clone(), input.data.clone(), input.plan.clone(), opened, rate);
+        Ok(Some((cursor, index, Self { converter: Converter::new(input, rate, rate)?, position: 0, output_rate: rate })))
+    }
+
+    fn next_inner(&mut self, stop_at_rate_change: bool) -> Result<Option<TaggedFrame>> {
         loop {
             if let Some(sample) = self.converter.next()? {
                 let (index, position) = self.converter.input.tag(self.position);
@@ -272,6 +296,7 @@ impl SequenceSource {
                     position,
                 }));
             }
+            if stop_at_rate_change { return Ok(None); }
             let input = &mut self.converter.input;
             let Some(opened) = input.pending.take() else {
                 return Ok(None);

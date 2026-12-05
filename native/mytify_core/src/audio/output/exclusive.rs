@@ -5,7 +5,7 @@ use anyhow::{anyhow, bail, Result};
 use std::{
     sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc},
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows::{
     core::{GUID, PCWSTR},
@@ -153,8 +153,26 @@ fn run(endpoint: &str, format: Format, mut renderer: Renderer, stop: &AtomicBool
         ready();
         let result = (|| -> Result<()> {
             let mut dither = pcm::Tpdf::new(1);
+            let mut drain_start: Option<(u64, Instant)> = None;
             while !stop.load(Ordering::Acquire) {
                 let padding = audio.GetCurrentPadding()?;
+                let epoch = renderer.signals.epoch.load(Ordering::Acquire);
+                if renderer.signals.drain_requested.load(Ordering::Acquire) == epoch {
+                    // Do not refill with silence forever. Only acknowledge after the
+                    // last submitted buffer has actually left the endpoint queue.
+                    let since = match drain_start {
+                        Some((e, at)) if e == epoch => at,
+                        _ => { let at = Instant::now(); drain_start = Some((epoch, at)); at }
+                    };
+                    if padding == 0 {
+                        renderer.signals.drained.store(epoch, Ordering::Release);
+                    } else if since.elapsed() > Duration::from_secs(3) {
+                        bail!("WASAPI Exclusive: hardware buffer drain timed out");
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+                drain_start = None;
                 let count = frames.saturating_sub(padding);
                 if count > 0 {
                     let samples = &mut scratch[..count as usize * 2];
