@@ -320,6 +320,7 @@ object NetworkDevices {
         targets.putAll(found)
         return JSONArray(
             listOf(obj("id" to "auto", "name" to "Ten telefon / wyjście systemowe")) +
+                runCatching { UsbAudio.list(context) }.getOrDefault(emptyList()) +
                 found.values.sortedBy { it.name }.map { obj("id" to it.id, "name" to it.name) }
         )
     }

@@ -27,6 +27,7 @@ IconData deviceIcon(String id, String name) {
     DeviceKind.airplay => Icons.airplay_rounded,
     DeviceKind.dlna => n.contains('yamaha') ? Icons.speaker_rounded : Icons.speaker_group_rounded,
     DeviceKind.test => Icons.science_outlined,
+    DeviceKind.local when id.startsWith('android-usb:') => Icons.usb_rounded,
     DeviceKind.local when id == 'auto' => isPhoneOutput ? Icons.smartphone_rounded : Icons.computer_rounded,
     _ => n.contains('słuchaw') || n.contains('headphone') || n.contains('headset')
         ? Icons.headphones_rounded
@@ -46,7 +47,7 @@ bool isPhoneOutput = false;
     DeviceKind.airplay => 'AirPlay',
     DeviceKind.dlna => d.name.toLowerCase().contains('yamaha') ? tr('MusicCast') : 'DLNA',
     DeviceKind.test => tr('Bez dźwięku'),
-    DeviceKind.local => d.id.startsWith('exclusive:') ? 'WASAPI Exclusive' : null,
+    DeviceKind.local => d.id.startsWith('exclusive:') ? 'WASAPI Exclusive' : d.id.startsWith('android-usb:') ? 'USB DAC' : null,
   };
   return (parts.first.trim(), kind);
 }

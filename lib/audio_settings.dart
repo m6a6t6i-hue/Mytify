@@ -309,6 +309,12 @@ class _AudioSettingsViewState extends State<AudioSettingsView> {
                 if (srcChannels > 0) collectionCount(srcChannels, tr('kanał'), tr('kanały'), tr('kanałów')),
               ].join(' · '),
             ),
+          if (o['usbCapabilities'] case final Map usb) ...[
+            InfoRow('USB DAC', tr('Preferowane wyjście (routing niezweryfikowany)')),
+            if (usb['rates'] is List && (usb['rates'] as List).isNotEmpty)
+              InfoRow(tr('Obsługiwane częstotliwości'), (usb['rates'] as List).whereType<num>().map((v)=>sampleRateLabel(v.toInt())).join(' · ')),
+            InfoRow('Bit-perfect', usb['bitPerfectFormats'] is List ? ((usb['bitPerfectFormats'] as List).isEmpty ? tr('Brak deklarowanych formatów') : tr('Obsługiwany przez urządzenie, nieaktywny')) : tr('Nieustalona obsługa')),
+          ],
           if (s.selectedDevice.startsWith('exclusive:')) ...[
             InfoRow(tr('Przetwarzanie PCM'), s.directPcm ? tr('Bez EQ i regulacji głośności') : tr('Bypass nieaktywny')),
             InfoRow(tr('Bit-perfect'), tr('Niezweryfikowane sprzętowo')),

@@ -53,6 +53,23 @@ class PlaybackService : MediaLibraryService() {
 
     private var airplay: AirplaySession? = null
     private var networkTarget: NetworkTarget? = null
+    private var usbDevice: android.media.AudioDeviceInfo? = null
+    private var usbCapabilities: JSONObject? = null
+    private val usbCallback = object : android.media.AudioDeviceCallback() {
+        override fun onAudioDevicesRemoved(removed: Array<out android.media.AudioDeviceInfo>) {
+            val selected = usbDevice ?: return
+            if (removed.none { it.id == selected.id }) return
+            val player = session?.player
+            player?.pause()
+            (player as? ExoPlayer)?.setPreferredAudioDevice(null)
+            usbDevice = null
+            usbCapabilities = null
+            errorMessage = "USB DAC disconnected. Playback paused."
+            errorSerial++
+            revision++
+        }
+    }
+    private fun selectedOutputId() = networkTarget?.id ?: usbDevice?.let(UsbAudio::id) ?: "auto"
     private val networkSaver =
         object : Runnable {
             override fun run() {
@@ -99,6 +116,7 @@ class PlaybackService : MediaLibraryService() {
         loudnessCache = LoudnessCache(applicationContext)
         loudness = LoudnessScan(applicationContext, loudnessCache)
         Thread({ loudnessCache.reload() }, "mytify-loudness-cache").start()
+        UsbAudio.manager(this).registerAudioDeviceCallback(usbCallback, handler)
         Equalizer.load(this)
         ReplayGain.load(this)
         Lang.load(this)
@@ -352,9 +370,11 @@ class PlaybackService : MediaLibraryService() {
     }
 
     fun selectDevice(id: String) {
-        if (id == (networkTarget?.id ?: "auto")) return
+        if (id == selectedOutputId()) return
+        val nextUsb = if (UsbAudio.isId(id)) UsbAudio.find(this,id) ?: error("USB DAC unavailable") else null
+        val nextCapabilities = nextUsb?.let { UsbAudio.capabilities(this,it) }
         val nextTarget =
-            if (id == "auto") null
+            if (id == "auto" || nextUsb != null) null
             else
                 NetworkDevices.targets[id]
                     ?: error("Odbiornik jest niedostępny. Odśwież urządzenia.")
@@ -363,11 +383,19 @@ class PlaybackService : MediaLibraryService() {
         }
         val s = session ?: error("Brak sesji")
         val old = s.player
+        if (networkTarget == null && nextTarget == null && old is ExoPlayer) {
+            old.setPreferredAudioDevice(nextUsb)
+            usbDevice = nextUsb
+            usbCapabilities = nextCapabilities
+            clearError()
+            return
+        }
         val list = (0 until old.mediaItemCount).map { old.getMediaItemAt(it) }
         val index = maxOf(0, old.currentMediaItemIndex)
         val pos = maxOf(0, old.currentPosition)
         val playing = old.playWhenReady
         val rep = old.repeatMode
+        val shuffle = old.shuffleModeEnabled
         val previousAir = airplay
         val nextAir = if (nextTarget?.kind == "airplay") AirplaySession(this, nextTarget) else null
         val next =
@@ -377,15 +405,19 @@ class PlaybackService : MediaLibraryService() {
                     errorSerial++
                 }
             else createPlayer(nextAir)
+        (next as? ExoPlayer)?.setPreferredAudioDevice(nextUsb)
         old.pause()
         s.setPlayer(next)
         airplay = nextAir
         networkTarget = nextTarget
+        usbDevice = nextUsb
+        usbCapabilities = nextCapabilities
         old.release()
         previousAir?.close()
         if (list.isNotEmpty()) {
             next.setMediaItems(list, index, pos)
             next.repeatMode = rep
+            next.shuffleModeEnabled = shuffle
             next.prepare()
             if (playing) next.play()
         }
@@ -517,6 +549,7 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         loudness.cancel()
+        UsbAudio.manager(this).unregisterAudioDeviceCallback(usbCallback)
         networkCallback?.let { cb ->
             runCatching { getSystemService(android.net.ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
         }
@@ -579,7 +612,7 @@ class PlaybackService : MediaLibraryService() {
             "volume" to p.volume * 100.0,
             "positionMs" to maxOf(0, p.currentPosition),
             "durationMs" to maxOf(0, p.duration),
-            "selectedDevice" to (networkTarget?.id ?: "auto"),
+            "selectedDevice" to selectedOutputId(),
             "equalizer" to Equalizer.json(),
             "replayGain" to if (p is DlnaPlayer) null else ReplayGain.mode.wire,
             "loudnessBusy" to if (p is DlnaPlayer) null else ls.busy,
@@ -623,10 +656,12 @@ class PlaybackService : MediaLibraryService() {
                 },
             "output" to
                 obj(
-                    "name" to (networkTarget?.name ?: "Wyjście systemowe Android"),
+                    "name" to (networkTarget?.name ?: usbDevice?.let(UsbAudio::name) ?: "Wyjście systemowe Android"),
+                    "usbCapabilities" to usbCapabilities,
                     "backend" to
                         (if (networkTarget?.kind == "airplay") "AirPlay · 16 bit / 44,1 kHz"
                         else if (networkTarget?.kind == "dlna") "DLNA · oryginalny plik"
+                        else if (usbDevice != null) "Media3 / AudioTrack · USB preferred route"
                         else "Media3 / AudioTrack"),
                     "sampleRate" to (if (airplay != null) 44100 else 0),
                     "sampleFormat" to

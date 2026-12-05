@@ -2,7 +2,7 @@
 class EqDeviceProfiles {
   final Map<String,dynamic> _bindings;
   EqDeviceProfiles(Map<dynamic,dynamic> source):_bindings=Map<String,dynamic>.from(source);
-  static bool supports(String id) => id.isNotEmpty && id!='auto' && !id.startsWith('dlna:') && !id.startsWith('test-');
+  static bool supports(String id) => id.isNotEmpty && id!='auto' && !id.startsWith('dlna:') && !id.startsWith('test-') && !id.startsWith('android-usb:');
   Map<String,dynamic>? profile(String id){
     if(!supports(id))return null;
     final p=_bindings[id];
