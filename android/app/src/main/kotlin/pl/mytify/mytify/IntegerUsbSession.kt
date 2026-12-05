@@ -32,18 +32,19 @@ internal class IntegerUsbSession(context:Context) {
         @Volatile var reason:String?=null
     }
     @Volatile private var job:Job?=null
+    val busy get()=job!=null
 
-    @Synchronized fun start(uri:Uri,device:AudioDeviceInfo,startFrame:Long=0,consented:Boolean=false){
+    @Synchronized fun start(uri:Uri,device:AudioDeviceInfo,startPositionMs:Long=0,consented:Boolean=false){
         check(Build.VERSION.SDK_INT>=34){"Requires Android 14"}
         check(consented){"External volume consent is required"}
         check(job==null){"PCM32 session already active"}
         require(uri.scheme=="content" || uri.scheme=="file"){"Local WAV required"}
-        require(startFrame>=0)
+        require(startPositionMs>=0)
         check(UsbAudio.isUsb(device.type) && device.isSink)
         check(!Equalizer.enabled && ReplayGain.mode==ReplayGainMode.OFF){"Disable EQ and ReplayGain"}
         val active=Job();job=active
         status=Status("opening")
-        Thread({run(uri,device,startFrame,active)},"mytify-pcm32").start()
+        Thread({run(uri,device,startPositionMs,active)},"mytify-pcm32").start()
     }
     fun pause(){job?.paused?.set(true)}
     fun resume(){job?.paused?.set(false)}
@@ -53,7 +54,7 @@ internal class IntegerUsbSession(context:Context) {
         check(!Equalizer.enabled && ReplayGain.mode==ReplayGainMode.OFF){"Audio controls changed"}
     }
     @android.annotation.TargetApi(34)
-    private fun run(uri:Uri,device:AudioDeviceInfo,startFrame:Long,j:Job){
+    private fun run(uri:Uri,device:AudioDeviceInfo,startPositionMs:Long,j:Job){
         var lease:AudioMixerAttributes?=null
         var focus:AudioFocusRequest?=null
         var acquired=false
@@ -63,7 +64,7 @@ internal class IntegerUsbSession(context:Context) {
             val stream=app.contentResolver.openInputStream(uri) ?: error("Cannot open WAV")
             stream.use { input ->
                 IntegerPcm32.open(input).use { source ->
-                    require(startFrame<=source.frames){"Invalid frame position"}
+                    val startFrame=(startPositionMs.coerceAtMost(source.frames*1000/source.rate)*source.rate/1000).coerceIn(0,source.frames)
                     source.skipFrames(startFrame)
                     status=Status("opening",source.rate,startFrame,source.frames)
                     check(UsbAudio.find(app,UsbAudio.id(device))!=null){"USB DAC unavailable"}

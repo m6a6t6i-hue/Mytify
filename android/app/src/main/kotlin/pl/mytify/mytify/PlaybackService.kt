@@ -400,6 +400,7 @@ class PlaybackService : MediaLibraryService() {
         }
         val s = session ?: error("Brak sesji")
         val old = s.player
+        if(old is IntegerUsbPlayer && old.busy){old.stop();error("PCM32 output is stopping; retry device selection")}
         if(usbDirect.armed){old.pause();old.stop();usbDirect.clear()}
         if (networkTarget == null && nextTarget == null && old is ExoPlayer) {
             old.setPreferredAudioDevice(nextUsb)
@@ -441,6 +442,30 @@ class PlaybackService : MediaLibraryService() {
         }
         clearError()
         save()
+    }
+
+    fun setUsbPcm32(enabled:Boolean){
+        val s=session ?: error("No player")
+        val old=s.player
+        if(enabled==(old is IntegerUsbPlayer))return
+        if(old is IntegerUsbPlayer && old.busy){old.stop();error("PCM32 output is stopping; retry disabling")}
+        val items=(0 until old.mediaItemCount).map{old.getMediaItemAt(it)}
+        val index=maxOf(0,old.currentMediaItemIndex)
+        val pos=maxOf(0,old.currentPosition)
+        val repeat=old.repeatMode
+        val next=if(enabled){
+            val device=usbDevice ?: error("Select a USB DAC")
+            require(android.os.Build.VERSION.SDK_INT>=34)
+            check(networkTarget==null && old.volume==1f && !Equalizer.enabled && ReplayGain.mode==ReplayGainMode.OFF){"PCM32 requires unity volume, EQ and ReplayGain off"}
+            check(!usbDirect.armed){"Disable ordinary USB Direct first"}
+            IntegerUsbPlayer(this,catalog,device){message->errorMessage=message;errorSerial++;revision++}
+        }else createPlayer(null).also{it.setPreferredAudioDevice(usbDevice)}
+        old.pause();old.stop();old.release()
+        s.setPlayer(next)
+        if(items.isNotEmpty()){
+            next.setMediaItems(items,index,pos);next.repeatMode=repeat;next.prepare()
+        }
+        clearError();save();refreshButtons()
     }
 
     fun setUsbDirect(enabled:Boolean) {
@@ -652,8 +677,8 @@ class PlaybackService : MediaLibraryService() {
             "positionMs" to maxOf(0, p.currentPosition),
             "durationMs" to maxOf(0, p.duration),
             "selectedDevice" to selectedOutputId(),
-            "equalizer" to Equalizer.json(),
-            "replayGain" to if (p is DlnaPlayer) null else ReplayGain.mode.wire,
+            "equalizer" to if (p is IntegerUsbPlayer) null else Equalizer.json(),
+            "replayGain" to if (p is DlnaPlayer || p is IntegerUsbPlayer) null else ReplayGain.mode.wire,
             "loudnessBusy" to if (p is DlnaPlayer) null else ls.busy,
             "loudnessAlbum" to (ls.members.size > 1),
             "loudnessProgress" to if (ls.busy) JSONArray(listOf(ls.done,ls.members.size)) else null,
@@ -682,7 +707,7 @@ class PlaybackService : MediaLibraryService() {
                     )
                 },
             "pairingRequired" to (airplay?.state() == 2),
-            "volumeAvailable" to ((session?.player as? DlnaPlayer)?.volumeKnown ?: true),
+            "volumeAvailable" to (p !is IntegerUsbPlayer && ((session?.player as? DlnaPlayer)?.volumeKnown ?: true)),
             "source" to
                 f?.let {
                     obj(
@@ -697,6 +722,8 @@ class PlaybackService : MediaLibraryService() {
                 obj(
                     "name" to (networkTarget?.name ?: usbDevice?.let(UsbAudio::name) ?: "Wyjście systemowe Android"),
                     "usbCapabilities" to usbCapabilities,
+                    "usbPcm32" to (p is IntegerUsbPlayer),
+                    "usbPcm32Phase" to (p as? IntegerUsbPlayer)?.pcmStatus?.phase,
                     "usbDirectState" to if (usbDevice != null) usbDirect.state else null,
                     "usbDirectRate" to usbDirect.requestedRate,
                     "usbDirectBits" to usbDirect.requestedBits,
@@ -705,9 +732,10 @@ class PlaybackService : MediaLibraryService() {
                     "backend" to
                         (if (networkTarget?.kind == "airplay") "AirPlay · 16 bit / 44,1 kHz"
                         else if (networkTarget?.kind == "dlna") "DLNA · oryginalny plik"
+                        else if (p is IntegerUsbPlayer) "Native WAV32 / AudioTrack · experimental"
                         else if (usbDevice != null) "Media3 / AudioTrack · USB preferred route"
                         else "Media3 / AudioTrack"),
-                    "sampleRate" to (if (airplay != null) 44100 else 0),
+                    "sampleRate" to (if (airplay != null) 44100 else (p as? IntegerUsbPlayer)?.pcmStatus?.rate ?: 0),
                     "sampleFormat" to
                         (if (airplay != null) "PCM16 / ALAC" else "System / format pliku"),
                     "channels" to (if (networkTarget != null) 2 else 0),

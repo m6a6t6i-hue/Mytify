@@ -223,6 +223,7 @@ class _AudioSettingsViewState extends State<AudioSettingsView> {
                 padding: EdgeInsets.only(left: narrow ? 0 : 200, top: Sp.s),
                 child: Text(trMessage(out.error!), style: TextStyle(fontSize: 13.5, color: dangerText)),
               ),
+            if (s.output?['usbPcm32'] != true)
             if (s.output?['usbCapabilities'] case final Map usb)
               if (usb['bitPerfectFormats'] is List && (usb['bitPerfectFormats'] as List).any((f)=>f is Map && const [2,21,22].contains(f['encoding']) && f['channels']==2))
                 _labelled('USB Direct (experimental)', narrow:narrow, SwitchListTile(
@@ -242,6 +243,24 @@ class _AudioSettingsViewState extends State<AudioSettingsView> {
                     await out.command({'action':'usbDirect','enabled':v});
                   },
                 )),
+            if (s.output?['usbPcm32']==true || (s.output?['usbCapabilities'] is Map && ((s.output!['usbCapabilities'] as Map)['bitPerfectFormats'] as List?)?.any((f)=>f is Map && f['encoding']==22 && f['channels']==2)==true))
+              _labelled('Native PCM32 (WAV)', narrow:narrow, SwitchListTile(
+                contentPadding:EdgeInsets.zero,
+                title:Text(tr('Natywne PCM32 (eksperymentalne)')),
+                subtitle:Text(tr('Tylko lokalne pliki WAV32 stereo. Sterowanie głośnością na DAC-u.')),
+                value:s.output?['usbPcm32']==true,
+                onChanged:(v) async {
+                  if(v){
+                    final ok=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+                      title:Text(tr('Zewnętrzna regulacja głośności')),
+                      content:Text(tr('Android może ominąć systemową regulację głośności. Zmniejsz głośność na DAC-u lub wzmacniaczu przed włączeniem. Odtwarzanie pozostanie wstrzymane.')),
+                      actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:Text(tr('Anuluj'))),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:Text(tr('Włącz')))]));
+                    if(ok!=true)return;
+                  }
+                  if(!mounted)return;
+                  await out.command({'action':'usbPcm32','enabled':v});
+                },
+              )),
             if (s.equalizer != null) ...[
               SectionTitle(tr('Barwa dźwięku')),
               EqualizerModePanel(app: app, snapshot: s),

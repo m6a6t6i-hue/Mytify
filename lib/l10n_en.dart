@@ -273,6 +273,8 @@ const enStrings = <String, String>{
   'Routing DAC potwierdzony przez Android': 'DAC routing confirmed by Android',
   'Żądany format PCM': 'Requested PCM format',
   'Odwracalne pakowanie PCM24': 'Reversible PCM24 packing',
+  'Natywne PCM32 (eksperymentalne)': 'Native PCM32 (experimental)',
+  'Tylko lokalne pliki WAV32 stereo. Sterowanie głośnością na DAC-u.': 'Local stereo WAV32 only. Control volume on the DAC.',
   'Konwersja częstotliwości': 'Sample rate conversion',
   'Przetwarzanie PCM': 'PCM processing',
   'Bez EQ i regulacji głośności': 'No EQ or software volume adjustment',
