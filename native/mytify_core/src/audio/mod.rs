@@ -164,9 +164,6 @@ pub enum Action {
     Equalizer {
         enabled: bool,
         gains: Vec<f32>,
-        #[serde(default)] parametric: bool,
-        #[serde(default)] filters: Vec<eq::Band>,
-        #[serde(default)] preamp: f32,
     },
     ParametricEqualizer { enabled: bool, bands: Vec<eq::Band>, #[serde(rename = "preampDb")] preamp_db: f32 },
     /// A live station: `id` is "radio:" plus the directory id or a hash of the address.
