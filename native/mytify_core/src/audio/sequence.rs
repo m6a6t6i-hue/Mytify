@@ -393,6 +393,49 @@ mod tests {
         );
     }
     #[test]
+    fn exclusive_mixed_rate_transition_keeps_each_native_sample() {
+        let src = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/fixtures/audio");
+        let files = ["part-a.wav", "dc-44100.wav"];
+        for (i, file) in files.iter().enumerate() {
+            std::fs::copy(fixtures.join(file), src.path().join(format!("{i}.wav"))).unwrap();
+        }
+        let catalog = Arc::new(Catalog::open(dest.path()).unwrap());
+        catalog.scan(ScanRequest { paths: vec![src.path().to_string_lossy().into()], folder: true, ..Default::default() }, &AtomicBool::new(false), |_| {}).unwrap();
+        let mut tracks = catalog.tracks().unwrap();
+        tracks.sort_by(|a, b| a.file_name.cmp(&b.file_name));
+        let data = Arc::new(Mutex::new(Data {
+            ids: tracks.iter().map(|t| t.id.clone()).collect(),
+            order: vec![0, 1],
+            infos: vec![SourceInfo::default(); 2],
+            ..Default::default()
+        }));
+        let Opening::Ready(mut source) = SequenceSource::open(catalog, data, 0, 0, 48000, true).unwrap() else { panic!("queue failed"); };
+        for (i, file) in files.iter().enumerate() {
+            let rate = source.initial_rate();
+            let mut reference = AudioSource::open(&fixtures.join(file), rate, 0).unwrap();
+            let mut n = 0u64;
+            while let Some(frame) = source.next_until_rate_change().unwrap() {
+                assert_eq!(frame.index, i);
+                assert_eq!(frame.position, n);
+                assert_eq!(Some(frame.sample), reference.next_frame().unwrap());
+                n += 1;
+            }
+            assert!(n > 0);
+            assert!(reference.next_frame().unwrap().is_none());
+            if i == 0 {
+                assert_eq!(source.pending_rate(), Some(44100));
+                let (cursor, index, next) = source.take_rate_transition().unwrap().unwrap();
+                assert_eq!((cursor, index), (1, 1));
+                source = next;
+            } else {
+                assert!(source.pending_rate().is_none());
+            }
+        }
+    }
+
+    #[test]
     fn changing_source_rates_has_exact_duration_and_no_inserted_block() {
         compare(&["part-a.wav", "dc-44100.wav"], None);
     }

@@ -919,10 +919,12 @@ impl Worker {
             .take_rate_transition()?.ok_or_else(|| anyhow!("Missing next rate segment"))?;
         let id = self.settings.device_id.clone();
         let preferred = next.initial_rate();
-        self.open_output_rate(&id, Some(preferred))?;
-        next = next.with_initial_output_rate(self.rate)?;
+        // Commit the next track identity before reopening. On failure, a retry
+        // must restart this track, not seek to the end of the previous one.
         self.cursor = cursor;
         self.reset(index, 0);
+        self.open_output_rate(&id, Some(preferred))?;
+        next = next.with_initial_output_rate(self.rate)?;
         self.source = Some(next);
         Ok(true)
     }
@@ -1086,6 +1088,7 @@ impl Worker {
                 self.live = None;
                 self.source = None;
                 self.pending_frame = None;
+                self.rate_switch_pending = false;
                 self.ended = true;
                 self.terminal_sent = true;
                 self.data.lock().unwrap().output = None;
@@ -1099,7 +1102,9 @@ impl Worker {
                 Err(e) => {
                     self.error(e);
                     self.signals.paused.store(true, Ordering::Release);
+                    self.signals.ready.store(false, Ordering::Release);
                     self.source = None;
+                    self.rate_switch_pending = false;
                     self.terminal_sent = true;
                 }
             }
