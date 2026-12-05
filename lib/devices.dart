@@ -60,6 +60,42 @@ class OutputDevices extends ChangeNotifier {
   List<AudioDevice> devices = [];
   bool searching = false, searched = false;
   String? connecting, error;
+  bool _prefsReady=false, _snapshotReady=false, _startupSynced=false;
+  String? _observedDevice;
+  static const _bindingKey='audio.lastBoundEqDevice';
+
+  void markEqBinding(String id) => app.prefs.set(_bindingKey,eqProfiles.profile(id)!=null?id:'');
+  void prefsReady(){_prefsReady=true;_syncProfile();}
+  void observeSnapshot(){_snapshotReady=true;_syncProfile();}
+
+  void _syncProfile(){
+    if(!_prefsReady || !_snapshotReady || connecting!=null || !app.mounted)return;
+    final s=app.player.state;
+    if(!s.available)return;
+    final selected=s.selectedDevice;
+    if(_startupSynced && _observedDevice==selected)return;
+    _startupSynced=true;
+    _observedDevice=selected;
+    final last=app.prefs.get<String>(_bindingKey,'');
+    final action=eqProfiles.restore(selected,last,s.equalizer);
+    if(action==null){markEqBinding(selected);return;}
+    unawaited(_restoreProfile(selected,action));
+  }
+
+  Future<void> _restoreProfile(String id,Map<String,dynamic> action) async {
+    connecting=id;
+    notifyListeners();
+    try{
+      final wasPlaying=app.player.state.playing;
+      if(wasPlaying)await app.player.command({'action':'pause'});
+      if(app.player.state.selectedDevice!=id)return;
+      await app.player.command(action);
+      if(app.player.state.selectedDevice!=id)return;
+      markEqBinding(id);
+      if(wasPlaying)await app.player.command({'action':'play'});
+    }catch(e){error='$e';}
+    finally{connecting=null;notifyListeners();_syncProfile();}
+  }
 
   EqDeviceProfiles get eqProfiles => EqDeviceProfiles(app.prefs.get<Map>('audio.eqDeviceProfiles', const {}));
   void saveEqProfiles(EqDeviceProfiles profiles) {
@@ -106,11 +142,13 @@ class OutputDevices extends ChangeNotifier {
         await app.player.command(eq);
         if (before.playing) await app.player.command({'action':'play'});
       }
+      if(app.player.state.selectedDevice==id){_observedDevice=id;_startupSynced=true;markEqBinding(id);}
     } catch (e) {
       error = '$e'.replaceFirst('Bad state: ', '');
     } finally {
       connecting = null;
       notifyListeners();
+      _syncProfile();
     }
   }
 

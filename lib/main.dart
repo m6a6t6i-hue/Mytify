@@ -431,7 +431,7 @@ class LibraryScreenState extends State<LibraryScreen> {
         );
       }),
     );
-    subscriptions.add(player.stream.snapshot.listen(syncNativeAudio));
+    subscriptions.add(player.stream.snapshot.listen((s){syncNativeAudio(s);if(mounted)outputs.observeSnapshot();}));
     if (repository is RadioRepository) {
       unawaited(
         (repository as RadioRepository).radioLogoBase().then((v) {
@@ -447,7 +447,7 @@ class LibraryScreenState extends State<LibraryScreen> {
         unawaited(repository.setLanguage(l).catchError((Object _) {}));
       }
       if (p != palette || l != 'pl') applyPalette(p);
-      if (mounted) setState(() {});
+      if (mounted) {outputs.prefsReady();setState(() {});}
     }));
     final scanRepo = repository;
     if (scanRepo is BackgroundScanRepository) {

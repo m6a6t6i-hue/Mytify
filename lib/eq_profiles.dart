@@ -15,6 +15,37 @@ class EqDeviceProfiles {
   }
   void remove(String id)=>_bindings.remove(id);
   Map<String,dynamic> toJson()=>Map<String,dynamic>.from(_bindings);
+  /// Startup uses the actual selected output and the last bound output marker.
+  /// A saved profile is a snapshot, not an automatically overwritten preset.
+  Map<String,dynamic>? restore(String selected,String lastBound,Map<String,dynamic>? equalizer){
+    if(equalizer==null)return null;
+    final next=profile(selected);
+    if(next!=null){
+      if(matches(next,equalizer))return null;
+      return transition('',selected);
+    }
+    final old=profile(lastBound);
+    if(old!=null && lastBound!=selected && matches(old,equalizer) && equalizer['enabled']==true){
+      return transition(lastBound,selected);
+    }
+    return null;
+  }
+  static bool matches(Map<String,dynamic> profile,Map<String,dynamic> eq){
+    if((profile['enabled']==true)!=(eq['enabled']==true))return false;
+    final p=eq['parametric'];
+    if(p is! Map || p['bands'] is! List || profile['bands'] is! List)return false;
+    bool near(dynamic a,dynamic b)=>a is num && b is num && (a-b).abs()<0.0001;
+    if(!near(p['preampDb'],profile['preampDb']))return false;
+    final a=p['bands'] as List,b=profile['bands'] as List;
+    if(a.length!=b.length)return false;
+    for(var i=0;i<a.length;i++){
+      final x=a[i],y=b[i];
+      if(x is! Map || y is! Map || x['kind']!=y['kind'] ||
+          (x['enabled']!=false)!=(y['enabled']!=false) ||
+          !near(x['hz'],y['hz']) || !near(x['db'],y['db']) || !near(x['q'],y['q']))return false;
+    }
+    return true;
+  }
   /// Never carry an explicitly bound headphone profile onto an unbound device.
   Map<String,dynamic>? transition(String from,String to){
     final next=profile(to);

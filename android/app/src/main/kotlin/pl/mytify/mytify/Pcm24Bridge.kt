@@ -29,13 +29,13 @@ internal object Pcm24 {
 
 /** Preserve Media3's buffer identity/partial-write contract and frame timestamps. */
 @UnstableApi
-internal class Pcm24Bridge(output:AudioOutput,private val direct:UsbDirect):
+internal class Pcm24Bridge(output:AudioOutput,private val direct:UsbDirect,private val track:android.media.AudioTrack):
     ForwardingAudioOutput(output) {
     private var source:ByteBuffer?=null
     private var start=0
     private var packed=ByteBuffer.allocateDirect(0).order(ByteOrder.nativeOrder())
     override fun write(buffer:ByteBuffer,encodedAccessUnitCount:Int,presentationTimeUs:Long):Boolean {
-        if(!direct.allowBuffer())return false
+        if(!direct.permitMusic(track))return false
         if(source!==buffer){
             val bytes=buffer.remaining()
             if(bytes%8!=0){
@@ -61,7 +61,7 @@ internal class Pcm24Bridge(output:AudioOutput,private val direct:UsbDirect):
         return done
     }
     override fun flush(){source=null;super.flush()}
-    override fun release(){source=null;super.release()}
+    override fun release(){source=null;direct.detach(track);super.release()}
     // Never reuse a bridged output for a different source encoding or rate.
     override fun canReuseAudioOutput(currentConfig:AudioOutputProvider.OutputConfig,newFormat:AudioOutputProvider.FormatConfig,newConfig:AudioOutputProvider.OutputConfig):Boolean=false
 }

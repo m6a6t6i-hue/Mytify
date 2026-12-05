@@ -19,19 +19,27 @@ internal class UsbOutputProvider(context:Context,private val direct:UsbDirect):
     override fun getAudioOutput(config:AudioOutputProvider.OutputConfig):AudioOutput {
         val actual=direct.outputConfig(config)
         val output=super.getAudioOutput(actual)
-        direct.attach((output as? AudioTrackAudioOutput)?.audioTrack)
-        return if(direct.armed && Pcm24.canBridge(actual.encoding,config.encoding))Pcm24Bridge(output,direct)
-        else if(direct.armed) GuardedUsbOutput(output,direct) else output
+        val track=(output as? AudioTrackAudioOutput)?.audioTrack
+        if(!direct.armed)return output
+        if(track==null){
+            output.release()
+            direct.reject("USB direct blocked: AudioTrack identity unavailable")
+            throw AudioOutputProvider.InitializationException(IllegalStateException("USB Direct route unavailable"))
+        }
+        direct.attach(track)
+        return if(Pcm24.canBridge(actual.encoding,config.encoding))Pcm24Bridge(output,direct,track)
+        else GuardedUsbOutput(output,direct,track)
     }
 }
 
 /** Check at the final write, including retries, not only decoder buffer admission. */
 @UnstableApi
-internal class GuardedUsbOutput(output:AudioOutput,private val direct:UsbDirect):
+internal class GuardedUsbOutput(output:AudioOutput,private val direct:UsbDirect,private val track:android.media.AudioTrack):
     androidx.media3.exoplayer.audio.ForwardingAudioOutput(output) {
     override fun write(buffer:java.nio.ByteBuffer,encodedAccessUnitCount:Int,presentationTimeUs:Long):Boolean {
-        if(!direct.armed || !direct.allowBuffer())return false
+        if(!direct.permitMusic(track))return false
         return super.write(buffer,encodedAccessUnitCount,presentationTimeUs)
     }
+    override fun release(){direct.detach(track);super.release()}
     override fun canReuseAudioOutput(currentConfig:AudioOutputProvider.OutputConfig,newFormat:AudioOutputProvider.FormatConfig,newConfig:AudioOutputProvider.OutputConfig):Boolean=false
 }

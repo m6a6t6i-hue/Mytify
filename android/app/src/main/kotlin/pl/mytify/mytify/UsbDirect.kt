@@ -28,6 +28,7 @@ internal class UsbDirect(private val context:Context,private val fail:(String)->
     @Volatile private var rate=0
     @Volatile private var encoding=0
     @Volatile private var output:AudioTrack?=null
+    private val routeGate=UsbRouteGate()
     @Volatile var routeVerified=false
         private set
     val requestedBits get()=bits(encoding)
@@ -105,9 +106,10 @@ internal class UsbDirect(private val context:Context,private val fail:(String)->
         repacked24=false
         return config
     }
-    fun attach(track:AudioTrack?){output=track;routeVerified=false}
+    @Synchronized fun attach(track:AudioTrack?){output=track;routeVerified=false;routeGate.reset()}
+    @Synchronized fun detach(track:AudioTrack?){if(output===track){output=null;routeVerified=false;routeGate.reset()}}
     /** Poll actual AudioTrack instead of equating requested routing with actual routing. */
-    fun observeRoute():Boolean {
+    @Synchronized fun observeRoute():Boolean {
         if(!armed)return true
         val track=output ?: return true
         if(track.state!=AudioTrack.STATE_INITIALIZED){
@@ -129,6 +131,26 @@ internal class UsbDirect(private val context:Context,private val fail:(String)->
             return false
         }
         return observeRoute()
+    }
+    /** Final-write gate. No music before OS reports the selected DAC.
+     * Do not call AudioTrack.play() or inject frames behind Media3's clock.
+     * If a platform requires writes before it reports a route, fail closed.
+     */
+    @Synchronized fun permitMusic(track:AudioTrack?):Boolean {
+        if(!armed || !allowBuffer())return false
+        if(track==null || track!==output){
+            reject("USB direct blocked: output identity unavailable or changed")
+            return false
+        }
+        val result=routeGate.check(
+            confirmed=routeVerified,
+            playing=track.playState==AudioTrack.PLAYSTATE_PLAYING,
+            nowMs=android.os.SystemClock.elapsedRealtime()
+        )
+        if(result==UsbRouteGate.Result.TIMEOUT){
+            reject("USB direct blocked: DAC route not confirmed before playback")
+        }
+        return result==UsbRouteGate.Result.ALLOW
     }
     companion object {
         fun bits(encoding:Int)=when(encoding){C.ENCODING_PCM_16BIT->16;C.ENCODING_PCM_24BIT->24;C.ENCODING_PCM_32BIT->32;else->0}

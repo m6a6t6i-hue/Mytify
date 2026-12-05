@@ -78,6 +78,7 @@ class _EqualizerModePanelState extends State<EqualizerModePanel> {
     final profiles=widget.app.outputs.eqProfiles;
     profiles.save(id,name,items,gain,on);
     widget.app.outputs.saveEqProfiles(profiles);
+    widget.app.outputs.markEqBinding(id);
     setState((){});
   }
   Future<void> importAutoEq() async {
@@ -102,7 +103,7 @@ class _EqualizerModePanelState extends State<EqualizerModePanel> {
         if (EqDeviceProfiles.supports(device)) ...[
           ListTile(contentPadding:EdgeInsets.zero,title:Text(tr('Profil urządzenia')),
             subtitle:Text(binding==null?tr('Brak przypisanego profilu'):binding['name'].toString()),
-            trailing:binding==null?null:IconButton(tooltip:tr('Usuń'),icon:const Icon(Icons.close),onPressed:busy?null:(){final p=widget.app.outputs.eqProfiles;p.remove(device);widget.app.outputs.saveEqProfiles(p);setState((){});}),
+            trailing:binding==null?null:IconButton(tooltip:tr('Usuń'),icon:const Icon(Icons.close),onPressed:busy?null:(){final p=widget.app.outputs.eqProfiles;p.remove(device);widget.app.outputs.saveEqProfiles(p);widget.app.outputs.markEqBinding(device);setState((){});}),
             onTap:busy?null:bindProfile),
           Align(alignment:Alignment.centerLeft,child:TextButton.icon(icon:const Icon(Icons.save_outlined),label:Text(tr('Zapisz profil dla tego wyjścia')),onPressed:busy||items.isEmpty?null:bindProfile)),
         ],
