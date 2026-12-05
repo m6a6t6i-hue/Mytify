@@ -6,6 +6,7 @@ pub mod render;
 pub mod replaygain;
 pub mod crossfeed;
 pub mod loudness;
+mod true_peak;
 pub(crate) mod live;
 mod sequence;
 pub mod spectrum;
@@ -946,7 +947,7 @@ impl Worker {
         let catalog=self.catalog.clone();let data=self.data.clone();
         std::thread::spawn(move || {
             let result=(||->Result<loudness::Measurement>{
-                if let Some(m)=loudness::cached(&catalog.root,&id){return Ok(m);}
+                if let Some(m)=loudness::cached(&catalog.root,&id).filter(|m|m.true_peak.is_some()){return Ok(m);}
                 anyhow::ensure!(!catalog.network_only(&id),"Analysis requires a local file");
                 let path=catalog.audio_path(&id)?;
                 let m=loudness::measure(&path)?;

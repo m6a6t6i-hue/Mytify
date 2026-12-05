@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
@@ -294,7 +295,7 @@ class _AudioSettingsViewState extends State<AudioSettingsView> {
                 Row(children:[Text('${p[0]} / ${p[1]}',style:Ctl.label),const Spacer(),TextButton(onPressed:()=>unawaited(out.command({'action':'cancelLoudness'})),child:Text(tr('Anuluj')))]),
               ],
               if (s.loudnessResult case final m?)
-                Text('${tr(s.loudnessAlbum ? 'Album' : 'Utwór')}: ${(m['lufs'] as num).toStringAsFixed(1)} LUFS · ${(m['gainDb'] as num).toStringAsFixed(1)} dB', style: Ctl.label),
+                Text('${tr(s.loudnessAlbum ? 'Album' : 'Utwór')}: ${(m['lufs'] as num).toStringAsFixed(1)} LUFS · ${(m['gainDb'] as num).toStringAsFixed(1)} dB${m['truePeak'] is num && (m['truePeak'] as num)>0 ? ' · ~${(20*math.log((m['truePeak'] as num).toDouble())/math.ln10).toStringAsFixed(2)} dBTP' : ''}', style: Ctl.label),
               if (s.loudnessError != null) Text(s.loudnessError!, style: Ctl.label),
             ],
             SectionTitle(tr('Zaawansowane')),

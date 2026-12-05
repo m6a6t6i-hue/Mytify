@@ -132,7 +132,7 @@ impl Filter {
         Self{current:FilterCore::new(rate),previous:None,frames:0,total:(rate.saturating_mul(30)/1000).max(1)}
     }
     pub fn update(&mut self,shared:&Shared){
-        if self.previous.is_some(){return;}
+        if self.previous.is_some() || self.current.version==shared.version.load(Ordering::Acquire){return;}
         let old=self.current.clone();
         self.current.update(shared);
         if old.version!=0 && old.version!=self.current.version && !old.same_response(&self.current){

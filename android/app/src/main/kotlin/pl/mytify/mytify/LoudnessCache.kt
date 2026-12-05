@@ -21,7 +21,8 @@ internal class LoudnessCache(context: Context) {
         val peak=o.optDouble("samplePeak",Double.NaN)
         val gain=o.optDouble("gainDb",Double.NaN)
         if(!lufs.isFinite() || !peak.isFinite() || peak<=0 || peak>64 || !gain.isFinite() || gain !in -60.0..30.0)return null
-        return LoudnessResult(lufs,peak.toFloat(),gain.toFloat())
+        val tp=o.optDouble("truePeak",Double.NaN).takeIf{it.isFinite() && it>=peak && it<=64}
+        return LoudnessResult(lufs,peak.toFloat(),gain.toFloat(),tp?.toFloat())
     }
     /** Called on a background worker; corrupt/missing files are ignored. */
     @Synchronized fun reload() {
@@ -50,8 +51,8 @@ internal class LoudnessCache(context: Context) {
     companion object {
         fun merge(tags:ReplayGainTags,track:LoudnessResult?,album:LoudnessResult?):ReplayGainTags {
             var t=tags
-            if(t.trackGain==null && track!=null)t=t.copy(trackGain=track.gainDb,trackPeak=track.samplePeak)
-            if(t.albumGain==null && album!=null)t=t.copy(albumGain=album.gainDb,albumPeak=album.samplePeak)
+            if(t.trackGain==null && track!=null)t=t.copy(trackGain=track.gainDb,trackPeak=track.truePeak ?: track.samplePeak)
+            if(t.albumGain==null && album!=null)t=t.copy(albumGain=album.gainDb,albumPeak=album.truePeak ?: album.samplePeak)
             return t
         }
         /** Media3 provides a period/timeline pair for this sink configuration,

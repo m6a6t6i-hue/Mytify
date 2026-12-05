@@ -15,8 +15,8 @@ import kotlin.math.*
 /** BS.1770 K weighting and gated integrated loudness for mono/stereo PCM.
  * Music normalization target -18 LUFS. Native sample peak, not true peak.
  */
-internal data class LoudnessResult(val lufs: Double, val samplePeak: Float, val gainDb: Float) {
-    fun json() = obj("lufs" to lufs, "samplePeak" to samplePeak, "gainDb" to gainDb)
+internal data class LoudnessResult(val lufs: Double, val samplePeak: Float, val gainDb: Float, val truePeak: Float?=null) {
+    fun json() = obj("lufs" to lufs, "samplePeak" to samplePeak, "gainDb" to gainDb, "truePeak" to truePeak)
 }
 internal class LoudnessMeter(private val rate: Int, private val channels: Int) {
     init { require(rate in 8000..384000 && channels in 1..2) }
@@ -44,6 +44,7 @@ internal class LoudnessMeter(private val rate: Int, private val channels: Int) {
         val a=1+k/q+k*k
         return Biquad(1.0,-2.0,1.0,2*(k*k-1)/a,(1-k/q+k*k)/a)
     }
+    private val tp=OfflineTruePeak(channels)
     private val stage1=Array(channels){shelf()}
     private val stage2=Array(channels){highpass()}
     private val hop=(rate/10.0).roundToInt()
@@ -56,6 +57,7 @@ internal class LoudnessMeter(private val rate: Int, private val channels: Int) {
         private set
     fun push(left:Float,right:Float=left){
         require(left.isFinite() && right.isFinite()){"Invalid PCM"}
+        tp.push(left,right)
         for(ch in 0 until channels){
             val x=if(ch==0)left else right
             val y=stage2[ch].run(stage1[ch].run(x.toDouble()))
@@ -69,7 +71,8 @@ internal class LoudnessMeter(private val rate: Int, private val channels: Int) {
             count=0;energy=0.0
         }
     }
-    fun result()=integrated(blocks,peak)
+    fun truePeak()=max(peak,tp.finish())
+    fun result()=integrated(blocks,peak).copy(truePeak=truePeak())
     companion object {
         fun integrated(blocks:List<Double>,peak:Float):LoudnessResult {
             fun mean(threshold:Double):Double {
@@ -200,6 +203,7 @@ internal class LoudnessScan(private val context:Context, private val cache:Loudn
                 try{
                     val blocks=ArrayList<Double>()
                     var peak=0f
+                    var truePeak=0f
                     val tracks=ArrayList<Pair<String,LoudnessResult>>()
                     for((i,id) in ids.withIndex()){
                         check(!stop.get()){"Analysis cancelled"}
@@ -207,10 +211,10 @@ internal class LoudnessScan(private val context:Context, private val cache:Loudn
                         val result=runCatching{meter.result()}.getOrNull()
                         if(result!=null)tracks.add(id to result)
                         check(blocks.size+meter.blocks.size<=432000){"Album exceeds analysis limit"}
-                        blocks.addAll(meter.blocks);peak=max(peak,meter.peak)
+                        blocks.addAll(meter.blocks);peak=max(peak,meter.peak);truePeak=max(truePeak,meter.truePeak())
                         status=Status(true,ids,i+1)
                     }
-                    val result=LoudnessMeter.integrated(blocks,peak)
+                    val result=LoudnessMeter.integrated(blocks,peak).copy(truePeak=max(peak,truePeak))
                     check(!stop.get()){"Analysis cancelled"}
                     val dir=File(context.filesDir,"loudness-v1").also{it.mkdirs()}
                     fun write(name:String, data:ByteArray){

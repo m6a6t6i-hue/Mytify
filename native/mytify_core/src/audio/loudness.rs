@@ -15,6 +15,7 @@ pub struct Measurement {
     pub lufs:f64,
     pub sample_peak:f32,
     pub gain_db:f32,
+    #[serde(default)] pub true_peak:Option<f32>,
 }
 #[derive(Clone,Copy,Default)]
 struct Biquad { z1:f64,z2:f64 }
@@ -75,20 +76,20 @@ fn integrated(blocks:&[f64],peak:f32)->Result<Measurement>{
         let gated=mean_above(blocks,absolute.max(initial/10.0)).context("No gated loudness")?;
         let lufs=-0.691+10.0*gated.log10();
         if !lufs.is_finite() || !peak.is_finite() || peak<=0.0 {bail!("Invalid loudness measurement");}
-        Ok(Measurement{lufs,sample_peak:peak,gain_db:(TARGET-lufs).clamp(-60.0,30.0) as f32})
+        Ok(Measurement{lufs,sample_peak:peak,gain_db:(TARGET-lufs).clamp(-60.0,30.0) as f32,true_peak:None})
 }
-struct PeakReader { inner:NativeSource,peak:f32 }
+struct PeakReader { inner:NativeSource,peak:f32,true_peak:super::true_peak::TruePeak }
 impl StereoInput for PeakReader {
     fn next_input(&mut self)->Result<Option<Stereo>> {
         let frame=self.inner.next()?;
-        if let Some(f)=frame {self.peak=self.peak.max(f[0].abs()).max(f[1].abs());}
+        if let Some(f)=frame {self.peak=self.peak.max(f[0].abs()).max(f[1].abs());self.true_peak.push(f);}
         Ok(frame)
     }
 }
-fn measure_blocks(path:&Path,cancel:&std::sync::atomic::AtomicBool)->Result<(Meter,f32)>{
+fn measure_blocks(path:&Path,cancel:&std::sync::atomic::AtomicBool)->Result<(Meter,f32,f32)>{
     let source=NativeSource::open(path,0)?;
     let rate=source.info.sample_rate;let channels=source.info.channels;
-    let input=PeakReader{inner:source,peak:0.0};
+    let input=PeakReader{inner:source,peak:0.0,true_peak:super::true_peak::TruePeak::new(channels)};
     let mut converter=Converter::new(input,rate,RATE)?;
     let mut meter=Meter::new(channels);
     let mut frames=0u64;
@@ -98,25 +99,26 @@ fn measure_blocks(path:&Path,cancel:&std::sync::atomic::AtomicBool)->Result<(Met
         if frames>RATE as u64*3600*12 {bail!("Track exceeds 12 hour analysis limit");}
         meter.push(frame);
     }
-    Ok((meter,converter.input.peak))
+    Ok((meter,converter.input.peak,converter.input.true_peak.finish()))
 }
 pub fn measure(path:&Path)->Result<Measurement>{
-    let (meter,peak)=measure_blocks(path,&std::sync::atomic::AtomicBool::new(false))?;
-    meter.finish(peak)
+    let (meter,peak,tp)=measure_blocks(path,&std::sync::atomic::AtomicBool::new(false))?;
+    let mut m=meter.finish(peak)?;m.true_peak=Some(tp.max(m.sample_peak));Ok(m)
 }
 /// Pool individual 400 ms block energies, then apply one global relative gate.
 /// Independent track boundaries are not joined into artificial windows.
 pub fn measure_album(paths:&[(String,PathBuf)], cancel:&std::sync::atomic::AtomicBool,mut progress:impl FnMut(usize))->Result<(Measurement,Vec<(String,Measurement)>)>{
-    let mut blocks=Vec::new();let mut peak=0f32;let mut tracks=Vec::new();
+    let mut blocks=Vec::new();let mut peak=0f32;let mut true_peak=0f32;let mut tracks=Vec::new();
     for (i,(id,path)) in paths.iter().enumerate(){
         anyhow::ensure!(!cancel.load(std::sync::atomic::Ordering::Relaxed),"Analysis cancelled");
-        let (meter,native_peak)=measure_blocks(path,cancel).with_context(||format!("Track {} of {}",i+1,paths.len()))?;
-        if let Ok(m)=meter.finish(native_peak){tracks.push((id.clone(),m));}
+        let (meter,native_peak,tp)=measure_blocks(path,cancel).with_context(||format!("Track {} of {}",i+1,paths.len()))?;
+        if let Ok(mut m)=meter.finish(native_peak){m.true_peak=Some(tp.max(m.sample_peak));tracks.push((id.clone(),m));}
+        true_peak=true_peak.max(tp);
         peak=peak.max(native_peak).max(meter.peak);
         anyhow::ensure!(blocks.len()+meter.blocks.len()<=432000,"Album exceeds analysis limit");
         blocks.extend(meter.blocks);progress(i+1);
     }
-    Ok((integrated(&blocks,peak)?,tracks))
+    let mut album=integrated(&blocks,peak)?;album.true_peak=Some(true_peak.max(peak));Ok((album,tracks))
 }
 fn cache_path(root:&Path,id:&str)->Option<PathBuf>{
     if id.len()!=64 || !id.bytes().all(|b|b.is_ascii_hexdigit()){return None;}
@@ -124,12 +126,12 @@ fn cache_path(root:&Path,id:&str)->Option<PathBuf>{
 }
 pub fn cached(root:&Path,id:&str)->Option<Measurement>{
     let m:Measurement=serde_json::from_slice(&std::fs::read(cache_path(root,id)?).ok()?).ok()?;
-    if m.lufs.is_finite() && m.sample_peak.is_finite() && m.sample_peak>0.0 && m.sample_peak<=64.0 && m.gain_db.is_finite() && (-60.0..=30.0).contains(&m.gain_db){Some(m)}else{None}
+    if m.lufs.is_finite() && m.sample_peak.is_finite() && m.sample_peak>0.0 && m.sample_peak<=64.0 && m.true_peak.is_none_or(|p|p.is_finite() && p>=m.sample_peak && p<=64.0) && m.gain_db.is_finite() && (-60.0..=30.0).contains(&m.gain_db){Some(m)}else{None}
 }
 pub fn store(root:&Path,id:&str,m:Measurement)->Result<()>{
     let path=cache_path(root,id).context("Invalid track id")?;
     std::fs::create_dir_all(path.parent().unwrap())?;
-    if cached(root,id).is_some(){return Ok(());}
+    if cached(root,id).is_some_and(|old|old.true_peak.is_some() || m.true_peak.is_none()){return Ok(());}
     let temp=path.with_extension("tmp");
     std::fs::write(&temp,serde_json::to_vec(&m)?)?;
     if path.exists(){std::fs::remove_file(&path)?;}
@@ -145,7 +147,7 @@ pub fn cached_album(root:&Path,id:&str)->Option<Measurement>{
     let a:AlbumMeasurement=serde_json::from_slice(&std::fs::read(album_path(root,id)?).ok()?).ok()?;
     if !a.members.iter().any(|m|m==id){return None;}
     let m=a.measurement;
-    if m.lufs.is_finite() && m.sample_peak.is_finite() && m.sample_peak>0.0 && m.sample_peak<=64.0 && m.gain_db.is_finite() && (-60.0..=30.0).contains(&m.gain_db){Some(m)}else{None}
+    if m.lufs.is_finite() && m.sample_peak.is_finite() && m.sample_peak>0.0 && m.sample_peak<=64.0 && m.true_peak.is_none_or(|p|p.is_finite() && p>=m.sample_peak && p<=64.0) && m.gain_db.is_finite() && (-60.0..=30.0).contains(&m.gain_db){Some(m)}else{None}
 }
 pub fn store_album(root:&Path,ids:&[String],m:Measurement)->Result<()>{
     let data=serde_json::to_vec(&AlbumMeasurement{members:ids.to_vec(),measurement:m})?;
@@ -158,10 +160,10 @@ pub fn store_album(root:&Path,ids:&[String],m:Measurement)->Result<()>{
     Ok(())
 }
 pub fn supplement_album(tags:&mut super::replaygain::Tags,m:Measurement){
-    if tags.album_gain.is_none(){tags.album_gain=Some(m.gain_db);tags.album_peak=Some(m.sample_peak);}
+    if tags.album_gain.is_none(){tags.album_gain=Some(m.gain_db);tags.album_peak=Some(m.true_peak.unwrap_or(m.sample_peak));}
 }
 pub fn supplement(tags:&mut super::replaygain::Tags,m:Measurement){
-    if tags.track_gain.is_none(){tags.track_gain=Some(m.gain_db);tags.track_peak=Some(m.sample_peak);}
+    if tags.track_gain.is_none(){tags.track_gain=Some(m.gain_db);tags.track_peak=Some(m.true_peak.unwrap_or(m.sample_peak));}
 }
 #[cfg(test)]
 mod tests{
