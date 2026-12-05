@@ -14,12 +14,12 @@ internal class IntegerPcm32 private constructor(
     val rate:Int,
     val frames:Long,
 ):AutoCloseable {
+    private val scratch=ByteArray(65536)
     private var remaining=frames*8
     val remainingFrames get()=remaining/8
     fun read(target:ByteBuffer):Int {
         val count=minOf(remaining,(target.remaining()/8*8).toLong()).toInt()
         if(count==0)return 0
-        val scratch=ByteArray(minOf(count,65536))
         var left=count
         while(left>0){
             val n=minOf(left,scratch.size)

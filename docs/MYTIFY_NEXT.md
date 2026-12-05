@@ -71,3 +71,6 @@ Each phase: automated tests and downloadable Actions artifacts. Final: manual ow
 
 ## Integer PCM32 prototype (Android)
 Standalone RIFF/WAVE integer PCM32 stereo reader (including extensible PCM with 32 valid bits), frame-aligned read/skip, and isolated AudioTrack PCM32 writer prototype. No float, rounding or dithering. Tests include signed extremes and low bits that float32 cannot retain. The writer is deliberately not wired into playback: mixer preference ownership, confirmed-route startup handshake, focus, queue, seek/pause, drain, and FLAC32 decoding remain outstanding. Existing Media3 PCM32-to-float block remains in force. No claim of working PCM32 playback yet.
+
+## PCM32 session lifecycle prototype
+Isolated Android 14+ session controller with explicit consent, local WAV validation, exact mixer preference ownership, audio focus, cancellation and pause/resume. Silence-only startup, require reported USB route before sending music, check route on every nonblocking write, periodically verify mixer preference, drain by unsigned hardware playback head with stall timeouts, then release output/focus/preference. Start-frame offset enables later seek by reopening the source. Standalone only: existing MediaSession queue/controller and FLAC32 decode still need integration; no user-visible playback switch added. No end-to-end DAC verification.
