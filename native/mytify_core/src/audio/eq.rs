@@ -1,188 +1,120 @@
-//! 10-band graphic equalizer applied in the render callback: peaking biquads (RBJ),
-//! no allocation, coefficients recomputed only when the settings change.
+//! Graphic and parametric EQ, lock-free fixed-capacity callback, f64 biquads.
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-
-pub const BANDS: [f32; 10] = [31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
+pub const BANDS: [f32; 10] = [31.0,62.0,125.0,250.0,500.0,1000.0,2000.0,4000.0,8000.0,16000.0];
 pub const MAX_DB: f32 = 12.0;
-/// About one octave per band.
-const Q: f32 = 1.41;
 pub const MAX_FILTERS: usize = 20;
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum FilterKind { #[default] Peak, LowShelf, HighShelf, LowPass, HighPass, Notch }
-impl FilterKind {
-    fn from_code(v: u32) -> Self { match v { 1 => Self::LowShelf, 2 => Self::HighShelf, 3 => Self::LowPass, 4 => Self::HighPass, 5 => Self::Notch, _ => Self::Peak } }
+pub enum Kind { #[default] Peak, LowShelf, HighShelf, LowPass, HighPass, Notch }
+impl Kind {
+    fn from_code(n: u32) -> Self { match n { 1=>Self::LowShelf,2=>Self::HighShelf,3=>Self::LowPass,4=>Self::HighPass,5=>Self::Notch,_=>Self::Peak } }
+    fn gain_filter(self) -> bool { matches!(self, Self::Peak | Self::LowShelf | Self::HighShelf) }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Band { pub kind: FilterKind, pub hz: f32, pub db: f32, pub q: f32, pub enabled: bool }
+pub struct Band { pub enabled: bool, pub kind: Kind, pub frequency: f32, pub gain: f32, pub q: f32 }
+impl Default for Band { fn default() -> Self { Self { enabled: false, kind: Kind::Peak, frequency: 1000.0, gain: 0.0, q: 1.0 } } }
+fn finite(v: f32, lo: f32, hi: f32, fallback: f32) -> f32 { if v.is_finite() { v.clamp(lo,hi) } else { fallback } }
 impl Band {
-    fn clean(self) -> Self {
-        let safe = |x: f32, default: f32, min: f32, max: f32| if x.is_finite() { x.clamp(min, max) } else { default };
-        Self { hz: safe(self.hz, 1000.0, 20.0, 20000.0), db: safe(self.db, 0.0, -24.0, 24.0), q: safe(self.q, 1.0, 0.1, 18.0), ..self }
-    }
-}
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Parametric { pub bands: Vec<Band>, pub preamp_db: f32 }
-impl Parametric {
     fn clean(mut self) -> Self {
-        self.bands.truncate(MAX_FILTERS);
-        for b in &mut self.bands { *b = b.clean(); }
-        self.preamp_db = if self.preamp_db.is_finite() { self.preamp_db.clamp(-60.0, 0.0) } else { 0.0 };
-        self
+        self.frequency = finite(self.frequency,20.0,20000.0,1000.0);
+        self.gain = finite(self.gain,-24.0,24.0,0.0);
+        self.q = finite(self.q,0.1,18.0,1.0); self
     }
 }
-
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Equalizer {
     pub enabled: bool,
-    /// dB per band, -12..=12.
     pub gains: Vec<f32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parametric: Option<Parametric>,
+    #[serde(default)] pub parametric: bool,
+    #[serde(default)] pub filters: Vec<Band>,
+    #[serde(default)] pub preamp: f32,
 }
 impl Equalizer {
     pub fn clean(mut self) -> Self {
-        self.gains.resize(BANDS.len(), 0.0);
-        for g in &mut self.gains {
-            *g = if g.is_finite() { g.clamp(-MAX_DB, MAX_DB) } else { 0.0 };
-        }
-        self.parametric = self.parametric.map(Parametric::clean);
+        self.gains.resize(BANDS.len(),0.0);
+        for g in &mut self.gains { *g=finite(*g,-MAX_DB,MAX_DB,0.0); }
+        self.filters.truncate(MAX_FILTERS);
+        self.filters.iter_mut().for_each(|f| *f=f.clean());
+        self.preamp=finite(self.preamp,-30.0,0.0,0.0);
         self
     }
 }
-
-/// Settings shared with the callback.
+struct AtomicBand { enabled: AtomicBool, kind: AtomicU32, f: AtomicU32, g: AtomicU32, q: AtomicU32 }
+impl AtomicBand {
+    fn new() -> Self { Self { enabled:AtomicBool::new(false),kind:AtomicU32::new(0),f:AtomicU32::new(1000f32.to_bits()),g:AtomicU32::new(0),q:AtomicU32::new(1f32.to_bits()) } }
+    fn set(&self,b:Band) { self.enabled.store(b.enabled,Ordering::Relaxed); self.kind.store(b.kind as u32,Ordering::Relaxed);self.f.store(b.frequency.to_bits(),Ordering::Relaxed);self.g.store(b.gain.to_bits(),Ordering::Relaxed);self.q.store(b.q.to_bits(),Ordering::Relaxed); }
+    fn get(&self)->Band { Band {enabled:self.enabled.load(Ordering::Relaxed),kind:Kind::from_code(self.kind.load(Ordering::Relaxed)),frequency:f32::from_bits(self.f.load(Ordering::Relaxed)),gain:f32::from_bits(self.g.load(Ordering::Relaxed)),q:f32::from_bits(self.q.load(Ordering::Relaxed))} }
+}
 pub struct Shared {
-    enabled: AtomicBool,
-    gains: [AtomicU32; 10],
-    version: AtomicU64,
-    parametric: AtomicBool,
-    count: AtomicU32,
-    preamp_db: AtomicU32,
-    bands: [[AtomicU32; 5]; MAX_FILTERS],
+    enabled: AtomicBool, parametric: AtomicBool, preamp: AtomicU32, bands: [AtomicBand;MAX_FILTERS], version: AtomicU64,
 }
 impl Shared {
-    pub fn new(eq: &Equalizer) -> Self {
-        let s = Self {
-            enabled: AtomicBool::new(false),
-            gains: std::array::from_fn(|_| AtomicU32::new(0)),
-            version: AtomicU64::new(0),
-            parametric: AtomicBool::new(false), count: AtomicU32::new(0), preamp_db: AtomicU32::new(0),
-            bands: std::array::from_fn(|_| std::array::from_fn(|_| AtomicU32::new(0))),
-        };
-        s.set(eq);
-        s
-    }
-    pub fn set(&self, eq: &Equalizer) {
-        let eq = eq.clone().clean();
-        self.version.fetch_add(1, Ordering::SeqCst);
-        for (a, g) in self.gains.iter().zip(&eq.gains) {
-            a.store(g.to_bits(), Ordering::Relaxed);
+    pub fn new(eq:&Equalizer)->Self { let s=Self {enabled:AtomicBool::new(false),parametric:AtomicBool::new(false),preamp:AtomicU32::new(0),bands:std::array::from_fn(|_|AtomicBand::new()),version:AtomicU64::new(0)};s.set(eq);s }
+    // Single control-thread writer; odd generation means publication in progress.
+    pub fn set(&self,eq:&Equalizer) {
+        let eq=eq.clone().clean();
+        self.version.fetch_add(1,Ordering::AcqRel);
+        self.enabled.store(eq.enabled,Ordering::Relaxed);self.parametric.store(eq.parametric,Ordering::Relaxed);self.preamp.store(eq.preamp.to_bits(),Ordering::Relaxed);
+        for (i,b) in self.bands.iter().enumerate() {
+            b.set(if eq.parametric {eq.filters.get(i).copied().unwrap_or_default()} else if i<BANDS.len() {Band {enabled:true,kind:Kind::Peak,frequency:BANDS[i],gain:eq.gains[i],q:1.41}} else {Band::default()});
         }
-        self.enabled.store(eq.enabled, Ordering::Relaxed);
-        self.parametric.store(eq.parametric.is_some(), Ordering::Relaxed);
-        if let Some(p) = eq.parametric {
-            self.count.store(p.bands.len() as u32, Ordering::Relaxed);
-            self.preamp_db.store(p.preamp_db.to_bits(), Ordering::Relaxed);
-            for (dst, b) in self.bands.iter().zip(p.bands) {
-                for (a, v) in dst.iter().zip([b.kind as u32, b.hz.to_bits(), b.db.to_bits(), b.q.to_bits(), b.enabled as u32]) {
-                    a.store(v, Ordering::Relaxed);
-                }
-            }
-        }
-        self.version.fetch_add(1, Ordering::SeqCst);
+        self.version.fetch_add(1,Ordering::Release);
     }
 }
-
-#[derive(Clone, Copy, Default)]
-struct Biquad { b0: f64, b1: f64, b2: f64, a1: f64, a2: f64 }
+#[derive(Clone,Copy,Default)]
+struct Biquad {b0:f64,b1:f64,b2:f64,a1:f64,a2:f64}
 impl Biquad {
-    fn new(b: Band, rate: f32) -> Self {
-        let a = 10f64.powf(b.db as f64 / 40.0);
-        let w = 2.0 * std::f64::consts::PI * b.hz as f64 / rate as f64;
-        let c = w.cos();
-        let alpha = w.sin() / (2.0 * b.q as f64);
-        let beta = 2.0 * a.sqrt() * alpha;
-        let (b0,b1,b2,a0,a1,a2) = match b.kind {
-            FilterKind::Peak => (1.0+alpha*a,-2.0*c,1.0-alpha*a,1.0+alpha/a,-2.0*c,1.0-alpha/a),
-            FilterKind::LowPass => ((1.0-c)/2.0,1.0-c,(1.0-c)/2.0,1.0+alpha,-2.0*c,1.0-alpha),
-            FilterKind::HighPass => ((1.0+c)/2.0,-(1.0+c),(1.0+c)/2.0,1.0+alpha,-2.0*c,1.0-alpha),
-            FilterKind::Notch => (1.0,-2.0*c,1.0,1.0+alpha,-2.0*c,1.0-alpha),
-            FilterKind::LowShelf => (a*((a+1.0)-(a-1.0)*c+beta),2.0*a*((a-1.0)-(a+1.0)*c),a*((a+1.0)-(a-1.0)*c-beta),(a+1.0)+(a-1.0)*c+beta,-2.0*((a-1.0)+(a+1.0)*c),(a+1.0)+(a-1.0)*c-beta),
-            FilterKind::HighShelf => (a*((a+1.0)+(a-1.0)*c+beta),-2.0*a*((a-1.0)+(a+1.0)*c),a*((a+1.0)+(a-1.0)*c-beta),(a+1.0)-(a-1.0)*c+beta,2.0*((a-1.0)-(a+1.0)*c),(a+1.0)-(a-1.0)*c-beta),
+    fn make(b:Band,rate:f64)->Self {
+        let w=2.0*std::f64::consts::PI*b.frequency as f64/rate;
+        let (sin,cos)=w.sin_cos(); let q=b.q as f64;
+        let a=10f64.powf(b.gain as f64/40.0);
+        let alpha=sin/(2.0*q);
+        // Shelf Q is implemented as alpha = sin(w)/(2Q), like standard PEQ import.
+        let beta=2.0*a.sqrt()*alpha;
+        let (b0,b1,b2,a0,a1,a2)=match b.kind {
+            Kind::Peak=>(1.0+alpha*a,-2.0*cos,1.0-alpha*a,1.0+alpha/a,-2.0*cos,1.0-alpha/a),
+            Kind::LowPass=>((1.0-cos)/2.0,1.0-cos,(1.0-cos)/2.0,1.0+alpha,-2.0*cos,1.0-alpha),
+            Kind::HighPass=>((1.0+cos)/2.0,-(1.0+cos),(1.0+cos)/2.0,1.0+alpha,-2.0*cos,1.0-alpha),
+            Kind::Notch=>(1.0,-2.0*cos,1.0,1.0+alpha,-2.0*cos,1.0-alpha),
+            Kind::LowShelf=>(a*((a+1.0)-(a-1.0)*cos+beta),2.0*a*((a-1.0)-(a+1.0)*cos),a*((a+1.0)-(a-1.0)*cos-beta),(a+1.0)+(a-1.0)*cos+beta,-2.0*((a-1.0)+(a+1.0)*cos),(a+1.0)+(a-1.0)*cos-beta),
+            Kind::HighShelf=>(a*((a+1.0)+(a-1.0)*cos+beta),-2.0*a*((a-1.0)+(a+1.0)*cos),a*((a+1.0)+(a-1.0)*cos-beta),(a+1.0)-(a-1.0)*cos+beta,2.0*((a-1.0)-(a+1.0)*cos),(a+1.0)-(a-1.0)*cos-beta),
         };
-        Self { b0:b0/a0,b1:b1/a0,b2:b2/a0,a1:a1/a0,a2:a2/a0 }
+        Self{b0:b0/a0,b1:b1/a0,b2:b2/a0,a1:a1/a0,a2:a2/a0}
     }
 }
-
-/// Callback owns fixed-size filter state; updates are allocation-free.
-pub struct Filter {
-    rate: f32, version: u64, active: bool, preamp: f64,
-    coef: [Biquad; MAX_FILTERS], on: [bool; MAX_FILTERS],
-    z: [[[f64; 2]; 2]; MAX_FILTERS],
-}
+pub struct Filter {rate:f64,version:u64,active:bool,preamp:f64,coef:[Biquad;MAX_FILTERS],on:[bool;MAX_FILTERS],z:[[[f64;2];2];MAX_FILTERS],bands:[Band;MAX_FILTERS]}
 impl Filter {
-    pub fn new(rate: u32) -> Self {
-        Self { rate: rate.max(1) as f32, version: 0, active: false, preamp: 1.0,
-            coef: [Biquad::default(); MAX_FILTERS], on: [false; MAX_FILTERS], z: [[[0.0; 2]; 2]; MAX_FILTERS] }
-    }
-    pub fn update(&mut self, shared: &Shared) {
-        let v = shared.version.load(Ordering::SeqCst);
-        if v == self.version || v % 2 != 0 { return; }
-        let enabled = shared.enabled.load(Ordering::Relaxed);
-        let parametric = shared.parametric.load(Ordering::Relaxed);
-        let count = if parametric { (shared.count.load(Ordering::Relaxed) as usize).min(MAX_FILTERS) } else { BANDS.len() };
-        let mut coef = [Biquad::default(); MAX_FILTERS];
-        let mut on = [false; MAX_FILTERS];
-        let mut peak = 0f32;
-        let preamp = if parametric { f32::from_bits(shared.preamp_db.load(Ordering::Relaxed)) } else { 0.0 };
-        for i in 0..count {
-            let b = if parametric {
-                let x = &shared.bands[i];
-                Band { kind: FilterKind::from_code(x[0].load(Ordering::Relaxed)), hz:f32::from_bits(x[1].load(Ordering::Relaxed)), db:f32::from_bits(x[2].load(Ordering::Relaxed)), q:f32::from_bits(x[3].load(Ordering::Relaxed)), enabled:x[4].load(Ordering::Relaxed)!=0 }.clean()
-            } else {
-                Band { kind: FilterKind::Peak, hz:BANDS[i], db:f32::from_bits(shared.gains[i].load(Ordering::Relaxed)), q:Q, enabled:true }
-            };
-            let gain_filter = matches!(b.kind, FilterKind::Peak | FilterKind::LowShelf | FilterKind::HighShelf);
-            if enabled && b.enabled && b.hz < self.rate*0.45 && (!gain_filter || b.db.abs()>0.05) {
-                on[i] = true;
-                coef[i] = Biquad::new(b, self.rate);
-                if gain_filter { peak = if parametric { peak+b.db.max(0.0) } else { peak.max(b.db) }; }
-            }
+    pub fn new(rate:u32)->Self {Self{rate:rate.max(1) as f64,version:0,active:false,preamp:1.0,coef:[Biquad::default();MAX_FILTERS],on:[false;MAX_FILTERS],z:[[[0.0;2];2];MAX_FILTERS],bands:[Band::default();MAX_FILTERS]}}
+    pub fn update(&mut self,shared:&Shared) {
+        let v=shared.version.load(Ordering::Acquire); if v==self.version || v%2!=0{return;}
+        let enabled=shared.enabled.load(Ordering::Relaxed);
+        let parametric=shared.parametric.load(Ordering::Relaxed);
+        let preamp=f32::from_bits(shared.preamp.load(Ordering::Relaxed));
+        let bands:[Band;MAX_FILTERS]=std::array::from_fn(|i|shared.bands[i].get());
+        if shared.version.load(Ordering::Acquire)!=v{return;}
+        self.version=v;
+        let mut boost=0f32;let mut any=false;
+        for (i,b) in bands.iter().copied().enumerate() {
+            let on=enabled && b.enabled && (b.frequency as f64)<self.rate*0.45 && (!b.kind.gain_filter() || b.gain.abs()>0.05);
+            if on { self.coef[i]=Biquad::make(b,self.rate); if b.kind.gain_filter(){boost=if parametric{boost+b.gain.max(0.0)}else{boost.max(b.gain)};} any=true; }
+            if self.on[i]!=on || self.bands[i]!=b {self.z[i]=[[0.0;2];2];}
+            self.on[i]=on;
         }
-        if shared.version.load(Ordering::SeqCst) != v { return; }
-        self.version = v;
-        for i in 0..MAX_FILTERS { if !on[i] || !self.on[i] { self.z[i] = [[0.0;2];2]; } }
-        self.coef = coef; self.on = on;
-        let attenuation = if enabled { preamp.min(-peak) } else { 0.0 };
-        self.preamp = 10f64.powf(attenuation as f64/20.0);
-        self.active = on.iter().any(|x| *x) || attenuation != 0.0;
+        self.bands=bands;
+        let db=if enabled && parametric {preamp.min(-boost)} else {-boost};
+        self.preamp=10f64.powf(db as f64/20.0);self.active=any || (enabled && parametric && db<0.0);
     }
-    pub fn is_active(&self) -> bool { self.active }
-    #[inline]
-    pub fn process(&mut self, sample: [f32;2]) -> [f32;2] {
-        if !self.active { return sample; }
-        let mut out = [sample[0] as f64*self.preamp,sample[1] as f64*self.preamp];
-        for i in 0..MAX_FILTERS {
-            if !self.on[i] { continue; }
-            let c = self.coef[i];
-            for (ch,x) in out.iter_mut().enumerate() {
-                let z = &mut self.z[i][ch];
-                let y = c.b0 * *x + z[0];
-                z[0] = c.b1 * *x - c.a1*y + z[1];
-                z[1] = c.b2 * *x - c.a2*y;
-                *x = y;
-            }
-        }
+    pub fn is_active(&self)->bool {self.active}
+    #[inline] pub fn process(&mut self,sample:[f32;2])->[f32;2] {
+        if !self.active{return sample;}
+        let mut out=[sample[0] as f64*self.preamp,sample[1] as f64*self.preamp];
+        for i in 0..MAX_FILTERS {if !self.on[i]{continue;}let c=self.coef[i];for (ch,x) in out.iter_mut().enumerate(){let z=&mut self.z[i][ch];let y=c.b0**x+z[0];z[0]=c.b1**x-c.a1*y+z[1];z[1]=c.b2**x-c.a2*y;*x=y;}}
         [out[0] as f32,out[1] as f32]
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,7 +141,7 @@ mod tests {
     fn bass_boost_lifts_lows_not_highs_with_headroom() {
         let mut gains = vec![0.0; 10];
         gains[1] = 6.0;
-        let eq = Equalizer { enabled: true, gains, parametric: None };
+        let eq = Equalizer { enabled: true, gains, parametric: None, ..Default::default() };
         // 62 Hz: +6 dB boost, -6 dB preamp, so about level.
         assert!(tone_gain(&eq, 62.0).abs() < 0.8, "{}", tone_gain(&eq, 62.0));
         // 4 kHz: untouched by the band, only the preamp.
@@ -218,11 +150,11 @@ mod tests {
 
     #[test]
     fn disabled_or_flat_is_bit_exact() {
-        let eq = Equalizer { enabled: false, gains: vec![9.0; 10], parametric: None };
+        let eq = Equalizer { enabled: false, gains: vec![9.0; 10], parametric: None, ..Default::default() };
         let mut f = Filter::new(48000);
         f.update(&Shared::new(&eq));
         assert_eq!(f.process([0.3, -0.2]), [0.3, -0.2]);
-        let flat = Equalizer { enabled: true, gains: vec![0.0; 10], parametric: None };
+        let flat = Equalizer { enabled: true, gains: vec![0.0; 10], parametric: None, ..Default::default() };
         f.update(&Shared::new(&flat));
         assert_eq!(f.process([0.3, -0.2]), [0.3, -0.2]);
     }
@@ -231,7 +163,7 @@ mod tests {
     fn cut_lowers_the_band() {
         let mut gains = vec![0.0; 10];
         gains[5] = -9.0;
-        let eq = Equalizer { enabled: true, gains, parametric: None };
+        let eq = Equalizer { enabled: true, gains, parametric: None, ..Default::default() };
         assert!((tone_gain(&eq, 1000.0) + 9.0).abs() < 0.8);
     }
 
@@ -245,8 +177,17 @@ mod tests {
         assert!((tone_gain(&peak, 1000.0)+8.0).abs() < 0.5);
     }
     #[test]
+    fn parametric_peak_cut_and_pass_filters() {
+        let mut e=Equalizer {enabled:true,parametric:true,filters:vec![Band {enabled:true,frequency:1000.0,gain:-9.0,q:2.0,..Default::default()}],..Default::default()};
+        assert!((tone_gain(&e,1000.0)+9.0).abs()<0.5);
+        e.filters[0].kind=Kind::LowPass;e.filters[0].gain=0.0;e.filters[0].q=0.707;
+        assert!(tone_gain(&e,5000.0)<-20.0);
+        assert!(tone_gain(&e,100.0).abs()<0.2);
+        e.enabled=false;assert!(tone_gain(&e,1000.0).abs()<0.01);
+    }
+    #[test]
     fn clean_clamps_and_pads() {
-        let eq = Equalizer { enabled: true, gains: vec![30.0, f32::NAN], parametric: None }.clean();
+        let eq = Equalizer { enabled: true, gains: vec![30.0, f32::NAN], parametric: None, ..Default::default() }.clean();
         assert_eq!(eq.gains.len(), 10);
         assert_eq!(eq.gains[0], 12.0);
         assert_eq!(eq.gains[1], 0.0);
