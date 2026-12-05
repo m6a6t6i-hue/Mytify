@@ -223,6 +223,25 @@ class _AudioSettingsViewState extends State<AudioSettingsView> {
                 padding: EdgeInsets.only(left: narrow ? 0 : 200, top: Sp.s),
                 child: Text(trMessage(out.error!), style: TextStyle(fontSize: 13.5, color: dangerText)),
               ),
+            if (s.output?['usbCapabilities'] case final Map usb)
+              if (usb['bitPerfectFormats'] is List && (usb['bitPerfectFormats'] as List).any((f)=>f is Map && f['encoding']==2 && f['channels']==2))
+                _labelled('USB Direct (experimental)', narrow:narrow, SwitchListTile(
+                  contentPadding:EdgeInsets.zero,
+                  title:Text(tr('Tryb bit-perfect (eksperymentalny)')),
+                  subtitle:Text(tr('Wymaga PCM16 stereo, 100% głośności Mytify oraz wyłączonego EQ i ReplayGain.')),
+                  value:s.output?['usbDirectState']!='off',
+                  onChanged:(v) async {
+                    if(v){
+                      final ok=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+                        title:Text(tr('Zewnętrzna regulacja głośności')),
+                        content:Text(tr('Android może ominąć systemową regulację głośności. Zmniejsz głośność na DAC-u lub wzmacniaczu przed włączeniem. Odtwarzanie pozostanie wstrzymane.')),
+                        actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:Text(tr('Anuluj'))),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:Text(tr('Włącz')))]));
+                      if(ok!=true)return;
+                    }
+                    if(!mounted)return;
+                    await out.command({'action':'usbDirect','enabled':v});
+                  },
+                )),
             if (s.equalizer != null) ...[
               SectionTitle(tr('Barwa dźwięku')),
               EqualizerModePanel(app: app, snapshot: s),
@@ -313,7 +332,10 @@ class _AudioSettingsViewState extends State<AudioSettingsView> {
             InfoRow('USB DAC', tr('Preferowane wyjście (routing niezweryfikowany)')),
             if (usb['rates'] is List && (usb['rates'] as List).isNotEmpty)
               InfoRow(tr('Obsługiwane częstotliwości'), (usb['rates'] as List).whereType<num>().map((v)=>sampleRateLabel(v.toInt())).join(' · ')),
-            InfoRow('Bit-perfect', usb['bitPerfectFormats'] is List ? ((usb['bitPerfectFormats'] as List).isEmpty ? tr('Brak deklarowanych formatów') : tr('Obsługiwany przez urządzenie, nieaktywny')) : tr('Nieustalona obsługa')),
+            if (o['usbDirectState'] == 'requested') InfoRow('USB Direct', tr('Preferencja zaakceptowana, routing niezweryfikowany')),
+            if (o['usbDirectState'] == 'blocked') InfoRow('USB Direct', tr('Odtwarzanie zablokowane'), color: warningText),
+            if (o['usbDirectState'] == 'armed') InfoRow('USB Direct', tr('Oczekiwanie na format PCM')),
+            InfoRow('Bit-perfect', usb['bitPerfectFormats'] is List ? ((usb['bitPerfectFormats'] as List).isEmpty ? tr('Brak deklarowanych formatów') : tr('Deklarowana obsługa; bez weryfikacji sprzętowej')) : tr('Nieustalona obsługa')),
           ],
           if (s.selectedDevice.startsWith('exclusive:')) ...[
             InfoRow(tr('Przetwarzanie PCM'), s.directPcm ? tr('Bez EQ i regulacji głośności') : tr('Bypass nieaktywny')),

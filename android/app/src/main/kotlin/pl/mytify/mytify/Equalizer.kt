@@ -155,7 +155,7 @@ class EqFilter(private val rate: Int, private val channels: Int) {
  * custom audio processors on its float path, which is why this sits in the sink.
  */
 @UnstableApi
-internal class EqSink(sink: AudioSink, private val loudnessCache: LoudnessCache? = null) : ForwardingAudioSink(sink) {
+internal class EqSink(sink: AudioSink, private val loudnessCache: LoudnessCache? = null, private val usbDirect: UsbDirect? = null) : ForwardingAudioSink(sink) {
     private var encoding = C.ENCODING_PCM_16BIT
     private var channels = 2
     private var filter: EqFilter? = null
@@ -169,6 +169,7 @@ internal class EqSink(sink: AudioSink, private val loudnessCache: LoudnessCache?
 
     override fun configure(audioSinkConfig: AudioSink.AudioSinkConfig) {
         val f = audioSinkConfig.format
+        usbDirect?.configure(f)
         val embedded = ReplayGainTags.fromMetadata(f.metadata)
         replayTags = loudnessCache?.supplement(LoudnessCache.sourceId(audioSinkConfig), embedded) ?: embedded
         replayTrack = replayTags.factor(ReplayGainMode.TRACK)
@@ -204,6 +205,7 @@ internal class EqSink(sink: AudioSink, private val loudnessCache: LoudnessCache?
         }
 
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
+        if(usbDirect?.allowBuffer()==false)return false
         // The player offers the same buffer again until the sink takes all of it, and the
         // sink rejects a different buffer while one is pending. So the filter on/off decision
         // is made once per buffer: switching presets mid-buffer must not swap buffers.
@@ -218,7 +220,7 @@ internal class EqSink(sink: AudioSink, private val loudnessCache: LoudnessCache?
                 ReplayGainMode.TRACK -> replayTrack
                 ReplayGainMode.ALBUM -> replayAlbum
             }
-            filtered = f != null && size != 0 && (f.active || factor != 1f)
+            filtered = usbDirect?.armed != true && f != null && size != 0 && (f.active || factor != 1f)
             if (filtered) fill(buffer, f!!, size, factor)
         }
         if (!filtered) {

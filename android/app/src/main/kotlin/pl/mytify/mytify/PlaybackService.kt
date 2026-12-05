@@ -55,12 +55,15 @@ class PlaybackService : MediaLibraryService() {
     private var networkTarget: NetworkTarget? = null
     private var usbDevice: android.media.AudioDeviceInfo? = null
     private var usbCapabilities: JSONObject? = null
+    private lateinit var usbDirect: UsbDirect
     private val usbCallback = object : android.media.AudioDeviceCallback() {
         override fun onAudioDevicesRemoved(removed: Array<out android.media.AudioDeviceInfo>) {
             val selected = usbDevice ?: return
             if (removed.none { it.id == selected.id }) return
             val player = session?.player
             player?.pause()
+            player?.stop()
+            usbDirect.clear()
             (player as? ExoPlayer)?.setPreferredAudioDevice(null)
             usbDevice = null
             usbCapabilities = null
@@ -116,6 +119,12 @@ class PlaybackService : MediaLibraryService() {
         loudnessCache = LoudnessCache(applicationContext)
         loudness = LoudnessScan(applicationContext, loudnessCache)
         Thread({ loudnessCache.reload() }, "mytify-loudness-cache").start()
+        usbDirect=UsbDirect(applicationContext) { message ->
+            handler.post {
+                session?.player?.pause()
+                errorMessage=message;errorSerial++;revision++
+            }
+        }
         UsbAudio.manager(this).registerAudioDeviceCallback(usbCallback, handler)
         Equalizer.load(this)
         ReplayGain.load(this)
@@ -176,7 +185,7 @@ class PlaybackService : MediaLibraryService() {
                             enableAudioOutputPlaybackParams: Boolean,
                         ): AudioSink? =
                             super.buildAudioSink(context, enableFloatOutput, enableAudioOutputPlaybackParams)
-                                ?.let { EqSink(LevelSink(it).also { sink -> levels = sink }, loudnessCache) }
+                                ?.let { EqSink(LevelSink(it).also { sink -> levels = sink }, loudnessCache, usbDirect) }
                     }
                     .setEnableAudioFloatOutput(true)
             else
@@ -322,6 +331,10 @@ class PlaybackService : MediaLibraryService() {
                     }
 
                     override fun onVolumeChanged(volume: Float) {
+                        if (a == null) {
+                            usbDirect.volume(volume)
+                            if (usbDirect.armed && volume != 1f) usbDirect.reject("USB direct stopped: volume changed")
+                        }
                         a?.volume(volume)
                         save()
                     }
@@ -383,6 +396,7 @@ class PlaybackService : MediaLibraryService() {
         }
         val s = session ?: error("Brak sesji")
         val old = s.player
+        if(usbDirect.armed){old.pause();old.stop();usbDirect.clear()}
         if (networkTarget == null && nextTarget == null && old is ExoPlayer) {
             old.setPreferredAudioDevice(nextUsb)
             usbDevice = nextUsb
@@ -423,6 +437,26 @@ class PlaybackService : MediaLibraryService() {
         }
         clearError()
         save()
+    }
+
+    fun setUsbDirect(enabled:Boolean) {
+        val p=session?.player as? ExoPlayer ?: error("Local player required")
+        val d=usbDevice ?: error("Select a USB DAC first")
+        if(enabled && usbDirect.armed && usbDirect.state!="blocked")return
+        if(!enabled && !usbDirect.armed)return
+        // Explicit opt-in; do not resume playback automatically.
+        p.pause()
+        if(enabled){
+            check(usbDirect.state=="off"){"Disable USB direct before retrying"}
+            usbDirect.arm(d,p.volume)
+        }
+        val pos=maxOf(0,p.currentPosition)
+        val index=maxOf(0,p.currentMediaItemIndex)
+        p.stop()
+        if(!enabled)usbDirect.clear()
+        if(p.mediaItemCount>0){p.seekTo(index,pos);p.prepare()}
+        clearError()
+        revision++
     }
 
     fun setNetworkVolume(value: Float) {
@@ -549,6 +583,7 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         loudness.cancel()
+        usbDirect.clear()
         UsbAudio.manager(this).unregisterAudioDeviceCallback(usbCallback)
         networkCallback?.let { cb ->
             runCatching { getSystemService(android.net.ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
@@ -658,6 +693,8 @@ class PlaybackService : MediaLibraryService() {
                 obj(
                     "name" to (networkTarget?.name ?: usbDevice?.let(UsbAudio::name) ?: "Wyjście systemowe Android"),
                     "usbCapabilities" to usbCapabilities,
+                    "usbDirectState" to if (usbDevice != null) usbDirect.state else null,
+                    "usbDirectRate" to usbDirect.requestedRate,
                     "backend" to
                         (if (networkTarget?.kind == "airplay") "AirPlay · 16 bit / 44,1 kHz"
                         else if (networkTarget?.kind == "dlna") "DLNA · oryginalny plik"

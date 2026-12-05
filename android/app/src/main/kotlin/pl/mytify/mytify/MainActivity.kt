@@ -587,6 +587,7 @@ class MainActivity : FlutterActivity() {
                                         if (args["value"] == true) Player.REPEAT_MODE_ALL
                                         else Player.REPEAT_MODE_OFF
                                 "shuffle" -> p.shuffleModeEnabled = args["value"] == true
+                                "usbDirect" -> PlaybackService.instance?.setUsbDirect(args["enabled"] == true)
                                 "replayGain" -> ReplayGain.set(args["mode"] as? String, applicationContext)
                                 "analyzeLoudness" -> PlaybackService.instance?.analyzeLoudness()
                                 "analyzeAlbumLoudness" -> PlaybackService.instance?.analyzeLoudness((args["ids"] as? List<*>)?.map { it as String } ?: error("Invalid album"))
