@@ -491,6 +491,16 @@ impl Worker {
         let result = (|| {
             let spec = output::select(id, self.test)?;
             let info = spec.info.clone();
+            // Exclusive cannot acquire a device while our shared stream is still open,
+            // nor can shared open while our exclusive handle holds the endpoint.
+            if id.starts_with("exclusive:") || self.settings.device_id.starts_with("exclusive:") {
+                self.output = None;
+                self.feeder = None;
+                self.data.lock().unwrap().output = None;
+                let current = self.signals.active.load(Ordering::Acquire);
+                let position = self.current_position();
+                if current != usize::MAX { self.reset(current, position); }
+            }
             let (feeder, renderer) = render::pipe(info.sample_rate, self.signals.clone());
             let handle = output::open(spec, renderer, self.signals.clone(), self.capture.clone())?;
             self.output = Some(handle);
@@ -499,7 +509,8 @@ impl Worker {
             self.data.lock().unwrap().output = Some(info);
             Ok(())
         })();
-        // On failure the previous output is kept paused; never silently route to a different device.
+        // On failure keep playback paused; exclusive transitions may have released the old device.
+        // Never silently route to a different device.
         if result.is_ok() {
             self.signals.ready.store(false, Ordering::Release);
             self.signals.device_failed.store(false, Ordering::Release);

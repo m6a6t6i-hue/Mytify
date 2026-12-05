@@ -15,5 +15,8 @@ Do not infer lossy encoding from unknown bit depth, and do not claim no resampli
 ## Audio Engine second increment
 Signed PCM conversion is now a separately tested component; shared Windows output accepts I24 in addition to F32/I16/I32. Existing 16-bit dither stays enabled; integer conversion tests exercise exact 16-bit and sampled 24-bit roundtrips without dither. These tests are not proof of bit-perfect hardware output. CPAL 0.18 uses shared WASAPI; exclusive output requires a separate native backend and per-track rate renegotiation. Analysis failures must fail CI, not be swallowed.
 
+## Audio Engine third increment
+Experimental native Windows WASAPI Exclusive output is selectable as a separate entry per physical WASAPI device. It probes stereo PCM24 (32-bit or packed container) and PCM16, opens an exclusive endpoint stream on its own COM thread and reports the negotiated output format. Shared playback stays the default. It uses the device's preferred rate (or supported fallback), not the track rate yet. DSP, volume, and 16-bit dither remain active; this is explicitly NOT bit-perfect. Switching modes can release the prior output; no silent fallback. Requires Windows build and physical DAC/device testing before relying on this path.
+
 ## Gate
 Each phase: automated tests and downloadable Actions artifacts. Final: manual owner acceptance on Android and Windows, regression checks for local playback, network playback, Android Auto, ripping, transfers and library persistence. No release without explicit owner approval. Increment stable version only when preparing approved release. Verify publication and updater paths at merge.

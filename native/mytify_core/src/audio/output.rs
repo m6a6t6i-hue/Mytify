@@ -1,6 +1,8 @@
 use super::render::{Renderer, Signals};
 #[cfg(any(windows, test))]
 mod pcm;
+#[cfg(all(windows, feature = "desktop"))]
+mod exclusive;
 #[cfg(windows)]
 use anyhow::anyhow;
 use anyhow::{bail, Result};
@@ -27,6 +29,8 @@ pub struct OutputInfo {
 pub struct Spec {
     pub info: OutputInfo,
     network: Option<crate::network::Target>,
+    #[cfg(all(windows, feature = "desktop"))]
+    exclusive: Option<(String, exclusive::Format)>,
     #[cfg(windows)]
     device: Option<cpal::Device>,
     #[cfg(windows)]
@@ -34,6 +38,8 @@ pub struct Spec {
 }
 pub struct OutputHandle {
     _network: Option<crate::airplay::Output>,
+    #[cfg(all(windows, feature = "desktop"))]
+    _exclusive: Option<exclusive::Handle>,
     #[cfg(windows)]
     _stream: Option<cpal::Stream>,
     #[cfg(debug_assertions)]
@@ -77,10 +83,13 @@ pub fn devices(test: bool) -> Result<Vec<Device>> {
         use cpal::traits::{DeviceTrait, HostTrait};
         let host = cpal::default_host();
         for d in host.output_devices()? {
-            result.push(Device {
-                id: d.id()?.to_string(),
-                name: d.description()?.name().into(),
-            });
+            let id = d.id()?.to_string();
+            let name = d.description()?.name().to_string();
+            result.push(Device { id: id.clone(), name: name.clone() });
+            #[cfg(feature = "desktop")]
+            if id.starts_with("wasapi:") {
+                result.push(Device { id: format!("exclusive:{id}"), name: format!("{name} · WASAPI Exclusive (test)") });
+            }
         }
         Ok(result)
     }
@@ -107,6 +116,8 @@ pub fn select(id: &str, test: bool) -> Result<Spec> {
                 test_sink: false,
             },
             network: Some(t),
+            #[cfg(all(windows, feature = "desktop"))]
+            exclusive: None,
             #[cfg(windows)]
             device: None,
             #[cfg(windows)]
@@ -123,6 +134,8 @@ pub fn select(id: &str, test: bool) -> Result<Spec> {
         };
         return Ok(Spec {
             network: None,
+            #[cfg(all(windows, feature = "desktop"))]
+            exclusive: None,
             info: OutputInfo {
                 device_id: id.into(),
                 name: "Wyjście testowe — bez dźwięku".into(),
@@ -144,6 +157,21 @@ pub fn select(id: &str, test: bool) -> Result<Spec> {
     {
         use cpal::traits::{DeviceTrait, HostTrait};
         let host = cpal::default_host();
+        #[cfg(feature = "desktop")]
+        if let Some(raw) = id.strip_prefix("exclusive:") {
+            let endpoint = raw.strip_prefix("wasapi:").ok_or_else(|| anyhow!("Invalid WASAPI endpoint"))?;
+            let device = host.device_by_id(&raw.parse::<cpal::DeviceId>()?).ok_or_else(|| anyhow!("WASAPI device unavailable"))?;
+            let preferred = device.default_output_config()?.sample_rate();
+            let format = exclusive::probe(endpoint.to_string(), preferred)?;
+            return Ok(Spec {
+                info: OutputInfo {
+                    device_id: id.into(), name: device.description()?.name().into(),
+                    sample_rate: format.rate, channels: 2, sample_format: format.label(),
+                    backend: "Windows WASAPI Exclusive (experimental)".into(), shared: false, test_sink: false,
+                },
+                network: None, exclusive: Some((endpoint.to_string(), format)), device: None, config: None,
+            });
+        }
         let device = if id == "auto" {
             host.default_output_device()
         } else {
@@ -185,6 +213,8 @@ pub fn select(id: &str, test: bool) -> Result<Spec> {
         };
         Ok(Spec {
             network: None,
+            #[cfg(all(windows, feature = "desktop"))]
+            exclusive: None,
             info,
             device: Some(device),
             config: Some(config),
@@ -202,9 +232,20 @@ pub fn open(
     signals: Arc<Signals>,
     capture: Option<std::path::PathBuf>,
 ) -> Result<OutputHandle> {
+    #[cfg(all(windows, feature = "desktop"))]
+    if let Some((endpoint, format)) = spec.exclusive {
+        return Ok(OutputHandle {
+            _network: None, _exclusive: Some(exclusive::open(endpoint, format, renderer, signals)?),
+            _stream: None,
+            #[cfg(debug_assertions)]
+            _test: None,
+        });
+    }
     if let Some(t) = spec.network {
         return Ok(OutputHandle {
             _network: Some(crate::airplay::open(t, renderer, signals)?),
+            #[cfg(all(windows, feature = "desktop"))]
+            _exclusive: None,
             #[cfg(windows)]
             _stream: None,
             #[cfg(debug_assertions)]
@@ -244,6 +285,8 @@ pub fn open(
         });
         return Ok(OutputHandle {
             _network: None,
+            #[cfg(all(windows, feature = "desktop"))]
+            _exclusive: None,
             #[cfg(windows)]
             _stream: None,
             _test: Some(TestClock {
@@ -321,6 +364,8 @@ pub fn open(
         stream.play()?;
         Ok(OutputHandle {
             _network: None,
+            #[cfg(feature = "desktop")]
+            _exclusive: None,
             _stream: Some(stream),
             #[cfg(debug_assertions)]
             _test: None,
