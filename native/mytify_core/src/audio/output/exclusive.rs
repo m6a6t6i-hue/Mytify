@@ -70,13 +70,16 @@ fn client(endpoint: &str) -> Result<IAudioClient> {
     }
 }
 
-/// Prefer the system device rate for this first increment; the actual stream
-/// format is negotiated explicitly with the endpoint, not inferred from CPAL.
-pub(super) fn probe(endpoint: String, preferred: u32) -> Result<Format> {
+/// Prefer the actual decoded source rate, then the device default and common
+/// alternatives. Each format is checked explicitly against the endpoint.
+pub(super) fn probe(endpoint: String, preferred: u32, default_rate: u32) -> Result<Format> {
     thread::spawn(move || {
         let _com = Com::enter()?;
         let audio = client(&endpoint)?;
-        for rate in [preferred, 48000, 44100, 96000, 88200, 192000, 176400] {
+        let mut seen = Vec::new();
+        for rate in [preferred, default_rate, 48000, 44100, 96000, 88200, 192000, 176400, 384000, 352800] {
+            if !(8000..=384000).contains(&rate) || seen.contains(&rate) { continue; }
+            seen.push(rate);
             for (bits, container) in [(24, 32), (24, 24), (16, 16)] {
                 let f = Format { rate, bits, container };
                 let wave = f.wave();

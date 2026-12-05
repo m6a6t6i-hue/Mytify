@@ -99,7 +99,8 @@ pub fn devices(test: bool) -> Result<Vec<Device>> {
         bail!("Natywne wyjście tej paczki jest dostępne na Windows.")
     }
 }
-pub fn select(id: &str, test: bool) -> Result<Spec> {
+pub fn select(id: &str, test: bool, preferred_rate: Option<u32>) -> Result<Spec> {
+    let _ = preferred_rate;
     if let Some(t) = crate::network::target(id).filter(|t| t.kind == "airplay") {
         if t.auth == 1 {
             bail!("Odbiornik wymaga hasła AirPlay. Wybierz DLNA lub wyłącz hasło na odbiorniku.")
@@ -161,8 +162,8 @@ pub fn select(id: &str, test: bool) -> Result<Spec> {
         if let Some(raw) = id.strip_prefix("exclusive:") {
             let endpoint = raw.strip_prefix("wasapi:").ok_or_else(|| anyhow!("Invalid WASAPI endpoint"))?;
             let device = host.device_by_id(&raw.parse::<cpal::DeviceId>()?).ok_or_else(|| anyhow!("WASAPI device unavailable"))?;
-            let preferred = device.default_output_config()?.sample_rate();
-            let format = exclusive::probe(endpoint.to_string(), preferred)?;
+            let default_rate = device.default_output_config()?.sample_rate();
+            let format = exclusive::probe(endpoint.to_string(), preferred_rate.unwrap_or(default_rate), default_rate)?;
             return Ok(Spec {
                 info: OutputInfo {
                     device_id: id.into(), name: device.description()?.name().into(),

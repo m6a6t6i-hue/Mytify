@@ -487,9 +487,13 @@ impl Worker {
         Ok(())
     }
     fn open_output(&mut self, id: &str) -> Result<()> {
+        self.open_output_rate(id, None)
+    }
+    fn open_output_rate(&mut self, id: &str, preferred_rate: Option<u32>) -> Result<()> {
+        let old_position = self.current_position();
         let was_paused = self.signals.paused.swap(true, Ordering::AcqRel);
         let result = (|| {
-            let spec = output::select(id, self.test)?;
+            let spec = output::select(id, self.test, preferred_rate)?;
             let info = spec.info.clone();
             // Exclusive cannot acquire a device while our shared stream is still open,
             // nor can shared open while our exclusive handle holds the endpoint.
@@ -506,6 +510,7 @@ impl Worker {
             self.output = Some(handle);
             self.feeder = Some(feeder);
             self.rate = info.sample_rate;
+            self.signals.position.store(old_position * self.rate as u64 / 1000, Ordering::Release);
             self.data.lock().unwrap().output = Some(info);
             Ok(())
         })();
@@ -899,16 +904,9 @@ impl Worker {
         if self.terminal_sent || self.feeder.is_none() {
             return Ok(false);
         }
-        let Some(mut block) = self.feeder.as_mut().unwrap().take() else {
-            return Ok(false);
-        };
-        block.len = 0;
-        block.terminal = false;
-        block.epoch = self.signals.epoch.load(Ordering::Acquire);
         if self.source.is_none() && !self.ended {
             if let Some(w) = &self.waiting {
                 if Instant::now() < w.next || w.probing.load(Ordering::Acquire) {
-                    self.feeder.as_mut().unwrap().spare = Some(block);
                     return Ok(false);
                 }
             }
@@ -920,7 +918,16 @@ impl Worker {
                 self.rate,
                 true,
             )? {
-                sequence::Opening::Ready(source) => {
+                sequence::Opening::Ready(mut source) => {
+                    // A fresh sequence has not emitted samples, so the endpoint can be
+                    // reopened without discarding buffered music. Same-rate playback
+                    // and the existing shared/network paths are unchanged.
+                    let native_rate = source.initial_rate();
+                    if self.settings.device_id.starts_with("exclusive:") && native_rate != self.rate {
+                        let id = self.settings.device_id.clone();
+                        self.open_output_rate(&id, Some(native_rate))?;
+                        source = source.with_initial_output_rate(self.rate)?;
+                    }
                     self.source = Some(source);
                     self.waiting = None;
                 }
@@ -935,8 +942,7 @@ impl Worker {
                     let deadline = self.waiting.as_ref().map(|w| w.deadline).unwrap_or(now + Duration::from_secs(15));
                     if now >= deadline {
                         self.waiting = None;
-                        self.feeder.as_mut().unwrap().spare = Some(block);
-                        anyhow::bail!("Serwer z muzyką nie odpowiada ({reason}). Sprawdź, czy NAS jest włączony i w tej samej sieci.");
+                            anyhow::bail!("Serwer z muzyką nie odpowiada ({reason}). Sprawdź, czy NAS jest włączony i w tej samej sieci.");
                     }
                     let probing = Arc::new(std::sync::atomic::AtomicBool::new(true));
                     let flag = probing.clone();
@@ -946,11 +952,16 @@ impl Worker {
                         flag.store(false, Ordering::Release);
                     });
                     self.waiting = Some(Waiting { deadline, next: now + Duration::from_millis(1500), probing });
-                    self.feeder.as_mut().unwrap().spare = Some(block);
                     return Ok(false);
                 }
             }
         }
+        let Some(mut block) = self.feeder.as_mut().unwrap().take() else {
+            return Ok(false);
+        };
+        block.len = 0;
+        block.terminal = false;
+        block.epoch = self.signals.epoch.load(Ordering::Acquire);
         while block.len < BLOCK {
             let next = if let Some(frame) = self.pending_frame.take() {
                 Some(frame)

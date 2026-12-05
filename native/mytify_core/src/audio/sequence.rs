@@ -244,6 +244,23 @@ impl SequenceSource {
             output_rate,
         }))
     }
+    /// The decoded first track, not a filename/tag guess.
+    pub fn initial_rate(&self) -> u32 { self.converter.input.rate }
+
+    /// Rebuild the converter before emitting any frame, keeping the opened
+    /// reader and its first sample. Never renegotiate a prefetched sequence.
+    pub fn with_initial_output_rate(self, output_rate: u32) -> Result<Self> {
+        anyhow::ensure!(self.position == 0 && self.converter.input.native_frames == 0,
+            "Cannot change rate after decoding has advanced");
+        if output_rate == self.output_rate { return Ok(self); }
+        let mut input = self.converter.input;
+        let rate = input.rate;
+        let index = input.plan.order[input.cursor];
+        input.data.lock().unwrap().infos[index].resampled = rate != output_rate;
+        input.output_rate = output_rate;
+        Ok(Self { converter: Converter::new(input, rate, output_rate)?, position: 0, output_rate })
+    }
+
     pub fn next(&mut self) -> Result<Option<TaggedFrame>> {
         loop {
             if let Some(sample) = self.converter.next()? {
@@ -277,7 +294,7 @@ mod tests {
     use super::*;
     use crate::{audio::decoder::AudioSource, catalog::ScanRequest};
     use std::{path::Path, sync::atomic::AtomicBool};
-    fn compare(parts: &[&str], whole: Option<&str>) {
+    fn compare_at_rate(parts: &[&str], whole: Option<&str>, initial_output: u32, output_rate: u32) {
         let src = tempfile::tempdir().unwrap();
         let dest = tempfile::tempdir().unwrap();
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/fixtures/audio");
@@ -311,9 +328,12 @@ mod tests {
             infos: vec![SourceInfo::default(); parts.len()],
             ..Default::default()
         }));
-        let Opening::Ready(mut source) = SequenceSource::open(catalog, data.clone(), 0, 0, 48000, true).unwrap() else {
+        let Opening::Ready(mut source) = SequenceSource::open(catalog, data.clone(), 0, 0, initial_output, true).unwrap() else {
             panic!("the queue did not open")
         };
+        let native_rate = source.initial_rate();
+        source = source.with_initial_output_rate(output_rate).unwrap();
+        assert_eq!(data.lock().unwrap().infos[0].resampled, native_rate != output_rate);
         let mut samples = vec![];
         let mut boundaries = vec![];
         while let Some(frame) = source.next().unwrap() {
@@ -324,7 +344,7 @@ mod tests {
         }
         let mut reference = vec![];
         for name in whole.map(|w| vec![w]).unwrap_or_else(|| parts.to_vec()) {
-            let mut s = AudioSource::open(&fixtures.join(name), 48000, 0).unwrap();
+            let mut s = AudioSource::open(&fixtures.join(name), output_rate, 0).unwrap();
             while let Some(f) = s.next_frame().unwrap() {
                 reference.push(f);
             }
@@ -333,7 +353,12 @@ mod tests {
         assert_eq!(samples, reference, "Boundary changed waveform");
         assert_eq!(boundaries.len(), parts.len());
         assert_eq!(boundaries[0], (0, 0));
-        assert_eq!(boundaries[1], (1, 24000));
+        assert_eq!(boundaries[1], (1, output_rate as usize / 2));
+    }
+    fn compare(parts: &[&str], whole: Option<&str>) { compare_at_rate(parts, whole, 48000, 48000); }
+    #[test]
+    fn initial_rate_switch_preserves_all_samples_and_gapless_same_rate_boundary() {
+        compare_at_rate(&["part-44100-a.wav", "part-44100-b.flac"], Some("whole-44100.wav"), 48000, 44100);
     }
     #[test]
     fn shared_sinc_state_keeps_44100_album_boundary_identical_to_unsplit_file() {
