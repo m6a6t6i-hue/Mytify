@@ -224,11 +224,11 @@ class _AudioSettingsViewState extends State<AudioSettingsView> {
                 child: Text(trMessage(out.error!), style: TextStyle(fontSize: 13.5, color: dangerText)),
               ),
             if (s.output?['usbCapabilities'] case final Map usb)
-              if (usb['bitPerfectFormats'] is List && (usb['bitPerfectFormats'] as List).any((f)=>f is Map && f['encoding']==2 && f['channels']==2))
+              if (usb['bitPerfectFormats'] is List && (usb['bitPerfectFormats'] as List).any((f)=>f is Map && const [2,21,22].contains(f['encoding']) && f['channels']==2))
                 _labelled('USB Direct (experimental)', narrow:narrow, SwitchListTile(
                   contentPadding:EdgeInsets.zero,
                   title:Text(tr('Tryb bit-perfect (eksperymentalny)')),
-                  subtitle:Text(tr('Wymaga PCM16 stereo, 100% głośności Mytify oraz wyłączonego EQ i ReplayGain.')),
+                  subtitle:Text(tr('Wymaga zgodnego PCM stereo 16/24/32 bit, 100% głośności Mytify oraz wyłączonego EQ i ReplayGain.')),
                   value:s.output?['usbDirectState']!='off',
                   onChanged:(v) async {
                     if(v){
@@ -332,7 +332,10 @@ class _AudioSettingsViewState extends State<AudioSettingsView> {
             InfoRow('USB DAC', tr('Preferowane wyjście (routing niezweryfikowany)')),
             if (usb['rates'] is List && (usb['rates'] as List).isNotEmpty)
               InfoRow(tr('Obsługiwane częstotliwości'), (usb['rates'] as List).whereType<num>().map((v)=>sampleRateLabel(v.toInt())).join(' · ')),
-            if (o['usbDirectState'] == 'requested') InfoRow('USB Direct', tr('Preferencja zaakceptowana, routing niezweryfikowany')),
+            if (o['usbDirectState'] == 'requested') ...[
+              InfoRow('USB Direct', o['usbDirectRouteVerified']==true ? tr('Routing DAC potwierdzony przez Android') : tr('Preferencja zaakceptowana, routing niezweryfikowany')),
+              if ((o['usbDirectRate'] as num? ?? 0)>0) InfoRow(tr('Żądany format PCM'), '${sampleRateLabel((o['usbDirectRate'] as num).toInt())} · ${o['usbDirectBits']} bit'),
+            ],
             if (o['usbDirectState'] == 'blocked') InfoRow('USB Direct', tr('Odtwarzanie zablokowane'), color: warningText),
             if (o['usbDirectState'] == 'armed') InfoRow('USB Direct', tr('Oczekiwanie na format PCM')),
             InfoRow('Bit-perfect', usb['bitPerfectFormats'] is List ? ((usb['bitPerfectFormats'] as List).isEmpty ? tr('Brak deklarowanych formatów') : tr('Deklarowana obsługa; bez weryfikacji sprzętowej')) : tr('Nieustalona obsługa')),

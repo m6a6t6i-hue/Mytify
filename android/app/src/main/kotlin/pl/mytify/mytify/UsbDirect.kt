@@ -5,13 +5,15 @@ import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioMixerAttributes
+import android.media.AudioTrack
+import androidx.media3.exoplayer.audio.AudioOutputProvider
 import android.os.Build
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
 
 /** Opt-in platform mixer preference, not a raw USB driver.
- * The initial implementation accepts only exact stereo PCM16 configurations.
+ * Accept only exact stereo integer PCM configurations; never infer precision from float.
  * No fallback to shared mode while armed. No software gain or DSP is permitted.
  */
 @UnstableApi
@@ -24,6 +26,11 @@ internal class UsbDirect(private val context:Context,private val fail:(String)->
     @Volatile private var volume=0f
     @Volatile private var configured=false
     @Volatile private var rate=0
+    @Volatile private var encoding=0
+    @Volatile private var output:AudioTrack?=null
+    @Volatile var routeVerified=false
+        private set
+    val requestedBits get()=bits(encoding)
     val armed get()=device!=null
     val requestedRate get()=rate
     fun volume(value:Float){volume=value}
@@ -33,11 +40,11 @@ internal class UsbDirect(private val context:Context,private val fail:(String)->
         volume=userVolume
         check(compatibleControls()){"Set Mytify volume to 100%, disable EQ and ReplayGain, and use external volume control"}
         clear()
-        device=d;configured=false;rate=0;state="armed"
+        device=d;configured=false;rate=0;encoding=0;output=null;routeVerified=false;state="armed"
     }
     @Synchronized fun clear() {
         val old=device
-        device=null;configured=false;rate=0;state="off"
+        device=null;configured=false;rate=0;encoding=0;output=null;routeVerified=false;state="off"
         if(old!=null && Build.VERSION.SDK_INT>=34)clearPreference(old)
     }
     @android.annotation.TargetApi(34)
@@ -46,35 +53,54 @@ internal class UsbDirect(private val context:Context,private val fail:(String)->
     }
     @Synchronized fun reject(message:String) {
         if(!armed || state=="blocked")return
-        configured=false;state="blocked"
+        configured=false;routeVerified=false;state="blocked"
         fail(message)
     }
     @Synchronized fun configure(format:Format) {
         val d=device ?: return
         if(state=="blocked")return
-        configured=false
+        configured=false;routeVerified=false
         if(!compatibleControls() || !eligible(format.sampleRate,format.channelCount,format.pcmEncoding)){
-            reject("USB direct requires unmodified stereo PCM16 and unity gain")
+            reject("USB direct requires unmodified stereo integer PCM and unity gain")
             return
         }
-        if(Build.VERSION.SDK_INT<34 || !request(d,format.sampleRate)){
+        if(Build.VERSION.SDK_INT<34 || !request(d,format.sampleRate,format.pcmEncoding)){
             reject("USB DAC did not accept the exact PCM mixer format")
             return
         }
-        rate=format.sampleRate;configured=true;state="requested"
+        rate=format.sampleRate;encoding=format.pcmEncoding;configured=true;state="requested"
     }
     @android.annotation.TargetApi(34)
-    private fun request(d:AudioDeviceInfo,rate:Int):Boolean=runCatching {
+    private fun request(d:AudioDeviceInfo,rate:Int,encoding:Int):Boolean=runCatching {
         val manager=UsbAudio.manager(context)
         val match=manager.getSupportedMixerAttributes(d).firstOrNull {
             it.mixerBehavior==AudioMixerAttributes.MIXER_BEHAVIOR_BIT_PERFECT &&
             it.format.sampleRate==rate && it.format.channelCount==2 &&
-            it.format.encoding==AudioFormat.ENCODING_PCM_16BIT &&
+            it.format.encoding==encoding &&
             it.format.channelMask==AudioFormat.CHANNEL_OUT_STEREO
         } ?: return false
         manager.setPreferredMixerAttributes(attributes,d,match) &&
             manager.getPreferredMixerAttributes(attributes,d)==match
     }.getOrDefault(false)
+    /** Final output configuration check, after Media3's internal PCM processors. */
+    @Synchronized fun checkOutput(config:AudioOutputProvider.OutputConfig) {
+        if(!armed)return
+        if(state=="blocked" || !configured || config.isOffload || config.isTunneling || !matches(rate,encoding,config.sampleRate,config.encoding,config.channelMask)){
+            reject("USB direct blocked: Media3 changed the output PCM format")
+            throw AudioOutputProvider.InitializationException(IllegalStateException("USB Direct output format mismatch"))
+        }
+    }
+    fun attach(track:AudioTrack?){output=track;routeVerified=false}
+    /** Poll actual AudioTrack instead of equating requested routing with actual routing. */
+    fun observeRoute():Boolean {
+        if(!armed)return true
+        val track=output ?: return true
+        if(track.state!=AudioTrack.STATE_INITIALIZED){routeVerified=false;return true}
+        val actual=track.routedDevice
+        routeVerified=actual!=null && actual.id==device?.id
+        if(actual!=null && !routeVerified){reject("USB direct blocked: actual output is not the selected DAC");return false}
+        return state!="blocked"
+    }
     /** A configuration accepted by Android is not evidence of physical routing. */
     fun allowBuffer():Boolean {
         if(!armed)return true
@@ -83,9 +109,11 @@ internal class UsbDirect(private val context:Context,private val fail:(String)->
             reject("USB direct stopped: format or audio controls changed")
             return false
         }
-        return true
+        return observeRoute()
     }
     companion object {
-        fun eligible(rate:Int,channels:Int,encoding:Int)=rate in 8000..384000 && channels==2 && encoding==C.ENCODING_PCM_16BIT
+        fun bits(encoding:Int)=when(encoding){C.ENCODING_PCM_16BIT->16;C.ENCODING_PCM_24BIT->24;C.ENCODING_PCM_32BIT->32;else->0}
+        fun eligible(rate:Int,channels:Int,encoding:Int)=rate in 8000..384000 && channels==2 && bits(encoding)!=0
+        fun matches(rate:Int,encoding:Int,actualRate:Int,actualEncoding:Int,mask:Int)=rate==actualRate && encoding==actualEncoding && mask==AudioFormat.CHANNEL_OUT_STEREO && bits(encoding)!=0
     }
 }

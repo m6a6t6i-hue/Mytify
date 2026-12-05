@@ -76,6 +76,7 @@ class PlaybackService : MediaLibraryService() {
     private val networkSaver =
         object : Runnable {
             override fun run() {
+                if(usbDirect.armed)usbDirect.observeRoute()
                 airplay?.let { a ->
                     a.persist()
                     if (a.state() == 3) {
@@ -185,7 +186,10 @@ class PlaybackService : MediaLibraryService() {
                             enableAudioOutputPlaybackParams: Boolean,
                         ): AudioSink? =
                             super.buildAudioSink(context, enableFloatOutput, enableAudioOutputPlaybackParams)
-                                ?.let { EqSink(LevelSink(it).also { sink -> levels = sink }, loudnessCache, usbDirect) }
+                                ?.let {
+                                    it.setAudioOutputProvider(UsbOutputProvider(context,usbDirect))
+                                    EqSink(LevelSink(it).also { sink -> levels = sink }, loudnessCache, usbDirect)
+                                }
                     }
                     .setEnableAudioFloatOutput(true)
             else
@@ -695,6 +699,8 @@ class PlaybackService : MediaLibraryService() {
                     "usbCapabilities" to usbCapabilities,
                     "usbDirectState" to if (usbDevice != null) usbDirect.state else null,
                     "usbDirectRate" to usbDirect.requestedRate,
+                    "usbDirectBits" to usbDirect.requestedBits,
+                    "usbDirectRouteVerified" to usbDirect.routeVerified,
                     "backend" to
                         (if (networkTarget?.kind == "airplay") "AirPlay · 16 bit / 44,1 kHz"
                         else if (networkTarget?.kind == "dlna") "DLNA · oryginalny plik"
