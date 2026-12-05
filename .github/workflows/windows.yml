@@ -9,7 +9,7 @@ on:
         type: boolean
         default: true
 concurrency:
-  group: mytify-windows-publish
+  group: mytify-windows-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   windows:
@@ -42,7 +42,7 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze --no-pub
       - run: flutter test --no-pub
-      - run: flutter build web --release --no-pub --no-web-resources-cdn --no-wasm-dry-run
+      - run: flutter build web --release --no-pub --no-web-resources-cdn --no-wasm-dry-run --dart-define=MYTIFY_TEST_BUILD=${{ github.ref != 'refs/heads/main' }}
         if: github.event_name != 'workflow_dispatch' || inputs.package
       - name: Local SMB share for the network source tests
         shell: pwsh
@@ -126,7 +126,7 @@ jobs:
           path: native/mytify_core/target/release/mytify.exe
   installer:
     needs: windows
-    if: github.event_name != 'workflow_dispatch' || inputs.package
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.package)
     runs-on: ubuntu-latest
     permissions:
       contents: write

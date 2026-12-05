@@ -12,7 +12,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
     
     <application
-        android:label="Mytify"
+        android:label="${mytifyAppLabel}"
         android:appCategory="audio"
         android:allowBackup="false"
         android:usesCleartextTraffic="true"

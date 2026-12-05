@@ -1,0 +1,13 @@
+# Mytify Next — development and release gate
+
+All development on `wip-mytify-next`; do not merge to main, create public releases/tags, push builds-android/builds-windows, or update Myappz before owner acceptance of the complete roadmap. Existing stable release remains available. Test builds via manually dispatched Android/Windows workflows on this branch: Actions artifacts only. Android test package `pl.mytify.app.test`, debug signing, separate app data; updater UI disabled in both test builds. Windows test EXE is portable; close stable Mytify first and launch with `--data-dir` pointing to a separate test directory (and optionally `--port 47174`). Never run against production data. Public repo source and Actions artifacts are not confidential.
+
+## Ordered roadmap
+1. Audio Engine: truthful source/output diagnostics, WASAPI exclusive, native rate negotiation, bit-perfect validation (no DSP/gain/resampling), USB DAC Android, parametric EQ, AutoEQ per device, ReplayGain, gapless, high-precision DSP, crossfeed/dither and DSD/DoP where supported. Preserve default compatible playback.
+2. Lyrics: embedded and sidecar LRC/TXT/TTML, synchronized lyrics, word timing if available, optional LRCLIB, local cache, romanization/translations where available.
+3. Library: folders/path/year/track ordering, multi-key sorting, smart playlists, M3U import/export, filters and stats.
+4. Visual experience: animated art, visualizers, fullscreen, themes; keep current UI and optional sharp-corner theme.
+5. Connectivity: Plex/Jellyfin, optional scrobbling, playlist sync; platform expansion subject to separate feasibility.
+
+## Gate
+Each phase: automated tests and downloadable Actions artifacts. Final: manual owner acceptance on Android and Windows, regression checks for local playback, network playback, Android Auto, ripping, transfers and library persistence. No release without explicit owner approval. Increment stable version only when preparing approved release. Verify publication and updater paths at merge.

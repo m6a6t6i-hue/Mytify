@@ -4,7 +4,7 @@ on:
     branches: [main]
   workflow_dispatch:
 concurrency:
-  group: mytify-android-publish
+  group: mytify-android-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   build:
@@ -14,6 +14,7 @@ jobs:
     env:
       CI: 'true'
       BOT: 'true'
+      MYTIFY_TEST_BUILD: ${{ github.ref != 'refs/heads/main' && '1' || '0' }}
       FLUTTER_SUPPRESS_ANALYTICS: 'true'
       DART_SUPPRESS_ANALYTICS: 'true'
     steps:
@@ -32,10 +33,11 @@ jobs:
       - run: flutter analyze --no-pub
       - run: flutter test --no-pub
       - name: Signing key (secret MYTIFY_KEYSTORE, base64)
+        if: github.ref == 'refs/heads/main'
         env: { KEY: "${{ secrets.MYTIFY_KEYSTORE }}" }
         run: |
           if [ -n "$KEY" ]; then mkdir -p android/.signing && echo "$KEY" | base64 -d > android/.signing/mytify.keystore; echo "Using the key from the secret"; else echo "No secret: the default debug key (the APK will not update an existing install)"; fi
-      - run: flutter build apk --release --target-platform android-arm64 --no-pub
+      - run: flutter build apk --release --target-platform android-arm64 --no-pub --dart-define=MYTIFY_TEST_BUILD=${{ github.ref != 'refs/heads/main' }}
       - name: Local Samba share for the network source tests
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq samba smbclient > /dev/null
@@ -95,6 +97,7 @@ jobs:
           name: Mytify-Android
           path: build/app/outputs/flutter-apk/app-release.apk
       - name: Publish to branch builds-android
+        if: github.ref == 'refs/heads/main'
         shell: bash
         run: |
           mkdir -p publish-out && cp build/app/outputs/flutter-apk/app-release.apk publish-out/
@@ -105,6 +108,7 @@ jobs:
           git add -A && git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "build $GITHUB_SHA"
           git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/$GITHUB_REPOSITORY.git" HEAD:builds-android
       - name: Publish tested APK as a versioned release
+        if: github.ref == 'refs/heads/main'
         env: { GH_TOKEN: "${{ github.token }}" }
         shell: bash
         run: |
