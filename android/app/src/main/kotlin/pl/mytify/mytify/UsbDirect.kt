@@ -110,8 +110,12 @@ internal class UsbDirect(private val context:Context,private val fail:(String)->
     fun observeRoute():Boolean {
         if(!armed)return true
         val track=output ?: return true
-        if(track.state!=AudioTrack.STATE_INITIALIZED){routeVerified=false;return true}
+        if(track.state!=AudioTrack.STATE_INITIALIZED){
+            if(routeVerified){reject("USB direct blocked: confirmed output became unavailable");return false}
+            return true
+        }
         val actual=track.routedDevice
+        if(actual==null && routeVerified){reject("USB direct blocked: confirmed DAC route disappeared");return false}
         routeVerified=actual!=null && actual.id==device?.id
         if(actual!=null && !routeVerified){reject("USB direct blocked: actual output is not the selected DAC");return false}
         return state!="blocked"

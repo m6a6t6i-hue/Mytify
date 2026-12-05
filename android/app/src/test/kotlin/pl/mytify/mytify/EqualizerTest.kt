@@ -71,6 +71,18 @@ class EqualizerTest {
     }
 
     @Test
+    fun changedBandClearsIncompatibleHistory() {
+        val filter=EqFilter(48000,2)
+        Equalizer.set(true,emptyList(),null,ParametricEq(listOf(EqBand("lowPass",100f,0f,4f)),0f))
+        filter.update()
+        repeat(4000){filter.process(1f,0)}
+        Equalizer.set(true,emptyList(),null,ParametricEq(listOf(EqBand("highPass",8000f,0f,0.707f)),0f))
+        filter.update()
+        val fresh=EqFilter(48000,2);fresh.update()
+        repeat(100){assertEquals(fresh.process(.1f,0),filter.process(.1f,0),0f)}
+    }
+
+    @Test
     fun switchingPresetMidBufferKeepsTheSameBuffer() {
         for (start in listOf(false, true)) {
             Equalizer.set(start, List(10) { 6f }, null)

@@ -20,6 +20,18 @@ internal class UsbOutputProvider(context:Context,private val direct:UsbDirect):
         val actual=direct.outputConfig(config)
         val output=super.getAudioOutput(actual)
         direct.attach((output as? AudioTrackAudioOutput)?.audioTrack)
-        return if(direct.armed && Pcm24.canBridge(actual.encoding,config.encoding))Pcm24Bridge(output,direct) else output
+        return if(direct.armed && Pcm24.canBridge(actual.encoding,config.encoding))Pcm24Bridge(output,direct)
+        else if(direct.armed) GuardedUsbOutput(output,direct) else output
     }
+}
+
+/** Check at the final write, including retries, not only decoder buffer admission. */
+@UnstableApi
+internal class GuardedUsbOutput(output:AudioOutput,private val direct:UsbDirect):
+    androidx.media3.exoplayer.audio.ForwardingAudioOutput(output) {
+    override fun write(buffer:java.nio.ByteBuffer,encodedAccessUnitCount:Int,presentationTimeUs:Long):Boolean {
+        if(!direct.armed || !direct.allowBuffer())return false
+        return super.write(buffer,encodedAccessUnitCount,presentationTimeUs)
+    }
+    override fun canReuseAudioOutput(currentConfig:AudioOutputProvider.OutputConfig,newFormat:AudioOutputProvider.FormatConfig,newConfig:AudioOutputProvider.OutputConfig):Boolean=false
 }

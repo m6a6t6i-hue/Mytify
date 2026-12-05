@@ -99,17 +99,19 @@ impl Filter {
         let bands:[Band;MAX_FILTERS]=std::array::from_fn(|i|shared.bands[i].get());
         if shared.version.load(Ordering::Acquire)!=v{return;}
         self.version=v;
-        let mut boost=0f32;let mut any=false;
+        let mut boost=0f32;let mut any=false;let mut upstream_changed=false;
         for (i,b) in bands.iter().copied().enumerate() {
             let on=enabled && b.enabled && (b.hz as f64)<self.rate*0.45 && (!b.kind.gain_filter() || b.db.abs()>0.05);
             if on { self.coef[i]=Biquad::make(b,self.rate); if b.kind.gain_filter(){boost=if parametric{boost+b.db.max(0.0)}else{boost.max(b.db)};} any=true; }
-            if self.on[i]!=on || self.bands[i]!=b {self.z[i]=[[0.0;2];2];}
+            if self.on[i]!=on || (on && self.bands[i]!=b) {upstream_changed=true;}
+            if upstream_changed || !on {self.z[i]=[[0.0;2];2];}
             self.on[i]=on;
         }
         self.bands=bands;
         let db=if enabled && parametric {preamp.min(-boost)} else {-boost};
-        self.preamp=10f64.powf(db as f64/20.0);self.active=any || (enabled && parametric && db<0.0);
+        let next_preamp=10f64.powf(db as f64/20.0);if self.preamp!=next_preamp {self.reset();} self.preamp=next_preamp;self.active=any || (enabled && parametric && db<0.0);
     }
+    pub fn reset(&mut self) {self.z=[[[0.0;2];2];MAX_FILTERS];}
     pub fn is_active(&self)->bool {self.active}
     #[inline] pub fn process(&mut self,sample:[f32;2])->[f32;2] {
         if !self.active{return sample;}

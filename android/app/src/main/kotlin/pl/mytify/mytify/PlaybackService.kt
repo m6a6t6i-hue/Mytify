@@ -457,7 +457,7 @@ class PlaybackService : MediaLibraryService() {
         val next=if(enabled){
             val device=usbDevice ?: error("Select a USB DAC")
             require(android.os.Build.VERSION.SDK_INT>=34)
-            check(networkTarget==null && old.volume==1f && !Equalizer.enabled && ReplayGain.mode==ReplayGainMode.OFF && HeadphoneCrossfeed.mode==0){"PCM32 requires unity volume, EQ and ReplayGain off"}
+            check(networkTarget==null && old.volume==1f && !Equalizer.enabled && ReplayGain.mode==ReplayGainMode.OFF && HeadphoneCrossfeed.mode==0){"PCM32 requires unity volume, EQ, ReplayGain and Crossfeed off"}
             check(!usbDirect.armed){"Disable ordinary USB Direct first"}
             IntegerUsbPlayer(this,catalog,device){message->errorMessage=message;errorSerial++;revision++}
         }else createPlayer(null).also{it.setPreferredAudioDevice(usbDevice)}

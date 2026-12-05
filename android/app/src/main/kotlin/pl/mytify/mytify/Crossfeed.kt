@@ -22,19 +22,22 @@ class CrossfeedFilter(rate: Int) {
     private var lowR = 0.0
     private var mix = 0.0
     private var target = 0.0
-    var left = 0f
+    var leftDouble = 0.0
         private set
-    var right = 0f
+    var rightDouble = 0.0
         private set
+    val left get() = leftDouble.toFloat()
+    val right get() = rightDouble.toFloat()
     val active get() = target != 0.0 || mix != 0.0
     fun set(mode: Int) { target = when(mode) { 1 -> .12; 2 -> .22; 3 -> .32; else -> 0.0 } }
     fun reset() { lowL = 0.0; lowR = 0.0; mix = 0.0 }
-    fun process(l: Float, r: Float) {
-        if (!active) { left=l;right=r;return }
+    fun process(l: Float, r: Float) = processDouble(l.toDouble(), r.toDouble())
+    fun processDouble(l: Double, r: Double) {
+        if (!active) { leftDouble=l;rightDouble=r;return }
         mix += (target-mix).coerceIn(-step,step)
         lowL += a*(l-lowL);lowR += a*(r-lowR)
-        if (mix == 0.0) { lowL=0.0;lowR=0.0;left=l;right=r;return }
-        left = (l*(1.0-mix)+lowR*mix).toFloat()
-        right = (r*(1.0-mix)+lowL*mix).toFloat()
+        if (mix == 0.0) { lowL=0.0;lowR=0.0;leftDouble=l;rightDouble=r;return }
+        leftDouble = l*(1.0-mix)+lowR*mix
+        rightDouble = r*(1.0-mix)+lowL*mix
     }
 }

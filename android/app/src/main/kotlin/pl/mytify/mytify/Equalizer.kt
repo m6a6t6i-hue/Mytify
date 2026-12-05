@@ -87,6 +87,7 @@ class EqFilter(private val rate: Int, private val channels: Int) {
         private set
     private var preamp = 1.0
     private val on = BooleanArray(20)
+    private val previous = arrayOfNulls<EqBand>(20)
     private val c = Array(20) { DoubleArray(5) }
     private val z = Array(20) { Array(max(1, channels)) { DoubleArray(2) } }
 
@@ -101,6 +102,7 @@ class EqFilter(private val rate: Int, private val channels: Int) {
         val bands = advanced?.bands ?: Equalizer.BANDS.mapIndexed { i, f -> EqBand(hz = f, db = gains[i], q = 1.41f) }
         var peak = 0f
         var any = false
+        var upstreamChanged = false
         for (i in 0 until 20) {
             val b = bands.getOrNull(i)
             val gainFilter = b?.kind in listOf("peak", "lowShelf", "highShelf")
@@ -123,19 +125,25 @@ class EqFilter(private val rate: Int, private val channels: Int) {
                 if (gainFilter) peak = if (advanced != null) peak + max(0f,b.db) else max(peak,b.db)
                 any = true
             }
-            if (!use || !on[i]) z[i].forEach { it.fill(0.0) }
+            if (on[i] != use || (use && previous[i] != b)) upstreamChanged = true
+            if (!use || upstreamChanged) z[i].forEach { it.fill(0.0) }
+            previous[i] = b
             on[i] = use
         }
         val attenuation = if (enabled) minOf(advanced?.preampDb ?: 0f, -peak) else 0f
         active = any || attenuation != 0f
-        preamp = 10.0.pow(attenuation / 20.0)
+        val nextPreamp = 10.0.pow(attenuation / 20.0)
+        if (preamp != nextPreamp) reset()
+        preamp = nextPreamp
     }
 
     fun reset() = z.forEach { band -> band.forEach { it.fill(0.0) } }
 
-    fun process(x: Float, ch: Int): Float {
+    fun process(x: Float, ch: Int): Float = processDouble(x.toDouble(), ch).toFloat()
+
+    fun processDouble(x: Double, ch: Int): Double {
         if (!active) return x
-        var y = x.toDouble() * preamp
+        var y = x * preamp
         for (i in 0 until 20) {
             if (!on[i]) continue
             val k = c[i]
@@ -145,7 +153,7 @@ class EqFilter(private val rate: Int, private val channels: Int) {
             s[1] = k[2] * y - k[4] * out
             y = out
         }
-        return y.toFloat()
+        return y
     }
 }
 
@@ -160,7 +168,8 @@ internal class EqSink(sink: AudioSink, private val loudnessCache: LoudnessCache?
     private var channels = 2
     private var filter: EqFilter? = null
     private var crossfeed: CrossfeedFilter? = null
-    private val frame = FloatArray(2)
+    private val frame = DoubleArray(2)
+    private val quantizer = DspPcmQuantizer()
     private var out: ByteBuffer? = null
     private var source: ByteBuffer? = null
     private var sourceStart = 0
@@ -179,7 +188,7 @@ internal class EqSink(sink: AudioSink, private val loudnessCache: LoudnessCache?
         encoding = f.pcmEncoding
         channels = max(1, f.channelCount)
         filter = if (f.sampleRate > 0) EqFilter(f.sampleRate, channels) else null
-        crossfeed = if (f.sampleRate > 0 && channels == 2) CrossfeedFilter(f.sampleRate) else null
+        crossfeed = if (f.sampleRate > 0 && channels == 2 && usbDirect != null) CrossfeedFilter(f.sampleRate) else null
         source = null
         super.configure(audioSinkConfig)
     }
@@ -246,6 +255,15 @@ internal class EqSink(sink: AudioSink, private val loudnessCache: LoudnessCache?
         return done
     }
 
+    private fun writeSample(out: ByteBuffer, y: Double) {
+        when (encoding) {
+            C.ENCODING_PCM_16BIT -> out.putShort(quantizer.quantize(y,16).toShort())
+            C.ENCODING_PCM_24BIT -> Pcm24.put(out, quantizer.quantize(y,24))
+            C.ENCODING_PCM_32BIT -> out.putInt(quantizer.quantize(y,32))
+            else -> out.putFloat(if (y.isFinite()) y.toFloat() else 0f)
+        }
+    }
+
     private fun fill(buffer: ByteBuffer, f: EqFilter, size: Int, factor: Float) {
         val n = buffer.remaining()
         var o = out
@@ -255,55 +273,27 @@ internal class EqSink(sink: AudioSink, private val loudnessCache: LoudnessCache?
         val frames = n / (size * channels)
         var at = b.position()
         val cross = crossfeed
-        if (channels == 2 && cross?.active == true) {
-            for (fr in 0 until frames) {
-                for (ch in 0..1) {
-                    val x = when (encoding) {
-                        C.ENCODING_PCM_16BIT -> b.getShort(at) / 32768f
-                        C.ENCODING_PCM_24BIT -> ((b.get(at).toInt() and 0xff) or ((b.get(at+1).toInt() and 0xff) shl 8) or (b.get(at+2).toInt() shl 16)) / 8388608f
-                        C.ENCODING_PCM_32BIT -> b.getInt(at) / 2147483648f
-                        else -> b.getFloat(at)
-                    }
-                    frame[ch] = f.process(x * factor, ch)
-                    at += size
-                }
-                cross.process(frame[0], frame[1])
-                frame[0]=cross.left;frame[1]=cross.right
-                for (ch in 0..1) {
-                    val y=frame[ch]
-                    when (encoding) {
-                        C.ENCODING_PCM_16BIT -> o.putShort((y*32768.0).coerceIn(-32768.0,32767.0).toInt().toShort())
-                        C.ENCODING_PCM_24BIT -> {
-                            val v=(y*8388608.0).coerceIn(-8388608.0,8388607.0).toInt()
-                            o.put(v.toByte()).put((v shr 8).toByte()).put((v shr 16).toByte())
-                        }
-                        C.ENCODING_PCM_32BIT -> o.putInt((y*2147483648.0).coerceIn(-2147483648.0,2147483647.0).toInt())
-                        else -> o.putFloat(y)
-                    }
-                }
-            }
-        } else {
         for (fr in 0 until frames) {
             for (ch in 0 until channels) {
-                when (encoding) {
-                    C.ENCODING_PCM_16BIT -> {
-                        val y = f.process(b.getShort(at) / 32768f * factor, ch)
-                        o.putShort((y * 32767f).coerceIn(-32768f, 32767f).toInt().toShort())
-                    }
-                    C.ENCODING_PCM_24BIT -> {
-                        val v = (b.get(at).toInt() and 0xff) or ((b.get(at + 1).toInt() and 0xff) shl 8) or (b.get(at + 2).toInt() shl 16)
-                        val y = (f.process(v / 8388608f * factor, ch) * 8388607f).coerceIn(-8388608f, 8388607f).toInt()
-                        o.put(y.toByte()).put((y shr 8).toByte()).put((y shr 16).toByte())
-                    }
-                    C.ENCODING_PCM_32BIT -> {
-                        val y = f.process(b.getInt(at) / 2147483648f * factor, ch).toDouble()
-                        o.putInt((y * 2147483647.0).coerceIn(-2147483648.0, 2147483647.0).toInt())
-                    }
-                    else -> o.putFloat(f.process(b.getFloat(at) * factor, ch))
+                val x = when (encoding) {
+                    C.ENCODING_PCM_16BIT -> b.getShort(at) / 32768.0
+                    C.ENCODING_PCM_24BIT -> ((b.get(at).toInt() and 0xff) or ((b.get(at+1).toInt() and 0xff) shl 8) or (b.get(at+2).toInt() shl 16)) / 8388608.0
+                    C.ENCODING_PCM_32BIT -> b.getInt(at) / 2147483648.0
+                    else -> b.getFloat(at).toDouble()
                 }
+                val y = f.processDouble(x * factor, ch)
                 at += size
+                if (channels == 2) frame[ch] = y else writeSample(o, y)
             }
-        }
+            if (channels == 2) {
+                if (cross?.active == true) {
+                    cross.processDouble(frame[0], frame[1])
+                    frame[0] = cross.leftDouble
+                    frame[1] = cross.rightDouble
+                }
+                writeSample(o, frame[0])
+                writeSample(o, frame[1])
+            }
         }
         // A trailing partial frame (should not happen) passes unchanged.
         while (at < b.limit()) o.put(b.get(at++))

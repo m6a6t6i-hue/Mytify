@@ -180,7 +180,7 @@ impl Renderer {
         }
         let epoch = self.signals.epoch.load(Ordering::Acquire);
         self.purge(epoch);
-        if self.crossfeed_epoch != epoch { self.crossfeed.reset(); self.crossfeed_epoch=epoch; }
+        if self.crossfeed_epoch != epoch { self.crossfeed.reset(); self.eq.reset(); self.crossfeed_epoch=epoch; }
         if self.signals.paused.load(Ordering::Acquire)
             || !self.signals.ready.load(Ordering::Acquire)
             || self.signals.drain_requested.load(Ordering::Acquire) == epoch
