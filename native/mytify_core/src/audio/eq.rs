@@ -88,8 +88,9 @@ impl Biquad {
         Self{b0:b0/a0,b1:b1/a0,b2:b2/a0,a1:a1/a0,a2:a2/a0}
     }
 }
-pub struct Filter {rate:f64,version:u64,active:bool,preamp:f64,coef:[Biquad;MAX_FILTERS],on:[bool;MAX_FILTERS],z:[[[f64;2];2];MAX_FILTERS],bands:[Band;MAX_FILTERS]}
-impl Filter {
+#[derive(Clone)]
+struct FilterCore {rate:f64,version:u64,active:bool,preamp:f64,coef:[Biquad;MAX_FILTERS],on:[bool;MAX_FILTERS],z:[[[f64;2];2];MAX_FILTERS],bands:[Band;MAX_FILTERS]}
+impl FilterCore {
     pub fn new(rate:u32)->Self {Self{rate:rate.max(1) as f64,version:0,active:false,preamp:1.0,coef:[Biquad::default();MAX_FILTERS],on:[false;MAX_FILTERS],z:[[[0.0;2];2];MAX_FILTERS],bands:[Band::default();MAX_FILTERS]}}
     pub fn update(&mut self,shared:&Shared) {
         let v=shared.version.load(Ordering::Acquire); if v==self.version || v%2!=0{return;}
@@ -112,12 +113,43 @@ impl Filter {
         let next_preamp=10f64.powf(db as f64/20.0);if self.preamp!=next_preamp {self.reset();} self.preamp=next_preamp;self.active=any || (enabled && parametric && db<0.0);
     }
     pub fn reset(&mut self) {self.z=[[[0.0;2];2];MAX_FILTERS];}
-    pub fn is_active(&self)->bool {self.active}
+    fn same_response(&self,other:&Self)->bool {
+        self.active==other.active && self.preamp==other.preamp && self.on==other.on &&
+            (0..MAX_FILTERS).all(|i| !self.on[i] || self.bands[i]==other.bands[i])
+    }
     #[inline] pub fn process(&mut self,sample:[f32;2])->[f32;2] {
         if !self.active{return sample;}
         let mut out=[sample[0] as f64*self.preamp,sample[1] as f64*self.preamp];
         for i in 0..MAX_FILTERS {if !self.on[i]{continue;}let c=self.coef[i];for (ch,x) in out.iter_mut().enumerate(){let z=&mut self.z[i][ch];let y=c.b0**x+z[0];z[0]=c.b1**x-c.a1*y+z[1];z[1]=c.b2**x-c.a2*y;*x=y;}}
         [out[0] as f32,out[1] as f32]
+    }
+}
+/// Two independent stable cascades; never interpolate IIR coefficients.
+/// A new edit waits until the current 30 ms transition finishes.
+pub struct Filter { current:FilterCore, previous:Option<FilterCore>, frames:u32, total:u32 }
+impl Filter {
+    pub fn new(rate:u32)->Self {
+        Self{current:FilterCore::new(rate),previous:None,frames:0,total:(rate.saturating_mul(30)/1000).max(1)}
+    }
+    pub fn update(&mut self,shared:&Shared){
+        if self.previous.is_some(){return;}
+        let old=self.current.clone();
+        self.current.update(shared);
+        if old.version!=0 && old.version!=self.current.version && !old.same_response(&self.current){
+            self.previous=Some(old);self.frames=0;
+        }
+    }
+    pub fn reset(&mut self){self.previous=None;self.frames=0;self.current.reset();}
+    pub fn is_active(&self)->bool {self.current.active || self.previous.is_some()}
+    #[inline] pub fn process(&mut self,x:[f32;2])->[f32;2]{
+        let y=self.current.process(x);
+        let Some(old)=self.previous.as_mut() else {return y;};
+        let z=old.process(x);
+        let m=self.frames as f64/self.total as f64;
+        let result=std::array::from_fn(|i|(z[i] as f64*(1.0-m)+y[i] as f64*m) as f32);
+        self.frames+=1;
+        if self.frames>=self.total{self.previous=None;}
+        result
     }
 }
 #[cfg(test)]
@@ -190,6 +222,23 @@ mod tests {
         assert!(tone_gain(&e,5000.0)< -20.0);
         assert!(tone_gain(&e,100.0).abs()<0.2);
         e.enabled=false;assert!(tone_gain(&e,1000.0).abs()<0.01);
+    }
+    #[test]
+    fn live_eq_switch_fades_and_restores_exact_bypass(){
+        let e=Equalizer{enabled:true,gains:vec![0.0;10],parametric:Some(Parametric{bands:vec![],preamp_db:-12.0})};
+        let s=Shared::new(&Equalizer::default());
+        let mut f=Filter::new(48000);
+        f.update(&s);
+        s.set(&e);f.update(&s);
+        let x=[0.5,-0.5];
+        assert_eq!(f.process(x),x);
+        let mut last=0.5;
+        for _ in 0..1440{let y=f.process(x)[0];assert!((last-y).abs()<0.001);last=y;}
+        assert!((f.process(x)[0]-0.1255943).abs()<0.0001);
+        s.set(&Equalizer::default());f.update(&s);
+        assert!(f.is_active());
+        for _ in 0..1440{f.process(x);}
+        assert!(!f.is_active());assert_eq!(f.process(x),x);
     }
     #[test]
     fn clean_clamps_and_pads() {

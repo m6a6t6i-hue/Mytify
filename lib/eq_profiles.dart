@@ -42,7 +42,9 @@ class EqDeviceProfiles {
       final x=a[i],y=b[i];
       if(x is! Map || y is! Map || x['kind']!=y['kind'] ||
           (x['enabled']!=false)!=(y['enabled']!=false) ||
-          !near(x['hz'],y['hz']) || !near(x['db'],y['db']) || !near(x['q'],y['q']))return false;
+          !near(x['hz'],y['hz']) || !near(x['db'],y['db']) || !near(x['q'],y['q'])) {
+        return false;
+      }
     }
     return true;
   }

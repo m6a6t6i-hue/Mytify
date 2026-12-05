@@ -81,8 +81,9 @@ object Equalizer {
 }
 
 /** Fixed-size double-precision biquads; no allocation per PCM frame. */
-class EqFilter(private val rate: Int, private val channels: Int) {
-    private var version = -1L
+private class EqCore(private val rate: Int, private val channels: Int) {
+    var version = -1L
+        private set
     var active = false
         private set
     private var preamp = 1.0
@@ -137,6 +138,19 @@ class EqFilter(private val rate: Int, private val channels: Int) {
         preamp = nextPreamp
     }
 
+    fun copyStateFrom(other: EqCore) {
+        version=other.version;active=other.active;preamp=other.preamp
+        for(i in 0 until 20){
+            on[i]=other.on[i];previous[i]=other.previous[i]
+            other.c[i].copyInto(c[i])
+            for(ch in z[i].indices)other.z[i][ch].copyInto(z[i][ch])
+        }
+    }
+
+    fun sameResponse(other: EqCore): Boolean =
+        active==other.active && preamp==other.preamp && on.contentEquals(other.on) &&
+            (0 until 20).all { !on[it] || previous[it]==other.previous[it] }
+
     fun reset() = z.forEach { band -> band.forEach { it.fill(0.0) } }
 
     fun process(x: Float, ch: Int): Float = processDouble(x.toDouble(), ch).toFloat()
@@ -154,6 +168,31 @@ class EqFilter(private val rate: Int, private val channels: Int) {
             y = out
         }
         return y
+    }
+}
+
+/** Fixed storage for both stable cascades. Advance the blend once per frame. */
+class EqFilter(rate: Int, private val channels: Int) {
+    private val current=EqCore(rate,channels)
+    private val old=EqCore(rate,channels)
+    private val total=max(1,rate*30/1000)
+    private var remaining=0
+    val active get()=current.active || remaining>0
+    fun update(){
+        if(remaining>0 || current.version==Equalizer.version)return
+        old.copyStateFrom(current)
+        current.update()
+        if(old.version>=0 && old.version!=current.version && !old.sameResponse(current))remaining=total
+    }
+    fun reset(){remaining=0;current.reset();old.reset()}
+    fun process(x:Float,ch:Int):Float=processDouble(x.toDouble(),ch).toFloat()
+    fun processDouble(x:Double,ch:Int):Double {
+        val y=current.processDouble(x,ch)
+        if(remaining==0)return y
+        val z=old.processDouble(x,ch)
+        val mix=(total-remaining).toDouble()/total
+        if(ch==channels-1)remaining--
+        return z*(1.0-mix)+y*mix
     }
 }
 

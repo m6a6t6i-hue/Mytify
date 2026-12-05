@@ -67,6 +67,7 @@ class EqualizerTest {
         assertTrue(energy < 0.01)
         Equalizer.set(false, emptyList(), null)
         filter.update()
+        repeat(1440){filter.process(0f,0);filter.process(0f,1)}
         assertEquals(0.123456f, filter.process(0.123456f, 0), 0f)
     }
 
@@ -79,7 +80,27 @@ class EqualizerTest {
         Equalizer.set(true,emptyList(),null,ParametricEq(listOf(EqBand("highPass",8000f,0f,0.707f)),0f))
         filter.update()
         val fresh=EqFilter(48000,2);fresh.update()
-        repeat(100){assertEquals(fresh.process(.1f,0),filter.process(.1f,0),0f)}
+        repeat(1440){fresh.process(.1f,0);fresh.process(.1f,1);filter.process(.1f,0);filter.process(.1f,1)}
+        repeat(100){assertEquals(fresh.process(.1f,0),filter.process(.1f,0),0f);fresh.process(.1f,1);filter.process(.1f,1)}
+    }
+
+    @Test
+    fun livePreampTransitionAndExactBypass(){
+        Equalizer.set(false,emptyList(),null)
+        val f=EqFilter(48000,2);f.update()
+        Equalizer.set(true,emptyList(),null,ParametricEq(emptyList(),-12f));f.update()
+        var last=.5f
+        repeat(1440){
+            val l=f.process(.5f,0);val r=f.process(-.5f,1)
+            assertEquals(l,-r,0f)
+            assertTrue(kotlin.math.abs(last-l)<.001f);last=l
+        }
+        assertEquals(.1255943f,f.process(.5f,0),.0001f);f.process(-.5f,1)
+        Equalizer.set(false,emptyList(),null);f.update()
+        assertTrue(f.active)
+        repeat(1440){f.process(.5f,0);f.process(-.5f,1)}
+        assertTrue(!f.active)
+        assertEquals(.5f,f.process(.5f,0),0f)
     }
 
     @Test
