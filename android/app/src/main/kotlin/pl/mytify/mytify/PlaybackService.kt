@@ -27,6 +27,7 @@ class PlaybackService : MediaLibraryService() {
     private var session: MediaLibrarySession? = null
     private lateinit var carCallback: CarSessionCallback
     private lateinit var catalog: Catalog
+    private lateinit var loudness: LoudnessScan
     private val handler = Handler(Looper.getMainLooper())
     private val saver =
         object : Runnable {
@@ -94,6 +95,7 @@ class PlaybackService : MediaLibraryService() {
         super.onCreate()
         instance = this
         catalog = Catalog(this)
+        loudness = LoudnessScan(applicationContext)
         Equalizer.load(this)
         ReplayGain.load(this)
         Lang.load(this)
@@ -502,7 +504,16 @@ class PlaybackService : MediaLibraryService() {
             stopSelf()
     }
 
+    fun analyzeLoudness(ids: List<String>? = null) {
+        val current = session?.player?.currentMediaItem?.mediaId ?: error("No track selected")
+        val members = ids ?: listOf(current)
+        require(current in members && !current.startsWith("radio:")) { "Invalid album" }
+        loudness.start(members)
+    }
+    fun cancelLoudness() = loudness.cancel()
+
     override fun onDestroy() {
+        loudness.cancel()
         networkCallback?.let { cb ->
             runCatching { getSystemService(android.net.ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
         }
@@ -544,6 +555,8 @@ class PlaybackService : MediaLibraryService() {
             queueVersion++
         }
         val token = if (local) "$queueSession:$queueVersion" else null
+        val ls = loudness.status
+        val relevant = p.currentMediaItem?.mediaId in ls.members
         return obj(
             "available" to true,
             "playing" to p.isPlaying,
@@ -566,6 +579,11 @@ class PlaybackService : MediaLibraryService() {
             "selectedDevice" to (networkTarget?.id ?: "auto"),
             "equalizer" to Equalizer.json(),
             "replayGain" to if (p is DlnaPlayer) null else ReplayGain.mode.wire,
+            "loudnessBusy" to if (p is DlnaPlayer) null else ls.busy,
+            "loudnessAlbum" to (ls.members.size > 1),
+            "loudnessProgress" to if (ls.busy) JSONArray(listOf(ls.done,ls.members.size)) else null,
+            "loudnessResult" to if (relevant) ls.result?.json() else null,
+            "loudnessError" to if (relevant) ls.error else null,
             "radio" to
                 p.currentMediaItem?.takeIf { onAir(p) }?.let { item ->
                     val s = carCallback.library.station(item.mediaId)

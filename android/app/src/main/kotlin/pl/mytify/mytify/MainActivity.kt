@@ -588,6 +588,9 @@ class MainActivity : FlutterActivity() {
                                         else Player.REPEAT_MODE_OFF
                                 "shuffle" -> p.shuffleModeEnabled = args["value"] == true
                                 "replayGain" -> ReplayGain.set(args["mode"] as? String, applicationContext)
+                                "analyzeLoudness" -> PlaybackService.instance?.analyzeLoudness()
+                                "analyzeAlbumLoudness" -> PlaybackService.instance?.analyzeLoudness((args["ids"] as? List<*>)?.map { it as String } ?: error("Invalid album"))
+                                "cancelLoudness" -> PlaybackService.instance?.cancelLoudness()
                                 "equalizer" ->
                                     Equalizer.set(
                                         args["enabled"] == true,
