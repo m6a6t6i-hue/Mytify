@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'audio_models.dart';
+import 'autoeq.dart';
 import 'design.dart';
 import 'equalizer.dart';
 import 'l10n.dart';
@@ -66,6 +67,11 @@ class _EqualizerModePanelState extends State<EqualizerModePanel> {
     final result = await showDialog<double>(context: context, builder: (context) => _PreampDialog(value: preamp));
     if (mounted && result != null) await apply(bands, result, enabled);
   }
+  Future<void> importAutoEq() async {
+    final result=await showDialog<AutoEqProfile>(context:context,builder:(_)=>const _AutoEqDialog());
+    if(!mounted||result==null)return;
+    await apply(result.bands,result.preampDb,false);
+  }
   @override
   Widget build(BuildContext context) {
     final param = advanced != null;
@@ -75,6 +81,7 @@ class _EqualizerModePanelState extends State<EqualizerModePanel> {
         ChoiceChip(label: Text(tr('Graficzny')), selected: !param, onSelected: busy || !param ? null : (_) => mode(false)),
         ChoiceChip(label: Text(tr('Parametryczny')), selected: param, onSelected: busy || param ? null : (_) => mode(true)),
       ]),
+      Align(alignment: Alignment.centerLeft, child: TextButton.icon(icon: const Icon(Icons.download), label: Text(tr('Import AutoEQ')), onPressed: busy ? null : importAutoEq)),
       if (!param) EqualizerPanel(app: widget.app, snapshot: widget.snapshot)
       else ...[
         SwitchListTile(contentPadding: EdgeInsets.zero, title: Text(tr('Korektor')), value: enabled,
@@ -147,4 +154,24 @@ class _PreampDialogState extends State<_PreampDialog> {
       Slider(value:value,min:-60,max:0,divisions:120,onChanged:(v)=>setState(()=>value=v))]),
     actions:[TextButton(onPressed:()=>Navigator.pop(context),child:Text(tr('Anuluj'))),
       FilledButton(onPressed:()=>Navigator.pop(context,value),child:Text(tr('Zastosuj')))]);
+}
+
+class _AutoEqDialog extends StatefulWidget {
+  const _AutoEqDialog();
+  @override State<_AutoEqDialog> createState()=>_AutoEqDialogState();
+}
+class _AutoEqDialogState extends State<_AutoEqDialog> {
+  final controller=TextEditingController();
+  String? error;
+  @override void dispose(){controller.dispose();super.dispose();}
+  @override Widget build(BuildContext context)=>AlertDialog(
+    title:Text(tr('Import AutoEQ')),
+    content:SizedBox(width:560,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+      Text(tr('Wklej profil parametryczny AutoEQ (Equalizer APO). Import zastępuje filtry, ale pozostawia korektor wyłączony.')),
+      const SizedBox(height:12),
+      TextField(controller:controller,minLines:5,maxLines:10,decoration:InputDecoration(hintText:'Preamp: -6.0 dB\nFilter 1: ON PK Fc 100 Hz Gain 3 dB Q 1.0',errorText:error),onChanged:(_){if(error!=null)setState(()=>error=null);}),
+    ]))),
+    actions:[TextButton(onPressed:()=>Navigator.pop(context),child:Text(tr('Anuluj'))),
+      FilledButton(onPressed:(){try{Navigator.pop(context,AutoEqProfile.parse(controller.text));}on FormatException catch(e){setState(()=>error=e.message.toString());}},child:Text(tr('Importuj')))],
+  );
 }

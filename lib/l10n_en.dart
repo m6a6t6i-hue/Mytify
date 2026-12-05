@@ -248,6 +248,8 @@ const enStrings = <String, String>{
   'Koniec kolejki': 'End of queue',
   'Konto na serwerze jest zablokowane albo wygasło.': 'The server account is locked or expired.',
   'Kontynuuj słuchanie': 'Continue listening',
+  'Import AutoEQ': 'Import AutoEQ',
+  'Wklej profil parametryczny AutoEQ (Equalizer APO). Import zastępuje filtry, ale pozostawia korektor wyłączony.': 'Paste an AutoEQ parametric (Equalizer APO) preset. Import replaces the filters but leaves the EQ disabled.',
   'Konwersja częstotliwości': 'Sample rate conversion',
   'Przetwarzanie PCM': 'PCM processing',
   'Bez EQ i regulacji głośności': 'No EQ or software volume adjustment',

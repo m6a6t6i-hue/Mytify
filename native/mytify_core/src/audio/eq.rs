@@ -185,7 +185,7 @@ mod tests {
         assert!((tone_gain(&e,1000.0)+9.0).abs()<0.5);
         let b=&mut e.parametric.as_mut().unwrap().bands[0];
         b.kind=FilterKind::LowPass;b.db=0.0;b.q=0.707;
-        assert!(tone_gain(&e,5000.0)<-20.0);
+        assert!(tone_gain(&e,5000.0)< -20.0);
         assert!(tone_gain(&e,100.0).abs()<0.2);
         e.enabled=false;assert!(tone_gain(&e,1000.0).abs()<0.01);
     }
