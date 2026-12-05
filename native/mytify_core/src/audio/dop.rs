@@ -44,6 +44,14 @@ impl Packer {
         }
         self.odd=!self.odd;
     }
+    /// Conventional balanced DSD idle pattern, not PCM zero. A DAC must
+    /// already be known to support DoP; this pattern does not make PCM safe.
+    pub fn idle(&mut self, container:Container, out:&mut [u8])->Result<()> {
+        let width=container.frame_bytes();
+        ensure!(out.len()%width==0, "DoP idle buffer is not frame aligned");
+        for frame in out.chunks_exact_mut(width){self.frame([[0x69;2];2],container,frame);}
+        Ok(())
+    }
 }
 
 pub struct Dsf<R> {
@@ -158,6 +166,14 @@ mod tests {
         assert_eq!(b,[0x34,0x12,0x05,0x78,0x56,0x05]);
         let mut x=[0;8];p.frame([[0x12,0x34],[0x56,0x78]],Container::LeftAligned32,&mut x);
         assert_eq!(x,[0,0x34,0x12,0xfa,0,0x78,0x56,0xfa]);
+    }
+    #[test]fn idle_keeps_markers_continuous_across_music(){
+        let mut p=Packer::new();let mut b=[0;18];
+        p.idle(Container::Packed24,&mut b[..6]).unwrap();
+        p.frame([[0x12,0x34],[0x56,0x78]],Container::Packed24,&mut b[6..12]);
+        p.idle(Container::Packed24,&mut b[12..]).unwrap();
+        assert_eq!(b,[0x69,0x69,5,0x69,0x69,5,0x34,0x12,0xfa,0x78,0x56,0xfa,0x69,0x69,5,0x69,0x69,5]);
+        assert!(p.idle(Container::Packed24,&mut [0;5]).is_err());
     }
     #[test]fn both_dsf_bit_orders_are_identical(){
         for rate in [2_822_400,5_644_800]{

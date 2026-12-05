@@ -1,6 +1,9 @@
 //! Experimental WASAPI exclusive, timer-driven render stream. COM interfaces
 //! are created and released on their owning thread. No system mixer fallback.
 use super::{pcm, Renderer, Signals};
+// Isolated engineering-only transport. Not reachable from normal playback.
+#[allow(dead_code)]
+pub(super) mod dop_transport;
 use anyhow::{anyhow, bail, Result};
 use std::{
     sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc},
