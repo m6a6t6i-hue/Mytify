@@ -280,6 +280,10 @@ class _AudioSettingsViewState extends State<AudioSettingsView> {
                 if (srcChannels > 0) collectionCount(srcChannels, tr('kanał'), tr('kanały'), tr('kanałów')),
               ].join(' · '),
             ),
+          if (s.selectedDevice.startsWith('exclusive:')) ...[
+            InfoRow(tr('Przetwarzanie PCM'), s.directPcm ? tr('Bez EQ i regulacji głośności') : tr('Bypass nieaktywny')),
+            InfoRow(tr('Bit-perfect'), tr('Niezweryfikowane sprzętowo')),
+          ],
           if (android && kind == DeviceKind.local && srcRate > 0)
             InfoRow(tr('Konwersja częstotliwości'), tr('Nieustalona (mikser Androida)'))
           else if (src?['resampled'] == true)

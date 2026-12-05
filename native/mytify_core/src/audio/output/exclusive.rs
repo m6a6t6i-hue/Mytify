@@ -158,12 +158,12 @@ fn run(endpoint: &str, format: Format, mut renderer: Renderer, stop: &AtomicBool
                 let count = frames.saturating_sub(padding);
                 if count > 0 {
                     let samples = &mut scratch[..count as usize * 2];
-                    renderer.render(samples, 2);
+                    let direct = renderer.render_exclusive(samples);
                     let ptr = render.GetBuffer(count)?;
                     let out = std::slice::from_raw_parts_mut(ptr, samples.len() * bytes);
                     for (dst, sample) in out.chunks_exact_mut(bytes).zip(samples.iter()) {
                         let value = pcm::quantize(*sample, u32::from(format.bits),
-                            if format.bits == 16 { Some(&mut dither) } else { None });
+                            if format.bits == 16 && !(direct && pcm::exactly_representable(*sample, 16)) { Some(&mut dither) } else { None });
                         let packed = (value << (format.container - format.bits)).to_le_bytes();
                         dst.copy_from_slice(&packed[..bytes]);
                     }

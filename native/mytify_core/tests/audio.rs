@@ -191,6 +191,28 @@ fn pcm_and_flac_boundary_has_no_inserted_samples_or_callback_allocations() {
     assert_eq!(signals.active.load(Ordering::Acquire), 1);
 }
 #[test]
+fn exclusive_direct_pcm_keeps_samples_exact_and_never_forces_volume() {
+    let sig = Arc::new(Signals::new(100.0));
+    let (mut feeder, mut renderer) = pipe(48000, sig.clone());
+    let mut block = feeder.take().unwrap();
+    block.len = BLOCK;
+    block.epoch = 1;
+    let sample = [1234567.0 / 8388608.0, -7654321.0 / 8388608.0];
+    block.samples.fill(sample);
+    feeder.send(block);
+    sig.ready.store(true, Ordering::Release);
+    sig.paused.store(false, Ordering::Release);
+    let mut output = [0.0f32; 32];
+    assert!(renderer.render_exclusive(&mut output));
+    assert!(output.chunks_exact(2).all(|s| s == sample.as_slice()));
+    assert!(sig.direct_pcm.load(Ordering::Acquire));
+    sig.gain.store(0.25f32.to_bits(), Ordering::Release);
+    assert!(!renderer.render_exclusive(&mut output));
+    assert!(!sig.direct_pcm.load(Ordering::Acquire));
+    assert_eq!(sig.gain.load(Ordering::Acquire), 0.25f32.to_bits());
+}
+
+#[test]
 fn pause_keeps_buffer_and_seek_generation_discards_stale_audio() {
     let sig = Arc::new(Signals::new(100.0));
     let (mut feeder, mut renderer) = pipe(48000, sig.clone());

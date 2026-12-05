@@ -45,7 +45,7 @@ bool isPhoneOutput = false;
     DeviceKind.airplay => 'AirPlay',
     DeviceKind.dlna => d.name.toLowerCase().contains('yamaha') ? tr('MusicCast') : 'DLNA',
     DeviceKind.test => tr('Bez dźwięku'),
-    DeviceKind.local => null,
+    DeviceKind.local => d.id.startsWith('exclusive:') ? 'WASAPI Exclusive' : null,
   };
   return (parts.first.trim(), kind);
 }

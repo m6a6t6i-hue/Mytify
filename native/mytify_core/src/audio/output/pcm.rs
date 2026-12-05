@@ -34,6 +34,15 @@ pub(super) fn quantize(sample: f32, bits: u32, dither: Option<&mut Tpdf>) -> i32
         .clamp(-scale, scale - 1.0) as i32
 }
 
+/// Whether integer PCM can carry this normalized sample unchanged. In direct
+/// mode only these samples may skip the ordinary 16-bit dither.
+pub(super) fn exactly_representable(sample: f32, bits: u32) -> bool {
+    if !sample.is_finite() { return false; }
+    let scale = (1u64 << (bits - 1)) as f64;
+    let scaled = sample as f64 * scale;
+    scaled >= -scale && scaled < scale && scaled.fract() == 0.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -62,6 +71,16 @@ mod tests {
             assert_eq!(quantize(f32::NAN, bits, None), 0);
             assert_eq!(quantize(f32::INFINITY, bits, None), 0);
         }
+    }
+
+    #[test]
+    fn representability_distinguishes_16_and_24bit_samples() {
+        assert!(exactly_representable(-1.0, 16));
+        assert!(exactly_representable(32767.0 / 32768.0, 16));
+        assert!(!exactly_representable(1.0, 16));
+        assert!(!exactly_representable(1.0 / 8388608.0, 16));
+        assert!(exactly_representable(1.0 / 8388608.0, 24));
+        assert!(!exactly_representable(f32::NAN, 24));
     }
 
     #[test]

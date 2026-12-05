@@ -126,6 +126,8 @@ impl Filter {
         // Boosts would clip at full scale: lower the input by the largest boost.
         self.preamp = 10f32.powf(-peak / 20.0);
     }
+    pub fn is_active(&self) -> bool { self.active }
+
     #[inline]
     pub fn process(&mut self, sample: [f32; 2]) -> [f32; 2] {
         if !self.active {

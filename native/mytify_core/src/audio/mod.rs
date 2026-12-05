@@ -118,6 +118,7 @@ pub struct State {
     pub error_serial: u64,
     pub underrun_frames: u64,
     pub rendered_frames: u64,
+    pub direct_pcm: bool,
     pub revision: u64,
     pub equalizer: eq::Equalizer,
     pub radio: Option<RadioState>,
@@ -322,6 +323,7 @@ impl Player {
             error_serial: data.error_serial,
             underrun_frames: self.signals.underrun_frames.load(Ordering::Relaxed),
             rendered_frames: self.signals.rendered_frames.load(Ordering::Relaxed),
+            direct_pcm: data.selected_device.starts_with("exclusive:") && self.signals.direct_pcm.load(Ordering::Acquire) && !self.signals.paused.load(Ordering::Acquire) && self.signals.ready.load(Ordering::Acquire),
             revision: data.revision,
             equalizer: data.equalizer.clone(),
             radio: data.radio.as_ref().map(|r| {
@@ -464,6 +466,7 @@ impl Worker {
     }
     fn reset(&mut self, index: usize, ms: u64) {
         self.signals.ready.store(false, Ordering::Release);
+        self.signals.direct_pcm.store(false, Ordering::Release);
         self.signals.completed.store(false, Ordering::Release);
         self.signals.epoch.fetch_add(1, Ordering::AcqRel);
         self.signals.active.store(index, Ordering::Release);
@@ -505,6 +508,8 @@ impl Worker {
                 let position = self.current_position();
                 if current != usize::MAX { self.reset(current, position); }
             }
+            self.signals.direct_pcm.store(false, Ordering::Release);
+            self.signals.ready.store(false, Ordering::Release);
             let (feeder, renderer) = render::pipe(info.sample_rate, self.signals.clone());
             let handle = output::open(spec, renderer, self.signals.clone(), self.capture.clone())?;
             self.output = Some(handle);

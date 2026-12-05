@@ -39,6 +39,8 @@ pub struct Signals {
     pub underrun_frames: AtomicU64,
     pub rendered_frames: AtomicU64,
     pub device_failed: AtomicBool,
+    /// True only after an exclusive callback emitted frames with unity gain and no EQ.
+    pub direct_pcm: AtomicBool,
     /// Ring of rendered mono samples (f32 bits, before volume) and the count written so far.
     pub scope: Box<[AtomicU32]>,
     pub scope_head: AtomicU64,
@@ -57,6 +59,7 @@ impl Signals {
             underrun_frames: AtomicU64::new(0),
             rendered_frames: AtomicU64::new(0),
             device_failed: AtomicBool::new(false),
+            direct_pcm: AtomicBool::new(false),
             scope: (0..SCOPE).map(|_| AtomicU32::new(0)).collect(),
             scope_head: AtomicU64::new(0),
             eq: eq::Shared::new(&eq::Equalizer::default()),
@@ -141,19 +144,31 @@ impl Renderer {
         }
     }
     pub fn render(&mut self, output: &mut [f32], channels: usize) {
+        self.render_inner(output, channels, false);
+    }
+
+    /// Returns true only for an exclusive block rendered without gain, EQ or clipping.
+    /// Never changes the user's requested volume to make the direct path possible.
+    pub fn render_exclusive(&mut self, output: &mut [f32]) -> bool {
+        self.render_inner(output, 2, true)
+    }
+
+    fn render_inner(&mut self, output: &mut [f32], channels: usize, exclusive: bool) -> bool {
         output.fill(0.0);
         if channels == 0 {
-            return;
+            return false;
         }
         let epoch = self.signals.epoch.load(Ordering::Acquire);
         self.purge(epoch);
         if self.signals.paused.load(Ordering::Acquire)
             || !self.signals.ready.load(Ordering::Acquire)
         {
-            return;
+            if exclusive { self.signals.direct_pcm.store(false, Ordering::Release); }
+            return false;
         }
         let gain = f32::from_bits(self.signals.gain.load(Ordering::Relaxed));
         self.eq.update(&self.signals.eq);
+        let direct = exclusive && channels == 2 && gain == 1.0 && self.gain == 1.0 && !self.eq.is_active();
         let mut last = None;
         let mut rendered = 0;
         let mut head = self.signals.scope_head.load(Ordering::Relaxed);
@@ -188,13 +203,15 @@ impl Renderer {
                     self.recycle(old);
                     break;
                 }
-                let sample = self.eq.process(block.samples[self.offset]);
+                let sample = if direct { block.samples[self.offset] } else { self.eq.process(block.samples[self.offset]) };
                 self.signals.scope[(head as usize) & (SCOPE - 1)]
                     .store(((sample[0] + sample[1]) * 0.5).to_bits(), Ordering::Relaxed);
                 head += 1;
                 self.gain += (gain - self.gain).clamp(-self.step, self.step);
                 let gain = self.gain;
-                if channels == 1 {
+                if direct {
+                    target.copy_from_slice(&sample);
+                } else if channels == 1 {
                     target[0] = ((sample[0] + sample[1]) * 0.5 * gain).clamp(-1.0, 1.0);
                 } else {
                     target[0] = (sample[0] * gain).clamp(-1.0, 1.0);
@@ -217,5 +234,7 @@ impl Renderer {
         self.signals
             .rendered_frames
             .fetch_add(rendered, Ordering::Relaxed);
+        if exclusive { self.signals.direct_pcm.store(direct && rendered > 0, Ordering::Release); }
+        direct && rendered > 0
     }
 }
