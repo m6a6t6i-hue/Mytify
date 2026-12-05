@@ -9,7 +9,7 @@ import androidx.media3.common.util.UnstableApi
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 
-/** Opt-in WAV32 player for the existing MediaLibrarySession.
+/** Opt-in WAV32/FLAC32 player for the existing MediaLibrarySession.
  * No silent conversion/fallback, no automatic switch to regular output.
  * All playlist state lives on the main looper; the session owns its audio worker.
  */
@@ -75,8 +75,8 @@ internal class IntegerUsbPlayer(
         try{
             check(volume==1f && !Equalizer.enabled && ReplayGain.mode==ReplayGainMode.OFF){"PCM32 requires unity volume and DSP off"}
             val item=items[index].mediaItem
-            check(!item.mediaId.startsWith("radio:")){"PCM32 mode supports local integer WAV only"}
-            val uri=item.localConfiguration?.uri ?: error("No local WAV URI")
+            check(!item.mediaId.startsWith("radio:")){"PCM32 mode supports local integer WAV or FLAC only"}
+            val uri=item.localConfiguration?.uri ?: error("No local PCM32 URI")
             pcm.start(uri,device,position,consented=true)
             started=true;prepared=true;ended=false;failure=null
         }catch(e:Exception){fail(e.message ?: "PCM32 open failed")}
@@ -97,7 +97,7 @@ internal class IntegerUsbPlayer(
     }
     private fun itemData(item:MediaItem):MediaItemData{
         // Metadata may not include duration on every source; the native status
-        // supplies the exact decoded duration once a WAV has opened.
+        // supplies the exact decoded duration once a PCM32 source has opened.
         val duration=runCatching{catalog.track(item.mediaId).optLong("durationMs")}.getOrDefault(0L)
         return MediaItemData.Builder(java.util.UUID.randomUUID().toString())
             .setMediaItem(item).setIsSeekable(!item.mediaId.startsWith("radio:"))

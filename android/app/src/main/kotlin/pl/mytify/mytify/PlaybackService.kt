@@ -732,7 +732,7 @@ class PlaybackService : MediaLibraryService() {
                     "backend" to
                         (if (networkTarget?.kind == "airplay") "AirPlay · 16 bit / 44,1 kHz"
                         else if (networkTarget?.kind == "dlna") "DLNA · oryginalny plik"
-                        else if (p is IntegerUsbPlayer) "Native WAV32 / AudioTrack · experimental"
+                        else if (p is IntegerUsbPlayer) "Native WAV32 / FLAC32 / AudioTrack · experimental"
                         else if (usbDevice != null) "Media3 / AudioTrack · USB preferred route"
                         else "Media3 / AudioTrack"),
                     "sampleRate" to (if (airplay != null) 44100 else (p as? IntegerUsbPlayer)?.pcmStatus?.rate ?: 0),

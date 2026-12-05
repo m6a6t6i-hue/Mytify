@@ -244,10 +244,10 @@ class _AudioSettingsViewState extends State<AudioSettingsView> {
                   },
                 )),
             if (s.output?['usbPcm32']==true || (s.output?['usbCapabilities'] is Map && ((s.output!['usbCapabilities'] as Map)['bitPerfectFormats'] as List?)?.any((f)=>f is Map && f['encoding']==22 && f['channels']==2)==true))
-              _labelled('Native PCM32 (WAV)', narrow:narrow, SwitchListTile(
+              _labelled('Native PCM32 (WAV / FLAC)', narrow:narrow, SwitchListTile(
                 contentPadding:EdgeInsets.zero,
                 title:Text(tr('Natywne PCM32 (eksperymentalne)')),
-                subtitle:Text(tr('Tylko lokalne pliki WAV32 stereo. Sterowanie głośnością na DAC-u.')),
+                subtitle:Text(tr('Tylko lokalne pliki WAV32 i FLAC32 stereo. Sterowanie głośnością na DAC-u.')),
                 value:s.output?['usbPcm32']==true,
                 onChanged:(v) async {
                   if(v){

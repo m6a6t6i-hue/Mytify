@@ -38,7 +38,7 @@ internal class IntegerUsbSession(context:Context) {
         check(Build.VERSION.SDK_INT>=34){"Requires Android 14"}
         check(consented){"External volume consent is required"}
         check(job==null){"PCM32 session already active"}
-        require(uri.scheme=="content" || uri.scheme=="file"){"Local WAV required"}
+        require(uri.scheme=="content" || uri.scheme=="file"){"Local PCM32 WAV or FLAC required"}
         require(startPositionMs>=0)
         check(UsbAudio.isUsb(device.type) && device.isSink)
         check(!Equalizer.enabled && ReplayGain.mode==ReplayGainMode.OFF){"Disable EQ and ReplayGain"}
@@ -61,9 +61,7 @@ internal class IntegerUsbSession(context:Context) {
         var failure:String?=null
         try{
             checkActive(j)
-            val stream=app.contentResolver.openInputStream(uri) ?: error("Cannot open WAV")
-            stream.use { input ->
-                IntegerPcm32.open(input).use { source ->
+            Pcm32Source.open(app,uri).use { source ->
                     val startFrame=(startPositionMs.coerceAtMost(source.frames*1000/source.rate)*source.rate/1000).coerceIn(0,source.frames)
                     source.skipFrames(startFrame)
                     status=Status("opening",source.rate,startFrame,source.frames)
@@ -107,8 +105,9 @@ internal class IntegerUsbSession(context:Context) {
                         }
                     }
                     status=Status("completed",source.rate,source.frames,source.frames)
-                }
             }
+        }catch(e:LinkageError){
+            failure="Native FLAC32 decoder unavailable: "+(e.message ?: "")
         }catch(e:Exception){
             failure=if(j.cancelled.get())j.reason else e.message ?: "PCM32 session failed"
         }finally{

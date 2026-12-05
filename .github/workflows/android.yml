@@ -29,6 +29,11 @@ jobs:
           channel: stable
       - name: Install CMake 3.31.6 for the native AirPlay module
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "cmake;3.31.6" > /dev/null
+      - name: Native FLAC32 round-trip and seek tests
+        run: |
+          cmake -S native/flac32 -B "$RUNNER_TEMP/mytify-flac32" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/mytify-flac32" --parallel 2 --target mytify_flac32_test
+          ctest --test-dir "$RUNNER_TEMP/mytify-flac32" --output-on-failure
       - run: flutter pub get
       - run: flutter analyze --no-pub
       - run: flutter test --no-pub

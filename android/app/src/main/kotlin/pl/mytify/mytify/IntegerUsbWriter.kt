@@ -68,7 +68,7 @@ internal class IntegerUsbWriter private constructor(
         }
     }
 
-    fun stream(source:IntegerPcm32,pause:AtomicBoolean,verify:()->Unit,onFrames:(Long)->Unit){
+    fun stream(source:Pcm32Source,pause:AtomicBoolean,verify:()->Unit,onFrames:(Long)->Unit){
         check(track.state==AudioTrack.STATE_INITIALIZED)
         check(track.sampleRate==source.rate && track.audioFormat==AudioFormat.ENCODING_PCM_32BIT && track.channelCount==2)
         val buffer=ByteBuffer.allocateDirect(65536).order(ByteOrder.LITTLE_ENDIAN)

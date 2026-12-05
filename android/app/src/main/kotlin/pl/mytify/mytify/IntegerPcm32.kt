@@ -11,13 +11,13 @@ import java.nio.ByteOrder
  */
 internal class IntegerPcm32 private constructor(
     private val input:InputStream,
-    val rate:Int,
-    val frames:Long,
-):AutoCloseable {
+    override val rate:Int,
+    override val frames:Long,
+):Pcm32Source {
     private val scratch=ByteArray(65536)
     private var remaining=frames*8
-    val remainingFrames get()=remaining/8
-    fun read(target:ByteBuffer):Int {
+    override val remainingFrames get()=remaining/8
+    override fun read(target:ByteBuffer):Int {
         val count=minOf(remaining,(target.remaining()/8*8).toLong()).toInt()
         if(count==0)return 0
         var left=count
@@ -29,7 +29,7 @@ internal class IntegerPcm32 private constructor(
         }
         return count
     }
-    fun skipFrames(count:Long){
+    override fun skipFrames(count:Long){
         require(count in 0..remainingFrames)
         skipExact(input,count*8)
         remaining-=count*8
