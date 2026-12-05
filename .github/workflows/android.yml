@@ -4,7 +4,7 @@ on:
     branches: [main]
   workflow_dispatch:
 concurrency:
-  group: mytify-android-${{ github.ref }}
+  group: ${{ github.ref == 'refs/heads/main' && 'mytify-android-publish' || format('mytify-android-{0}', github.ref) }}
   cancel-in-progress: false
 jobs:
   build:

@@ -276,11 +276,14 @@ class _AudioSettingsViewState extends State<AudioSettingsView> {
               tr('Źródło'),
               [
                 sampleRateLabel(srcRate),
-                bits > 0 ? tr('{0} bit', [bits]) : tr('kodek stratny'),
+                bits > 0 ? tr('{0} bit', [bits]) : tr('Nieustalona głębia bitowa'),
                 if (srcChannels > 0) collectionCount(srcChannels, tr('kanał'), tr('kanały'), tr('kanałów')),
               ].join(' · '),
             ),
-          if (src?['resampled'] == true) InfoRow(tr('Konwersja częstotliwości'), tr('Tak, filtr sinc')),
+          if (android && kind == DeviceKind.local && srcRate > 0)
+            InfoRow(tr('Konwersja częstotliwości'), tr('Nieustalona (mikser Androida)'))
+          else if (src?['resampled'] == true)
+            InfoRow(tr('Konwersja częstotliwości'), tr('Tak, filtr sinc')),
         ],
         if (!android && s.available) InfoRow(tr('Niedobory bufora'), tr('{0} próbek od uruchomienia', [s.underrunFrames])),
         if (s.error != null) InfoRow(tr('Ostatni błąd'), s.error!),

@@ -594,7 +594,8 @@ class PlaybackService : MediaLibraryService() {
                         "sampleRate" to it.sampleRate,
                         "bitDepth" to 0,
                         "channels" to it.channelCount,
-                        "resampled" to false,
+                        // Android may resample in the system mixer; Media3 source format does not prove output rate.
+                        "resampled" to null,
                     )
                 },
             "output" to

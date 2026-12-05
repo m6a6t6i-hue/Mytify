@@ -243,6 +243,8 @@ const enStrings = <String, String>{
   'Konto na serwerze jest zablokowane albo wygasło.': 'The server account is locked or expired.',
   'Kontynuuj słuchanie': 'Continue listening',
   'Konwersja częstotliwości': 'Sample rate conversion',
+  'Nieustalona głębia bitowa': 'Unknown bit depth',
+  'Nieustalona (mikser Androida)': 'Unknown (Android mixer)',
   'Kopia MP3 192 kb/s na telefon': 'MP3 192 kb/s copy for the phone',
   'Kopie offline, kolejka pobierania, zajęte miejsce': 'Offline copies, download queue, used space',
   'Kopiuj dane parowania': 'Copy pairing data',

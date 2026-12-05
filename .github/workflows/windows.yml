@@ -9,7 +9,7 @@ on:
         type: boolean
         default: true
 concurrency:
-  group: mytify-windows-${{ github.ref }}
+  group: ${{ github.ref == 'refs/heads/main' && 'mytify-windows-publish' || format('mytify-windows-{0}', github.ref) }}
   cancel-in-progress: false
 jobs:
   windows:
@@ -119,6 +119,7 @@ jobs:
         env:
           # Static CRT: runs without the Visual C++ redistributable installed.
           RUSTFLAGS: -C target-feature=+crt-static
+          MYTIFY_TEST_BUILD: ${{ github.ref != 'refs/heads/main' && '1' || '0' }}
       - uses: actions/upload-artifact@v4
         if: github.event_name != 'workflow_dispatch' || inputs.package
         with:
