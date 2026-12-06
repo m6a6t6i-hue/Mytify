@@ -20,6 +20,16 @@ void main(){
     expect(d.lines.first.words.map((w)=>w.ms),[1000,1500]);
     expect(d.lines.last.words.map((w)=>w.ms),[10000,10500]);
   });
+  test('TTML relative line and word clock',(){
+    final d=LyricsDocument.parse('<tt xmlns="http://www.w3.org/ns/ttml"><body begin="1s"><div><p begin="2s"><span begin="0ms">Hello </span><span begin="500ms">world</span></p><p begin="00:00:05.250">Next &amp; last</p></div></body></tt>');
+    expect(d.lines.map((l)=>l.ms),[3000,6250]);
+    expect(d.lines.first.words.map((w)=>w.ms),[3000,3500]);
+    expect(d.lines.last.text,'Next & last');
+  });
+  test('TTML invalid or unsupported time bases are rejected',(){
+    expect(()=>LyricsDocument.parse('<!DOCTYPE tt SYSTEM "https://example.invalid/x"><tt/>'),throwsFormatException);
+    expect(()=>LyricsDocument.parse('<tt><body><p begin="30f">Hello</p></body></tt>'),throwsFormatException);
+  });
   test('oversized input rejected',(){
     expect(()=>LyricsDocument.parse(List.filled(LyricsDocument.maxLength+1,'a').join()),throwsFormatException);
   });

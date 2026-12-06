@@ -873,7 +873,7 @@ impl Catalog {
             let path=PathBuf::from(raw);
             let Ok(path)=fs::canonicalize(&path).map(|p| if path_key(&p)==path_key(&path){p}else{PathBuf::new()}) else{continue};
             if !path.is_file(){continue;}
-            for ext in ["lrc","txt"]{
+            for ext in ["ttml","lrc","txt"]{
                 let sibling=path.with_extension(ext);
                 let Ok(real)=fs::canonicalize(&sibling) else{continue};
                 if path_key(&real)!=path_key(&sibling) || !real.is_file(){continue;}

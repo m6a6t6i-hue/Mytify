@@ -27,7 +27,7 @@ internal object LocalLyrics {
         val siblings=mutableMapOf<String,Uri>()
         if(uri.scheme=="file"){
             val audio=File(uri.path ?: return null)
-            for(ext in listOf("lrc","txt")){
+            for(ext in listOf("ttml","lrc","txt")){
                 val file=File(audio.parentFile,audio.nameWithoutExtension+"."+ext)
                 if(file.isFile && file.canonicalFile==file.absoluteFile)siblings[ext]=Uri.fromFile(file)
             }
@@ -44,7 +44,7 @@ internal object LocalLyrics {
                     var seen=0
                     while(c.moveToNext() && seen++<10000){
                         val child=c.getString(0);val label=c.getString(1)
-                        for(ext in listOf("lrc","txt")){
+                        for(ext in listOf("ttml","lrc","txt")){
                             if(label==name+"."+ext && child.startsWith(parent.trimEnd('/')+(if(parent.endsWith(":"))"" else "/"))){
                                 siblings[ext]=DC.buildDocumentUriUsingTree(uri,child)
                             }
@@ -53,7 +53,7 @@ internal object LocalLyrics {
                 }
             }
         }
-        for(ext in listOf("lrc","txt")){
+        for(ext in listOf("ttml","lrc","txt")){
             val side=siblings[ext] ?: continue
             val s=runCatching { resolver.openInputStream(side)?.use { text(readLimited(it,LIMIT)) } }.getOrNull()
             if(s!=null)return obj("text" to s,"source" to ext)

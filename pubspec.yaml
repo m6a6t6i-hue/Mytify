@@ -10,6 +10,7 @@ dependencies:
   path: 1.9.1
   material_ui: 1.11.1
   shared_preferences: ^2.3.3
+  xml: 6.6.1
 dev_dependencies:
   flutter_test:
     sdk: flutter

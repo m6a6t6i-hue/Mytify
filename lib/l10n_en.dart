@@ -1,5 +1,12 @@
 // English UI texts keyed by the Polish source text (generated from tools/en_strings.tsv).
 const enStrings = <String, String>{
+  'Wklej tekst, LRC lub TTML': 'Paste lyrics, LRC or TTML',
+  'Szukaj w LRCLIB': 'Find on LRCLIB',
+  'Do LRCLIB zostanie wysłany tytuł, wykonawca, album i długość utworu. Plik audio pozostaje na urządzeniu.': 'The title, artist, album and track duration are sent to LRCLIB. The audio file stays on your device.',
+  'Nie znaleziono pasującego tekstu': 'No matching lyrics found',
+  'Nie udało się pobrać tekstu': 'Could not download lyrics',
+  'Przesunięcie tekstu': 'Lyrics timing offset',
+  'Dodatnia wartość opóźnia tekst.': 'A positive offset delays lyrics.',
   'Zapisany tekst': 'Saved lyrics',
   'Tekst z metadanych': 'Embedded lyrics',
   'Tekst utworu': 'Lyrics',

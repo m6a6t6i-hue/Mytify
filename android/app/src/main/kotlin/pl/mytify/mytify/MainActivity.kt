@@ -197,6 +197,7 @@ class MainActivity : FlutterActivity() {
     private fun handle(call: MethodCall, r: MethodChannel.Result) {
         try {
             when (call.method) {
+                "findLyrics" -> background(r, networkWorker) { LyricsLookup.find(JSONObject(call.arguments as String)) ?: JSONObject.NULL }
                 "transfer" -> {
                     val args = JSONObject(call.arguments as String)
                     if (
