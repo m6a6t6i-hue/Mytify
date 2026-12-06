@@ -554,6 +554,8 @@ impl Network {
             }
             return Ok(());
         }
+        // A successful transport query is required before accepting a new DLNA output.
+        self.soap(&t,"GetTransportInfo",&[],false)?;
         let vol = self
             .soap(&t, "GetVolume", &[("Channel", "Master".into())], true)
             .ok()
@@ -571,6 +573,7 @@ impl Network {
             position: local["positionMs"].as_u64().unwrap_or(0),
             volume: vol.unwrap_or(0.),
             volume_known: vol.is_some(),
+            repeat:local["repeat"]==true,
             token: hex(getrandom_bytes()?),
             ..Default::default()
         };
@@ -580,10 +583,12 @@ impl Network {
         }
         drop(d);
         if has_queue {
-            self.load_current(
-                local["playing"] == true,
-                local["positionMs"].as_u64().unwrap_or(0),
-            )?;
+            if let Err(e)=self.load_current(local["playing"]==true,local["positionMs"].as_u64().unwrap_or(0)){
+                let failed=self.data.lock().unwrap().target.clone();
+                if let Some(t)=failed{let _=self.soap(&t,"Stop",&[],false);}
+                *self.data.lock().unwrap()=Remote::default();
+                return Err(e);
+            }
         }
         Ok(())
     }
@@ -869,6 +874,23 @@ impl Network {
         }
         result
     }
+    pub fn retry_receiver(&self)->Result<()>{
+        let snapshot=self.state(Value::Null);
+        let id=snapshot["selectedDevice"].as_str().ok_or_else(||anyhow!("No receiver selected"))?;
+        let t=target(id).or_else(||self.data.lock().unwrap().target.clone()).ok_or_else(||anyhow!("Receiver unavailable"))?;
+        self.deselect();
+        let mut paused=snapshot.clone();paused["playing"]=json!(false);
+        if let Err(e)=self.select(t.clone(),&paused){
+            let mut d=self.data.lock().unwrap();
+            d.target=Some(t);d.ids=serde_json::from_value(snapshot["queueIds"].clone()).unwrap_or_default();
+            d.index=snapshot["index"].as_u64().unwrap_or(0)as usize;d.position=snapshot["positionMs"].as_u64().unwrap_or(0);
+            d.repeat=snapshot["repeat"]==true;d.radio=snapshot["radio"].as_object().map(|_|snapshot["radio"].clone());
+            d.allowed.clear();d.playing=false;d.buffering=false;d.volume_known=false;
+            d.error=Some(format!("Utracono łączność z odbiornikiem: {e}"));d.serial+=1;
+            return Err(e);
+        }
+        Ok(())
+    }
     fn poll_cast(&self)->Result<()>{
         let result={let mut slot=self.cast.lock().unwrap();match slot.as_mut(){Some(link)=>link.poll(),None=>return Ok(())}};
         match result{
@@ -900,6 +922,7 @@ impl Network {
         let _g = self.io.lock().unwrap();
         let Some(t)=self.data.lock().unwrap().target.clone()else{return Ok(());};
         if t.kind=="cast"{return self.poll_cast();}
+        if self.data.lock().unwrap().error.as_deref().is_some_and(|e|e.starts_with("Utracono łączność z odbiornikiem:")){return Ok(());}
         let result = (|| {
             let transport = self.soap(&t, "GetTransportInfo", &[], false)?;
             let pos = self.soap(&t, "GetPositionInfo", &[], false)?;
@@ -956,6 +979,9 @@ impl Network {
                 }
                 d.error = Some(format!("Utracono łączność z odbiornikiem: {e}"));
                 d.playing = false;
+                d.buffering=false;
+                d.seen_playing=false;
+                d.allowed.clear();
                 d.volume_known = false;
             }
         }

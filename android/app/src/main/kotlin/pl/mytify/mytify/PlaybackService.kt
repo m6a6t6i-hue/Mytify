@@ -59,6 +59,12 @@ class PlaybackService : MediaLibraryService() {
     private var castRelay:CastRelay?=null
     private data class CastCheckpoint(val items:List<MediaItem>,val index:Int,val position:Long,val repeat:Int,val shuffle:Boolean)
     private var castCheckpoint:CastCheckpoint?=null
+    private var pendingOutput:String?=null
+    private var pendingCancel:(()->Unit)?=null
+    private var airplayFailed=false
+    private fun reportOutputFailure(message:String){
+        if(errorMessage!=message){errorMessage=message;errorSerial++;revision++}
+    }
     fun enableCast(){
         if(castRoutes!=null)return
         castRoutes=runCatching{CastRoutes(this,::startCast,::castEnded){message->errorMessage=message;errorSerial++;revision++}}.getOrNull()
@@ -91,10 +97,11 @@ class PlaybackService : MediaLibraryService() {
                 if(usbDirect.armed)usbDirect.pollStartup(session?.player?.playWhenReady==true)
                 airplay?.let { a ->
                     a.persist()
-                    if (a.state() == 3) {
-                        errorMessage = "AirPlay: ${a.text()}"
-                        errorSerial++
+                    if (a.state() == 3 && !airplayFailed) {
+                        airplayFailed=true
+                        reportOutputFailure("AirPlay: ${a.text()}")
                         session?.player?.pause()
+                        save()
                     }
                 }
                 handler.postDelayed(this, 1000)
@@ -402,6 +409,15 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun checkpoint(p:Player)=CastCheckpoint((0 until p.mediaItemCount).map{p.getMediaItemAt(it)},maxOf(0,p.currentMediaItemIndex),maxOf(0,p.currentPosition),p.repeatMode,p.shuffleModeEnabled)
+    private fun restoreCheckpoint(player:Player,saved:CastCheckpoint){
+        player.pause()
+        if(saved.items.isNotEmpty()){
+            player.setMediaItems(saved.items,saved.index.coerceIn(0,saved.items.lastIndex),saved.position)
+            player.repeatMode=saved.repeat
+            if(player.isCommandAvailable(Player.COMMAND_SET_SHUFFLE_MODE))player.shuffleModeEnabled=saved.shuffle
+            player.prepare()
+        }
+    }
     private fun startCast(id:String,connected:com.google.android.gms.cast.framework.CastSession){
         val s=session?:error("No playback session")
         val old=s.player
@@ -435,20 +451,17 @@ class PlaybackService : MediaLibraryService() {
         if(networkTarget?.kind!="cast")return
         val s=session?:return
         val old=s.player
-        val saved=castCheckpoint
+        val saved=runCatching{checkpoint(old)}.getOrNull()?.takeIf{it.items.isNotEmpty()&&it.items.all{item->item.mediaId.matches(Regex("[a-f0-9]{64}"))}}?:castCheckpoint
         val next=createPlayer(null)
         s.setPlayer(next)
         networkTarget=null;castCheckpoint=null
         old.release();castRelay?.close();castRelay=null
-        if(saved!=null&&saved.items.isNotEmpty()){
-            next.setMediaItems(saved.items,saved.index.coerceIn(0,saved.items.lastIndex),saved.position)
-            next.repeatMode=saved.repeat;next.shuffleModeEnabled=saved.shuffle
-            next.prepare()
-        }
+        if(saved!=null)restoreCheckpoint(next,saved)
         // Unexpected disconnect does not suddenly play through the phone speaker.
-        next.pause();revision++;save()
+        next.pause();reportOutputFailure("Cast disconnected. Playback paused.");save()
     }
     fun selectDevice(id: String) {
+        check(pendingOutput==null){"An output change is already in progress"}
         if (id == selectedOutputId()) return
         if(id.startsWith("cast:")){
             check(networkTarget?.kind!="cast"){"Disconnect the current Cast receiver first"}
@@ -460,6 +473,7 @@ class PlaybackService : MediaLibraryService() {
         if(networkTarget?.kind=="cast"){
             castRoutes?.disconnect()
             castEnded()
+            clearError()
             if(id=="auto")return
         }
         val nextUsb = if (UsbAudio.isId(id)) UsbAudio.find(this,id) ?: error("USB DAC unavailable") else null
@@ -499,9 +513,47 @@ class PlaybackService : MediaLibraryService() {
                 }
             else createPlayer(nextAir)
         (next as? ExoPlayer)?.setPreferredAudioDevice(nextUsb)
+        if(next is DlnaPlayer&&list.isNotEmpty()){
+            old.pause()
+            pendingOutput=id
+            var finished=false
+            lateinit var listener:Player.Listener
+            lateinit var timeout:Runnable
+            fun finish(ok:Boolean,message:String?=null){
+                if(finished)return
+                finished=true;handler.removeCallbacks(timeout);next.removeListener(listener)
+                pendingOutput=null;pendingCancel=null
+                if(ok&&session?.player===old){
+                    s.setPlayer(next);airplay=null;airplayFailed=false
+                    networkTarget=nextTarget;usbDevice=null;usbCapabilities=null
+                    old.release();previousAir?.close()
+                    if(playing)next.play()
+                    clearError()
+                }else{
+                    next.release()
+                    reportOutputFailure(message?:"Receiver connection cancelled. Playback paused.")
+                }
+                revision++;save()
+            }
+            listener=object:Player.Listener{
+                override fun onPlaybackStateChanged(state:Int){if(state==Player.STATE_READY)finish(true)}
+                override fun onPlayerError(error:PlaybackException){finish(false,error.message)}
+            }
+            timeout=Runnable{finish(false,"Receiver connection timed out. Playback paused.")}
+            pendingCancel={finish(false)}
+            next.addListener(listener)
+            handler.postDelayed(timeout,20000)
+            try{
+                next.setMediaItems(list,index,pos)
+                next.repeatMode=rep
+                next.prepare()
+            }catch(e:Exception){finish(false,e.message)}
+            return
+        }
         old.pause()
         s.setPlayer(next)
         airplay = nextAir
+        airplayFailed=false
         networkTarget = nextTarget
         usbDevice = nextUsb
         usbCapabilities = nextCapabilities
@@ -510,7 +562,7 @@ class PlaybackService : MediaLibraryService() {
         if (list.isNotEmpty()) {
             next.setMediaItems(list, index, pos)
             next.repeatMode = rep
-            next.shuffleModeEnabled = shuffle
+            if(next.isCommandAvailable(Player.COMMAND_SET_SHUFFLE_MODE))next.shuffleModeEnabled = shuffle
             next.prepare()
             if (playing) next.play()
         }
@@ -518,6 +570,19 @@ class PlaybackService : MediaLibraryService() {
         save()
     }
 
+    fun cancelOutputChange(){pendingCancel?.invoke()}
+    fun retryReceiver(){
+        check(pendingOutput==null){"Output change in progress"}
+        val target=networkTarget?:error("No receiver selected")
+        val p=session?.player?:error("No playback session")
+        val saved=checkpoint(p)
+        p.pause()
+        if(target.kind=="dlna"){restoreCheckpoint(p,saved)}
+        else if(target.kind=="airplay"){
+            selectDevice("auto");session?.player?.pause();selectDevice(target.id)
+        }else error("Disconnect and select Cast again")
+        revision++;save()
+    }
     fun setUsbPcm32(enabled:Boolean){
         val s=session ?: error("No player")
         val old=s.player
@@ -583,15 +648,16 @@ class PlaybackService : MediaLibraryService() {
 
     fun save() {
         val p = session?.player ?: return
+        val state=if(networkTarget?.kind=="cast"&&p.mediaItemCount==0)castCheckpoint else null
         getSharedPreferences("player", 0)
             .edit()
             .putString(
                 "queue",
-                JSONArray((0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId })
+                JSONArray(state?.items?.map{it.mediaId}?: (0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId })
                     .toString(),
             )
-            .putInt("index", maxOf(0, p.currentMediaItemIndex))
-            .putLong("position", maxOf(0, p.currentPosition))
+            .putInt("index", state?.index?:maxOf(0, p.currentMediaItemIndex))
+            .putLong("position", state?.position?:maxOf(0, p.currentPosition))
             .putFloat("volume", p.volume)
             .putBoolean("repeat", p.repeatMode == Player.REPEAT_MODE_ALL)
             .putBoolean("shuffle", p.shuffleModeEnabled)
@@ -685,6 +751,7 @@ class PlaybackService : MediaLibraryService() {
     fun cancelLoudness() = loudness.cancel()
 
     override fun onDestroy() {
+        cancelOutputChange()
         castRoutes?.close();castRoutes=null
         castRelay?.close();castRelay=null
         loudness.cancel()

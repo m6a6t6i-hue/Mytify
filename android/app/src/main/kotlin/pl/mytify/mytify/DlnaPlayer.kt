@@ -72,7 +72,7 @@ class DlnaPlayer(
                             }
                             .onSuccess { (state, pos, vol) ->
                                 main.post {
-                                    if (!closed) {
+                                    if (!closed && loaded) {
                                         volumeKnown = vol != null
                                         if (vol != null) loudness = vol.coerceIn(0f, 1f)
                                         val previous = position
@@ -107,6 +107,10 @@ class DlnaPlayer(
                                     if (!closed) {
                                         wants = false
                                         volumeKnown = false
+                                        seenPlaying=false
+                                        loaded=false
+                                        ready=false
+                                        server.revoke()
                                         failure =
                                             PlaybackException(
                                                 "Utracono łączność: ${e.message}",

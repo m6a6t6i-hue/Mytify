@@ -151,8 +151,9 @@ class OutputDevices extends ChangeNotifier {
         await app.player.command({'action':'castTrust','id':id,'fingerprint':fingerprint});
         await app.player.selectDevice(id);
       }
-      if(kindOf(id)==DeviceKind.cast){
+      if(SignalPath.receiver(id)){
         for(var i=0;i<100 && app.player.state.selectedDevice!=id;i++){
+          if(app.player.state.errorSerial!=before.errorSerial && app.player.state.error!=null)throw StateError(app.player.state.error!);
           await Future<void>.delayed(const Duration(milliseconds:250));
         }
         if(app.player.state.selectedDevice!=id)throw StateError(tr('Nie udało się zmienić urządzenia'));
@@ -426,6 +427,10 @@ class _DevicePanelState extends State<DevicePanel> {
               padding: EdgeInsets.only(left: 44),
               child: Text(tr('Głośność ustawisz na odbiorniku'), style: Txt.meta),
             ),
+          if (error != null && kindOf(selected)!=DeviceKind.local && connecting==null)
+            Align(alignment:Alignment.centerLeft,child:TextButton.icon(
+              onPressed:()=>unawaited(out.command({'action':'retryReceiver'})),
+              icon:const Icon(Icons.refresh_rounded,size:18),label:Text(tr('Połącz ponownie')))),
           if (error != null)
             Container(
               margin: const EdgeInsets.only(top: Sp.s),

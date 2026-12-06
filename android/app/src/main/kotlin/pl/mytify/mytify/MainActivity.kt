@@ -683,6 +683,8 @@ class MainActivity : FlutterActivity() {
                                 }
                                 "device" ->
                                     PlaybackService.instance?.selectDevice(args["id"] as String)
+                                "retryReceiver" -> PlaybackService.instance?.retryReceiver()
+                                "cancelOutputChange" -> PlaybackService.instance?.cancelOutputChange()
                                 "pin" ->
                                     PlaybackService.instance?.submitPin(args["value"] as String)
                                 "receiverPower" -> PlaybackService.instance?.wakeReceiver()

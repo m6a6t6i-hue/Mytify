@@ -513,6 +513,11 @@ class NetworkFileServer(
         } ?: reply(404)
     }
 
+    fun revoke(){
+        allowed=""
+        castAllowed.clear()
+        sockets.forEach{runCatching{it.close()}}
+    }
     override fun close() {
         closed = true
         allowed = ""

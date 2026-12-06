@@ -500,6 +500,7 @@ fn handle(app: Arc<App>, mut request: Request) -> Result<()> {
                     anyhow::ensure!(!app.network.active(),"Disconnect the current receiver before pairing");
                     return crate::network::trust_cast(id,pin);
                 }
+                if action=="retryReceiver"{return app.network.retry_receiver();}
                 if action == "device" {
                     let id = v["id"].as_str().unwrap_or("");
                     if let Some(t) = crate::network::target(id).filter(|t| matches!(t.kind.as_str(),"dlna"|"cast")) {
@@ -519,9 +520,18 @@ fn handle(app: Arc<App>, mut request: Request) -> Result<()> {
                             }
                             return Ok(());
                         }
-                        app.player.command(crate::audio::Action::Pause)?;
-                        app.network.deselect();
-                        return app.network.select(t, &state);
+                        if !was_remote{
+                            let mut paused=state.clone();paused["playing"]=json!(false);
+                            app.network.select(t,&paused)?;
+                            if let Err(e)=app.player.command(crate::audio::Action::Pause){app.network.deselect();return Err(e);}
+                            if state["playing"]==true&&state["queueIds"].as_array().is_some_and(|a|!a.is_empty()){
+                                if let Err(e)=app.network.command(&json!({"action":"play"})){app.network.deselect();return Err(e);}
+                            }
+                            return Ok(());
+                        }
+                        // A remote-to-remote change must be explicit, not destroy a
+                        // working session before the new destination is verified.
+                        bail!("Disconnect the current network receiver before selecting another");
                     }
                     let old = app.network.state(serde_json::to_value(app.player.state())?);
                     let was_remote = app.network.active();
