@@ -212,8 +212,8 @@ impl AacInput {
                         self.frames.clear();
                         self.at = 0;
                         for f in self.pcm[..channels * size].chunks_exact(channels) {
-                            let l = f[0] as f32 / 32768.0;
-                            let r = if channels > 1 { f[1] as f32 / 32768.0 } else { l };
+                            let l = f[0] as f64 / 32768.0;
+                            let r = if channels > 1 { f[1] as f64 / 32768.0 } else { l };
                             self.frames.push([l, r]);
                         }
                         return Ok(true);
@@ -317,7 +317,7 @@ pub(crate) mod tests {
         out
     }
     fn level(frames: &[Stereo]) -> f32 {
-        (frames.iter().map(|f| f[0] * f[0]).sum::<f32>() / frames.len().max(1) as f32).sqrt()
+        (frames.iter().map(|f| f[0] * f[0]).sum::<f64>() / frames.len().max(1) as f64).sqrt() as f32
     }
 
     #[test]

@@ -147,7 +147,7 @@
       }
       if (action === "probe") return JSON.stringify(await api("/api/sources/probe", { method: "POST", body: {} }));
       if (action === "played") return JSON.stringify(await api("/api/played/" + encodeURIComponent(body), { method: "POST", body: {} }));
-      if (!["test", "browse", "save"].includes(action)) throw new Error("Nieznana operacja \u017Ar\xF3d\u0142a.");
+      if (!["test", "browse", "save", "plex-auth"].includes(action)) throw new Error("Nieznana operacja \u017Ar\xF3d\u0142a.");
       return JSON.stringify(await api("/api/sources/" + action, { method: "POST", body: JSON.parse(body) }));
     },
     async ingest(body) {
@@ -168,6 +168,7 @@
       return JSON.stringify(await api("/api/player/" + route + (token ? "?queueToken=" + encodeURIComponent(token) : ""), route === "command" ? { method: "POST", body: JSON.parse(body) } : {}));
     },
     async metadata(action, argsJson) {
+      if (action === 'publishPlex') return JSON.stringify(await api('/api/playlist/plex',{method:'POST',body:JSON.parse(argsJson)}));
       const args = JSON.parse(argsJson);
       if (action === "search") return JSON.stringify(await api("/api/metadata/search?album=" + encodeURIComponent(args.album) + "&artist=" + encodeURIComponent(args.artist)));
       if (action === "release" || action === "cover" || action === "discogs") return JSON.stringify(await api("/api/metadata/" + action + "/" + encodeURIComponent(args)));

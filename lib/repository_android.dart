@@ -24,6 +24,8 @@ class AndroidLibraryRepository extends LibraryRepository
         CompactAudioRepository, IncrementalLibraryRepository {
   @override
   Future<void> probeSources() async => _call('probeSources');
+  @override
+  Future<Map<String,dynamic>> plexAuth(Map<String,dynamic> args) async => _map(await _call('plexAuth',jsonEncode(args)));
   /// artist.jpg from the artists' folders on the NAS, read during the scan.
   @override
   Future<Map<String, String>> artistPhotos() async => {
@@ -159,6 +161,43 @@ class AndroidLibraryRepository extends LibraryRepository
   }
 
   @override
+  Future<List<Map<String,dynamic>>> folderLocations(String sourceId) async =>
+      [for(final v in (await _call('folderLocations',sourceId)) as List) Map<String,dynamic>.from(v as Map)];
+  @override
+  Future<String> publishPlex(String source,String name,List<String> ids) async{
+    final args={'source':source,'name':name,'ids':ids};
+    final result=await _call('publishPlex',jsonEncode(args));
+    return (result as Map)['id'] as String;
+  }
+  @override
+  Future<String> publishJellyfin(String source,String name,List<String> ids) async{
+    final args={'source':source,'name':name,'ids':ids};
+    final result=await _call('publishJellyfin',jsonEncode(args));
+    return (result as Map)['id'] as String;
+  }
+  @override
+  Future<Map<String,dynamic>?> pickM3u() async {
+    final v=await _call('pickM3u');
+    return v is Map?Map<String,dynamic>.from(v as Map):null;
+  }
+  @override
+  Future<bool> saveM3u(String name,String extension,String text) async => await _call('saveM3u',jsonEncode({'title':name,'extension':extension,'text':text}))==true;
+  @override
+  Future<String?> pickLyrics() async => (await _call('pickLyrics')) as String?;
+  @override
+  Future<bool> exportLyrics(String title,String extension,String text) async =>
+      await _call('exportLyrics',jsonEncode({'title':title,'extension':extension,'text':text}))==true;
+  @override
+  Future<Map<String,dynamic>?> localLyrics(String id) async {
+    final value=await _call('localLyrics',id);
+    return value is Map?Map<String,dynamic>.from(value):null;
+  }
+  @override
+  Future<Map<String,dynamic>?> findLyrics(Track track) async {
+    final value=await _call('findLyrics',jsonEncode({'title':track.title,'artist':track.artist,'album':track.album,'durationMs':track.durationMs}));
+    return value is Map?Map<String,dynamic>.from(value):null;
+  }
+  @override
   Future<String> playableUri(String id) async =>
       await _call('uri', id) as String;
   @override
@@ -210,6 +249,11 @@ class AndroidLibraryRepository extends LibraryRepository
 
   @override
   bool get hasAudioLevels => true;
+  @override
+  Future<Map<String,dynamic>?> audioWaveform() async{
+    final v=await _call('audioWaveform');
+    return v is Map?Map<String,dynamic>.from(v):null;
+  }
   @override
   Future<List<double>?> audioLevels() async => levelsFrom(await _call('audioLevels'));
   @override

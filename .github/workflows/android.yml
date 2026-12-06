@@ -4,16 +4,18 @@ on:
     branches: [main]
   workflow_dispatch:
 concurrency:
-  group: mytify-android-publish
+  group: ${{ github.ref == 'refs/heads/main' && 'mytify-android-publish' || format('mytify-android-{0}', github.ref) }}
   cancel-in-progress: false
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     permissions:
       contents: write
     runs-on: ubuntu-latest
     env:
       CI: 'true'
       BOT: 'true'
+      MYTIFY_TEST_BUILD: ${{ github.ref != 'refs/heads/main' && '1' || '0' }}
       FLUTTER_SUPPRESS_ANALYTICS: 'true'
       DART_SUPPRESS_ANALYTICS: 'true'
     steps:
@@ -28,14 +30,20 @@ jobs:
           channel: stable
       - name: Install CMake 3.31.6 for the native AirPlay module
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "cmake;3.31.6" > /dev/null
+      - name: Native FLAC32 round-trip and seek tests
+        run: |
+          cmake -S native/flac32 -B "$RUNNER_TEMP/mytify-flac32" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/mytify-flac32" --parallel 2 --target mytify_flac32_test
+          ctest --test-dir "$RUNNER_TEMP/mytify-flac32" --output-on-failure
       - run: flutter pub get
       - run: flutter analyze --no-pub
       - run: flutter test --no-pub
       - name: Signing key (secret MYTIFY_KEYSTORE, base64)
+        if: github.ref == 'refs/heads/main'
         env: { KEY: "${{ secrets.MYTIFY_KEYSTORE }}" }
         run: |
           if [ -n "$KEY" ]; then mkdir -p android/.signing && echo "$KEY" | base64 -d > android/.signing/mytify.keystore; echo "Using the key from the secret"; else echo "No secret: the default debug key (the APK will not update an existing install)"; fi
-      - run: flutter build apk --release --target-platform android-arm64 --no-pub
+      - run: flutter build apk --release --target-platform android-arm64 --no-pub --dart-define=MYTIFY_TEST_BUILD=${{ github.ref != 'refs/heads/main' }}
       - name: Local Samba share for the network source tests
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq samba smbclient > /dev/null
@@ -95,6 +103,7 @@ jobs:
           name: Mytify-Android
           path: build/app/outputs/flutter-apk/app-release.apk
       - name: Publish to branch builds-android
+        if: github.ref == 'refs/heads/main'
         shell: bash
         run: |
           mkdir -p publish-out && cp build/app/outputs/flutter-apk/app-release.apk publish-out/
@@ -105,6 +114,7 @@ jobs:
           git add -A && git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "build $GITHUB_SHA"
           git push -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/$GITHUB_REPOSITORY.git" HEAD:builds-android
       - name: Publish tested APK as a versioned release
+        if: github.ref == 'refs/heads/main'
         env: { GH_TOKEN: "${{ github.token }}" }
         shell: bash
         run: |

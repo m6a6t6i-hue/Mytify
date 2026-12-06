@@ -51,6 +51,45 @@ class NativeLibraryRepository extends LibraryRepository
     body: request,
   );
 
+  @override
+  Future<List<Map<String,dynamic>>> folderLocations(String sourceId) async =>
+      [for(final v in (await _api('/api/folder-locations?source='+Uri.encodeQueryComponent(sourceId))) as List) Map<String,dynamic>.from(v as Map)];
+  @override
+  Future<String> publishPlex(String source,String name,List<String> ids) async{
+    final args={'source':source,'name':name,'ids':ids};
+    final result=await _api('/api/playlist/plex',method:'POST',body:args);
+    return (result as Map)['id'] as String;
+  }
+  @override
+  Future<String> publishJellyfin(String source,String name,List<String> ids) async{
+    final args={'source':source,'name':name,'ids':ids};
+    final result=await _api('/api/playlist/jellyfin',method:'POST',body:args);
+    return (result as Map)['id'] as String;
+  }
+  @override
+  Future<Map<String,dynamic>?> pickM3u() async {
+    final v=await _api('/api/playlist/file',method:'POST',body:{'action':'open'});
+    return v is Map?Map<String,dynamic>.from(v as Map):null;
+  }
+  @override
+  Future<bool> saveM3u(String name,String extension,String text) async => await _api('/api/playlist/file',method:'POST',body:{'action':'save','title':name,'extension':extension,'text':text})==true;
+  @override
+  Future<String?> pickLyrics() async => (await _api('/api/lyrics/file',method:'POST',body:{'action':'open'})) as String?;
+  @override
+  Future<bool> exportLyrics(String title,String extension,String text) async =>
+      await _api('/api/lyrics/file',method:'POST',body:{'action':'save','title':title,'extension':extension,'text':text})==true;
+  @override
+  Future<Map<String,dynamic>?> localLyrics(String id) async {
+    final value=await _api('/api/lyrics?id='+Uri.encodeQueryComponent(id));
+    return value is Map?Map<String,dynamic>.from(value):null;
+  }
+  @override
+  Future<Map<String,dynamic>?> findLyrics(Track track) async {
+    final value=await _api('/api/lyrics/lookup',method:'POST',body:{'title':track.title,'artist':track.artist,'album':track.album,'durationMs':track.durationMs});
+    return value is Map?Map<String,dynamic>.from(value):null;
+  }
+  @override
+  Future<Map<String,dynamic>> plexAuth(Map<String,dynamic> args) async => Map<String,dynamic>.from(await _api('/api/sources/plex-auth',method:'POST',body:args) as Map);
   final HttpClient _client = HttpClient();
   final String? executablePath, dataDirectory;
   Process? _process;
@@ -126,6 +165,11 @@ class NativeLibraryRepository extends LibraryRepository
       );
   @override
   bool get hasAudioLevels => true;
+  @override
+  Future<Map<String,dynamic>?> audioWaveform() async{
+    final v=await _api('/api/player/waveform');
+    return v is Map?Map<String,dynamic>.from(v):null;
+  }
   @override
   Future<List<double>?> audioLevels() async =>
       levelsFrom(await _api('/api/player/levels'));

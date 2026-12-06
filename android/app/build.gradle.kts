@@ -17,6 +17,9 @@ android {
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "pl.mytify.app"
+        val testBuild = System.getenv("MYTIFY_TEST_BUILD") == "1"
+        if (testBuild) applicationIdSuffix = ".test"
+        manifestPlaceholders["mytifyAppLabel"] = if (testBuild) "Mytify Test" else "Mytify"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         externalNativeBuild { cmake { arguments += listOf("-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release") } }
@@ -74,6 +77,7 @@ dependencies {
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("androidx.media3:media3-exoplayer:1.11.1")
     implementation("androidx.media3:media3-session:1.11.1")
+    implementation("androidx.media3:media3-cast:1.11.1")
     // Radio: HLS stations and ICY metadata classes used directly.
     implementation("androidx.media3:media3-exoplayer-hls:1.11.1")
     implementation("androidx.media3:media3-extractor:1.11.1")

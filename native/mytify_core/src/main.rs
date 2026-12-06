@@ -5,6 +5,14 @@ use anyhow::{bail, Context, Result};
 use mytify_core::server;
 use std::{io::Write, path::PathBuf, sync::Arc};
 
+fn test_build() -> bool {
+    option_env!("MYTIFY_TEST_BUILD") == Some("1")
+}
+
+fn data_namespace() -> &'static str {
+    if test_build() { "Mytify-Test" } else { "Mytify" }
+}
+
 #[cfg(all(windows, feature = "desktop"))]
 mod chrome;
 #[cfg(all(windows, feature = "desktop"))]
@@ -29,7 +37,7 @@ fn crash_log() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
-            let path = PathBuf::from(dir).join("Mytify").join("mytify-crash.log");
+            let path = PathBuf::from(dir).join(data_namespace()).join("mytify-crash.log");
             let _ = std::fs::create_dir_all(path.parent().unwrap());
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
                 let _ = writeln!(f, "{info}\n{}", std::backtrace::Backtrace::force_capture());
@@ -72,12 +80,12 @@ fn run() -> Result<()> {
         })
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-        root.join("Mytify").join("library-v2")
+        root.join(data_namespace()).join("library-v2")
     });
     let port = value("--port")
         .map(|v| v.parse::<u16>())
         .transpose()?
-        .unwrap_or(47173);
+        .unwrap_or(if test_build() { 47174 } else { 47173 });
     let ui = value("--ui-dir").map(PathBuf::from);
     let headless = args.iter().any(|a| a == "--headless");
     let _browser = args.iter().any(|a| a == "--browser");

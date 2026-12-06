@@ -3,19 +3,23 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import 'design.dart';
+import 'eq_profiles.dart';
 import 'main.dart';
 import 'model.dart';
 import 'player_ui.dart';
 import 'widgets.dart';
 import 'l10n.dart';
+import 'signal_path.dart';
 
 /// Kind of output, derived from the id the engine gives it.
-enum DeviceKind { local, airplay, dlna, test }
+enum DeviceKind { local, airplay, dlna, cast, test }
 
 DeviceKind kindOf(String id) => id.startsWith('airplay:')
     ? DeviceKind.airplay
     : id.startsWith('dlna:')
     ? DeviceKind.dlna
+    : id.startsWith('cast:')
+    ? DeviceKind.cast
     : id.startsWith('test-')
     ? DeviceKind.test
     : DeviceKind.local;
@@ -24,8 +28,10 @@ IconData deviceIcon(String id, String name) {
   final n = name.toLowerCase();
   return switch (kindOf(id)) {
     DeviceKind.airplay => Icons.airplay_rounded,
+    DeviceKind.cast => Icons.cast_rounded,
     DeviceKind.dlna => n.contains('yamaha') ? Icons.speaker_rounded : Icons.speaker_group_rounded,
     DeviceKind.test => Icons.science_outlined,
+    DeviceKind.local when id.startsWith('android-usb:') => Icons.usb_rounded,
     DeviceKind.local when id == 'auto' => isPhoneOutput ? Icons.smartphone_rounded : Icons.computer_rounded,
     _ => n.contains('słuchaw') || n.contains('headphone') || n.contains('headset')
         ? Icons.headphones_rounded
@@ -43,9 +49,10 @@ bool isPhoneOutput = false;
   final parts = d.name.split(' · ');
   final kind = switch (kindOf(d.id)) {
     DeviceKind.airplay => 'AirPlay',
+    DeviceKind.cast => 'Google Cast',
     DeviceKind.dlna => d.name.toLowerCase().contains('yamaha') ? tr('MusicCast') : 'DLNA',
     DeviceKind.test => tr('Bez dźwięku'),
-    DeviceKind.local => null,
+    DeviceKind.local => d.id.startsWith('exclusive:') ? 'WASAPI Exclusive' : d.id.startsWith('android-usb:') ? 'USB DAC' : null,
   };
   return (parts.first.trim(), kind);
 }
@@ -58,6 +65,48 @@ class OutputDevices extends ChangeNotifier {
   List<AudioDevice> devices = [];
   bool searching = false, searched = false;
   String? connecting, error;
+  bool _prefsReady=false, _snapshotReady=false, _startupSynced=false;
+  String? _observedDevice;
+  static const _bindingKey='audio.lastBoundEqDevice';
+
+  String profileDevice(AudioSnapshot s)=>EqDeviceProfiles.routeKey(s.selectedDevice,s.output);
+  void markEqBinding(String id) => app.prefs.set(_bindingKey,eqProfiles.profile(id)!=null?id:'');
+  void prefsReady(){_prefsReady=true;_syncProfile();}
+  void observeSnapshot(){_snapshotReady=true;_syncProfile();}
+
+  void _syncProfile(){
+    if(!_prefsReady || !_snapshotReady || connecting!=null || !app.mounted)return;
+    final s=app.player.state;
+    if(!s.available || s.equalizer==null || SignalPath.receiver(s.selectedDevice) || EqDeviceProfiles.directLocked(s.output))return;
+    final selected=profileDevice(s);
+    if(_startupSynced && _observedDevice==selected)return;
+    _startupSynced=true;
+    _observedDevice=selected;
+    final last=app.prefs.get<String>(_bindingKey,'');
+    final action=eqProfiles.restore(selected,last,s.equalizer);
+    if(action==null){markEqBinding(selected);return;}
+    unawaited(_restoreProfile(selected,action));
+  }
+
+  Future<void> _restoreProfile(String id,Map<String,dynamic> action) async {
+    connecting=id;
+    notifyListeners();
+    try{
+      // A passive hardware route change must not issue its own play/pause commands.
+      // Native EQ transitions already crossfade; recheck the route before applying.
+      if(profileDevice(app.player.state)!=id || EqDeviceProfiles.directLocked(app.player.state.output))return;
+      await app.player.command(action);
+      if(profileDevice(app.player.state)!=id)return;
+      markEqBinding(id);
+    }catch(e){error='$e';}
+    finally{connecting=null;notifyListeners();_syncProfile();}
+  }
+
+  EqDeviceProfiles get eqProfiles => EqDeviceProfiles(app.prefs.get<Map>('audio.eqDeviceProfiles', const {}));
+  void saveEqProfiles(EqDeviceProfiles profiles) {
+    app.prefs.set('audio.eqDeviceProfiles', profiles.toJson());
+    notifyListeners();
+  }
 
   /// Discovery only lists devices; it never switches the output.
   Future<void> refresh() async {
@@ -87,12 +136,44 @@ class OutputDevices extends ChangeNotifier {
     error = null;
     notifyListeners();
     try {
-      await app.player.selectDevice(id);
+      final before = app.player.state;
+      final remoteSwitch=SignalPath.receiver(id)||SignalPath.receiver(before.selectedDevice);
+      final eq = remoteSwitch||EqDeviceProfiles.directLocked(before.output)?null:eqProfiles.transition(profileDevice(before), id);
+      // A profile transition is explicit. Pause before switching, so no old
+      // headphone correction is played through the newly selected device.
+      if (eq != null && before.playing) await app.player.command({'action':'pause'});
+      try {
+        await app.player.selectDevice(id);
+      } catch(e) {
+        if(isPhoneOutput||kindOf(id)!=DeviceKind.cast||!e.toString().contains('CAST_CERT_REQUIRED')) rethrow;
+        if(!app.mounted)return;
+        final fingerprint=await showDialog<String>(context:app.context,builder:(_)=>const _CastTrustDialog());
+        if(fingerprint==null)return;
+        await app.player.command({'action':'castTrust','id':id,'fingerprint':fingerprint});
+        await app.player.selectDevice(id);
+      }
+      if(SignalPath.receiver(id)){
+        for(var i=0;i<100 && app.player.state.selectedDevice!=id;i++){
+          if(app.player.state.errorSerial!=before.errorSerial && app.player.state.error!=null)throw StateError(app.player.state.error!);
+          await Future<void>.delayed(const Duration(milliseconds:250));
+        }
+        if(app.player.state.selectedDevice!=id)throw StateError(tr('Nie udało się zmienić urządzenia'));
+      }
+      if (eq != null) {
+        if (app.player.state.selectedDevice != id) throw StateError(tr('Nie udało się zmienić urządzenia'));
+        await app.player.command(eq);
+        if (before.playing) await app.player.command({'action':'play'});
+      }
+      if(app.player.state.selectedDevice==id){
+        if(eq!=null)markEqBinding(id);
+        _observedDevice=null; // reconcile the real route after selection
+      }
     } catch (e) {
       error = '$e'.replaceFirst('Bad state: ', '');
     } finally {
       connecting = null;
       notifyListeners();
+      _syncProfile();
     }
   }
 
@@ -251,7 +332,7 @@ class _DevicePanelState extends State<DevicePanel> {
       }
       final current = all.firstWhere((d) => d.id == selected);
       final others = all.where((d) => d.id != selected).toList();
-      final currentMissing = !searching && !devices.any((d) => d.id == selected);
+      final currentMissing = out.searched && !searching && selected!='auto' && !devices.any((d) => d.id == selected);
       final yamaha = kindOf(selected) == DeviceKind.dlna &&
           '${current.name} ${s.output?['name'] ?? ''}'.toLowerCase().contains('yamaha');
       return ListView(
@@ -290,6 +371,8 @@ class _DevicePanelState extends State<DevicePanel> {
                 : tr('Połączono'),
             onTap: null,
           ),
+          if(s.currentId!=null && s.output!=null)
+            SignalPathView(path:SignalPath.from(s,track:app.index.byId[s.currentId],android:app.isPhone),compact:true),
           if (s.pairingRequired) ...[
             const SizedBox(height: Sp.s),
             Row(
@@ -345,6 +428,10 @@ class _DevicePanelState extends State<DevicePanel> {
               padding: EdgeInsets.only(left: 44),
               child: Text(tr('Głośność ustawisz na odbiorniku'), style: Txt.meta),
             ),
+          if (error != null && kindOf(selected)!=DeviceKind.local && connecting==null)
+            Align(alignment:Alignment.centerLeft,child:TextButton.icon(
+              onPressed:()=>unawaited(out.command({'action':'retryReceiver'})),
+              icon:const Icon(Icons.refresh_rounded,size:18),label:Text(tr('Połącz ponownie')))),
           if (error != null)
             Container(
               margin: const EdgeInsets.only(top: Sp.s),
@@ -371,13 +458,17 @@ class _DevicePanelState extends State<DevicePanel> {
               padding: EdgeInsets.symmetric(vertical: Sp.m),
               child: Text(tr('Nie znaleziono innych urządzeń w tej sieci'), style: Txt.sub),
             ),
-          for (final d in others)
+          for(final group in [false,true]) ...[
+            if(others.any((d)=> (kindOf(d.id)!=DeviceKind.local && kindOf(d.id)!=DeviceKind.test)==group))
+              Padding(padding:const EdgeInsets.only(top:Sp.m,bottom:Sp.xs),child:Text(tr(group?'Sieć lokalna':'Wyjścia lokalne'),style:Txt.meta)),
+            for (final d in others.where((d)=>(kindOf(d.id)!=DeviceKind.local&&kindOf(d.id)!=DeviceKind.test)==group))
             _DeviceTile(
               device: d,
               active: false,
               status: connecting == d.id ? tr('Łączenie…') : null,
               onTap: connecting == null ? () => unawaited(out.choose(d.id)) : null,
             ),
+          ],
           if (searching && others.isEmpty)
             Padding(
               padding: EdgeInsets.symmetric(vertical: Sp.m),
@@ -469,4 +560,26 @@ class _DeviceTile extends StatelessWidget {
       ),
     );
   }
+}
+
+class _CastTrustDialog extends StatefulWidget {
+  const _CastTrustDialog();
+  @override
+  State<_CastTrustDialog> createState()=>_CastTrustDialogState();
+}
+class _CastTrustDialogState extends State<_CastTrustDialog>{
+  final controller=TextEditingController();
+  bool get valid=>RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(controller.text.trim().replaceAll(':',''));
+  @override
+  void dispose(){controller.dispose();super.dispose();}
+  @override
+  Widget build(BuildContext context)=>AlertDialog(
+    title:const Text('Google Cast · experimental'),
+    content:Column(mainAxisSize:MainAxisSize.min,children:[
+      Text(tr('Podaj niezależnie zweryfikowany odcisk SHA-256 certyfikatu odbiornika. Nie akceptujemy automatycznie certyfikatów znalezionych w sieci.')),
+      TextField(controller:controller,decoration:const InputDecoration(labelText:'SHA-256'),onChanged:(_)=>setState((){}))
+    ]),
+    actions:[TextButton(onPressed:()=>Navigator.pop(context),child:Text(tr('Anuluj'))),
+      FilledButton(onPressed:valid?()=>Navigator.pop(context,controller.text.trim()):null,child:Text(tr('Połącz')))]
+  );
 }

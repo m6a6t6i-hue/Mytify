@@ -13,7 +13,7 @@ import org.json.JSONObject
  */
 object NetworkSources {
     /** Only protocols that really work in this build. The UI offers nothing else. */
-    val protocols = listOf("smb", "webdav", "subsonic")
+    val protocols = listOf("smb", "webdav", "subsonic", "jellyfin", "plex")
 
     @Volatile internal var shared: Catalog? = null
 
@@ -21,6 +21,9 @@ object NetworkSources {
         shared ?: synchronized(this) { shared ?: Catalog(context.applicationContext).also { shared = it } }
 
     fun server(context: Context, id: String): SubsonicClient = catalog(context).server(id)
+    internal fun jellyfin(context:Context,id:String):JellyfinClient=catalog(context).jellyfin(id)
+
+    internal fun plex(context:Context,id:String):PlexClient=catalog(context).plex(id)
 
     fun catalogOf(context: Context): Catalog = catalog(context)
 
@@ -38,6 +41,18 @@ object NetworkSources {
 
     /** Logs in and lists the chosen folder. Nothing is saved. */
     fun test(context: Context, id: String?, config: JSONObject): JSONObject {
+        if(config.optString("protocol")=="plex"){
+            val prepared=preparePlex(context,catalog(context),id,config)
+            val sections=prepared.settings.client(prepared.token,prepared.id).sections()
+            return obj("ok" to true,"folders" to JSONArray(),"message" to "Plex: "+sections.size+" music libraries")
+        }
+        if(config.optString("protocol")=="jellyfin"){
+            val prepared=prepareJellyfin(context,catalog(context),id,config)
+            val key=id?:sha(("jellyfin\u0000"+prepared.settings.url+"|"+prepared.settings.user).toByteArray())
+            val client=prepared.client(key)
+            try{client.ping()}finally{if(prepared.fresh)runCatching{client.logout()}}
+            return obj("ok" to true,"folders" to JSONArray(),"message" to "Połączono z Jellyfin.")
+        }
         if (config.optString("protocol") == "subsonic") {
             val message = SubsonicClient(ServerSettings.parse(config), password(context, id, config)).describe()
             return obj("ok" to true, "folders" to JSONArray(), "message" to message)
@@ -89,8 +104,36 @@ object NetworkSources {
         }
     }
 
+    /** Resolve authenticated original media locally. Neither server URLs nor tokens
+     * are exported to a renderer; the initial range probe determines the exact length.
+     */
+    internal data class OriginalRelay(val source:OriginalAudioSource,val item:String,val length:Long){
+        fun input(offset:Long)=source.originalInput(item,length,offset)
+    }
+    internal fun originalRelay(context:Context,uri:Uri,expected:Long=0):OriginalRelay{
+        val source=uri.authority?:throw SourceException("Invalid music server source")
+        val item=uri.pathSegments.singleOrNull()?:throw SourceException("Invalid music server item")
+        return when(uri.scheme){
+            "plex"->{
+                val client=plex(context,source)
+                val song=client.track(item)
+                require(expected<=0||song.size==0L||expected==song.size){"Plex file changed; rescan the library"}
+                val total=client.size(song.part,if(expected>0)expected else song.size)
+                OriginalRelay(client,song.part,total)
+            }
+            "jellyfin"->{
+                val client=jellyfin(context,source)
+                OriginalRelay(client,item,client.size(item,expected.coerceAtLeast(0)))
+            }
+            else->throw SourceException("Unsupported original audio source")
+        }
+    }
+
     /** Sequential stream from [offset], for serving a NAS track to a DLNA renderer. */
     fun stream(context: Context, uri: Uri, offset: Long): InputStream {
+        if(uri.scheme=="jellyfin"||uri.scheme=="plex"){
+            return originalRelay(context,uri).input(offset)
+        }
         if (uri.scheme == "subsonic") {
             val id = uri.authority ?: throw SourceException("Nieprawidłowy adres pliku.")
             val url = catalog(context).server(id).streamUrl(context, uri.pathSegments.first())
@@ -137,7 +180,15 @@ object NetworkSources {
         for (id in c.networkSourceIds()) {
             val ok =
                 runCatching {
-                        if (c.sourceSettings(id)?.optString("protocol") == "subsonic") {
+                        if(c.sourceSettings(id)?.optString("protocol")=="plex"){
+                            c.plex(id).sections()
+                            runCatching{c.flushPending(id)}
+                            true
+                        }else if(c.sourceSettings(id)?.optString("protocol")=="jellyfin"){
+                            c.jellyfin(id).ping()
+                            runCatching{c.flushPending(id)}
+                            true
+                        }else if (c.sourceSettings(id)?.optString("protocol") == "subsonic") {
                             c.server(id).describe()
                             runCatching { c.flushPending(id) }
                             true

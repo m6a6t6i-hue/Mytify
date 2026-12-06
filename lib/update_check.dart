@@ -128,6 +128,9 @@ class _UpdateCheckRowState extends State<UpdateCheckRow> {
 
   @override
   Widget build(BuildContext context) {
+    if (const bool.fromEnvironment('MYTIFY_TEST_BUILD')) {
+      return const SizedBox.shrink();
+    }
     final status = _checking ? tr('Sprawdzanie aktualizacji…')
         : _failed ? tr('Nie udało się sprawdzić aktualizacji. Spróbuj ponownie.')
         : _update != null ? tr('Dostępna wersja {0}', [_update!.version])

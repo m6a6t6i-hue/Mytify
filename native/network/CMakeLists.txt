@@ -17,6 +17,7 @@ target_link_libraries(mytify_airplay PRIVATE raop_sender samplerate Threads::Thr
 target_compile_definitions(mytify_airplay PRIVATE MYTIFY_EXPORTS)
 if(ANDROID)
  target_sources(mytify_airplay PRIVATE jni.cpp)
+ add_subdirectory(../flac32 ${CMAKE_CURRENT_BINARY_DIR}/flac32)
 endif()
 if(MYTIFY_NETWORK_TESTS)
  enable_testing()

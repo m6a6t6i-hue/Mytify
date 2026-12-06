@@ -37,6 +37,7 @@ class MainActivity : FlutterActivity() {
     private var libraryNotify: (() -> Unit)? = null
     private var transferScanner: MethodChannel.Result? = null
     private var pickerKind = ""
+    private var lyricExport:String?=null
     private var relinkId: String? = null
     private val importing = AtomicBoolean(false)
     private var libraryBridge: MethodChannel? = null
@@ -197,6 +198,8 @@ class MainActivity : FlutterActivity() {
     private fun handle(call: MethodCall, r: MethodChannel.Result) {
         try {
             when (call.method) {
+                "localLyrics" -> background(r, networkWorker) { catalog.localLyrics(call.arguments as String) ?: JSONObject.NULL }
+                "findLyrics" -> background(r, networkWorker) { LyricsLookup.find(JSONObject(call.arguments as String)) ?: JSONObject.NULL }
                 "transfer" -> {
                     val args = JSONObject(call.arguments as String)
                     if (
@@ -316,6 +319,15 @@ class MainActivity : FlutterActivity() {
                                 .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true),
                     )
                 }
+                "publishJellyfin", "publishPlex" -> {
+                    val args=JSONObject(call.arguments as String)
+                    background(r,sourceWorker){
+                        val raw=args.getJSONArray("ids")
+                        require(raw.length() in 1..10000)
+                        val ids=(0 until raw.length()).map{raw.getString(it)}
+                        obj("id" to if(call.method=="publishPlex")catalog.publishPlex(args.getString("source"),args.getString("name"),ids) else catalog.publishJellyfin(args.getString("source"),args.getString("name"),ids))
+                    }
+                }
                 "networkProtocols" -> r.success(JSONArray(NetworkSources.protocols).toString())
                 "downloads" -> {
                     val args = JSONObject(call.arguments as String)
@@ -353,6 +365,13 @@ class MainActivity : FlutterActivity() {
                         NetworkSources.probe(applicationContext)
                         obj("ok" to true)
                     }
+                "plexAuth" -> {
+                    val args=JSONObject(call.arguments as String)
+                    background(r,sourceWorker){
+                        if(args.optString("action")=="connect")check(!scanBusy()){"Zaczekaj na zakończenie skanowania."}
+                        PlexCloud.action(applicationContext,catalog,args).also{if(args.optString("action")=="connect")changed()}
+                    }
+                }
                 "testSource", "browseSource", "saveSource" -> {
                     val args = JSONObject(call.arguments as String)
                     // A new source comes with "id": null, which optString turns into the text "null".
@@ -418,6 +437,44 @@ class MainActivity : FlutterActivity() {
                     startActivity(intent)
                     r.success(null)
                 }
+                "pickM3u" -> {
+                    check(picker==null && !scanBusy())
+                    pickerKind="m3uOpen"
+                    openPicker(r,Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"))
+                }
+                "saveM3u" -> {
+                    check(picker==null && !scanBusy())
+                    val args=JSONObject(call.arguments as String)
+                    val ext=args.optString("extension")
+                    val text=args.optString("text")
+                    require(ext in listOf("m3u","m3u8") && text.isNotBlank() && text.toByteArray(Charsets.UTF_8).size<=524288 && '\u0000' !in text)
+                    val title=args.optString("title").filter{!it.isISOControl() && it !in "\\/:*?\"<>|"}.take(80).trim(' ','.').ifEmpty{"playlist"}
+                    pickerKind="m3uSave"
+                    lyricExport=text
+                    try{
+                        openPicker(r,Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType("audio/x-mpegurl").putExtra(Intent.EXTRA_TITLE,title+"."+ext).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION))
+                    }catch(e:Exception){lyricExport=null;throw e}
+                }
+                "pickLyrics" -> {
+                    check(picker==null && !scanBusy())
+                    pickerKind="lyricsOpen"
+                    openPicker(r,Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"))
+                }
+                "exportLyrics" -> {
+                    check(picker==null && !scanBusy())
+                    val args=JSONObject(call.arguments as String)
+                    val ext=args.optString("extension")
+                    val text=args.optString("text")
+                    require(ext in listOf("lrc","txt","ttml") && text.isNotBlank() && text.toByteArray(Charsets.UTF_8).size<=262144 && '\u0000' !in text)
+                    val title=args.optString("title").filter{!it.isISOControl() && it !in "\\/:*?\"<>|"}.take(80).trim(' ','.').ifEmpty{"lyrics"}
+                    pickerKind="lyricsSave"
+                    lyricExport=text
+                    try{
+                        openPicker(r,Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType("text/plain").putExtra(Intent.EXTRA_TITLE,title+"."+ext).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION))
+                    }catch(e:Exception){lyricExport=null;throw e}
+                }
                 "chooseCover" -> {
                     check(picker == null && !scanBusy())
                     pickerKind = "cover"
@@ -427,10 +484,20 @@ class MainActivity : FlutterActivity() {
                     check(picker == null && !scanBusy()) { Lang.t("Skanowanie już trwa") }
                     startScan(call.argument<String>("id"), false, r)
                 }
-                "audioDevices" -> background(r, networkWorker) { NetworkDevices.discover(this) }
+                "audioDevices" -> {
+                    PlaybackService.instance?.enableCast()
+                    background(r,networkWorker){
+                        val devices=NetworkDevices.discover(this)
+                        PlaybackService.instance?.castEntries()?.forEach{devices.put(it)}
+                        devices
+                    }
+                }
                 "audioState" -> withPlayer(r) {
                     PlaybackService.instance?.snapshotCurrent(call.argument<String>("queueToken"))
                         ?: error("Usługa odtwarzania jest niedostępna")
+                }
+                "audioWaveform" -> {
+                    r.success((PlaybackService.instance?.waveform() ?: JSONObject.NULL).toString())
                 }
                 "audioLevels" -> {
                     val bands = PlaybackService.instance?.levelBands()
@@ -587,11 +654,23 @@ class MainActivity : FlutterActivity() {
                                         if (args["value"] == true) Player.REPEAT_MODE_ALL
                                         else Player.REPEAT_MODE_OFF
                                 "shuffle" -> p.shuffleModeEnabled = args["value"] == true
+                                "usbDirect" -> PlaybackService.instance?.setUsbDirect(args["enabled"] == true)
+                                "usbPcm32" -> PlaybackService.instance?.setUsbPcm32(args["enabled"] == true)
+                                "replayGain" -> ReplayGain.set(args["mode"] as? String, applicationContext)
+                                "crossfeed" -> HeadphoneCrossfeed.set((args["mode"] as? Number)?.toInt() ?: 0, applicationContext)
+                                "analyzeLoudness" -> PlaybackService.instance?.analyzeLoudness()
+                                "analyzeAlbumLoudness" -> PlaybackService.instance?.analyzeLoudness((args["ids"] as? List<*>)?.map { it as String } ?: error("Invalid album"))
+                                "cancelLoudness" -> PlaybackService.instance?.cancelLoudness()
                                 "equalizer" ->
                                     Equalizer.set(
                                         args["enabled"] == true,
                                         (args["gains"] as? List<*>).orEmpty().map { (it as? Number)?.toFloat() ?: 0f },
                                         applicationContext,
+                                    )
+                                "parametricEqualizer" ->
+                                    Equalizer.set(
+                                        args["enabled"] == true, Equalizer.gains.toList(), applicationContext,
+                                        ParametricEq((args["bands"] as? List<*>).orEmpty().take(20).mapNotNull { (it as? Map<*, *>)?.let(EqBand::fromMap) }, (args["preampDb"] as? Number)?.toFloat() ?: 0f),
                                     )
                                 "jump" -> {
                                     val i =
@@ -604,6 +683,8 @@ class MainActivity : FlutterActivity() {
                                 }
                                 "device" ->
                                     PlaybackService.instance?.selectDevice(args["id"] as String)
+                                "retryReceiver" -> PlaybackService.instance?.retryReceiver()
+                                "cancelOutputChange" -> PlaybackService.instance?.cancelOutputChange()
                                 "pin" ->
                                     PlaybackService.instance?.submitPin(args["value"] as String)
                                 "receiverPower" -> PlaybackService.instance?.wakeReceiver()
@@ -620,6 +701,7 @@ class MainActivity : FlutterActivity() {
                             "loadDelta" -> catalog.loadDelta(call.argument<String>("revision"))
                             "artistPhotos" -> catalog.artistPhotos()
                             "sources" -> catalog.sourceList()
+                            "folderLocations" -> catalog.folderLocations(call.arguments as String)
                             "uri" ->
                                 JSONObject.quote(catalog.uri(call.arguments as String).toString())
                             "like" -> {
@@ -800,7 +882,12 @@ class MainActivity : FlutterActivity() {
         val r = picker ?: return
         picker = null
         if (resultCode != RESULT_OK || data == null) {
-            complete(r, if (pickerKind == "cover") JSONObject.NULL else obj("cancelled" to true))
+            lyricExport=null
+            complete(r, when(pickerKind){
+                "cover","lyricsOpen","m3uOpen" -> JSONObject.NULL
+                "lyricsSave","m3uSave" -> false
+                else -> obj("cancelled" to true)
+            })
             return
         }
         val uris = mutableListOf<Uri>()
@@ -813,6 +900,46 @@ class MainActivity : FlutterActivity() {
             return
         }
         val kind = pickerKind
+        if(kind=="m3uOpen"){
+            background(r){
+                val uri=uris.first()
+                val text=contentResolver.openInputStream(uri)?.use{LocalLyrics.text(readLimited(it,524288))}
+                    ?: error("Nieprawidłowa playlista UTF-8/UTF-16")
+                val name=contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use{c->
+                    if(c.moveToFirst())c.getString(0).substringBeforeLast('.') else "Playlist"
+                } ?: "Playlist"
+                val base=if(uri.authority=="com.android.externalstorage.documents")runCatching{
+                    val id=android.provider.DocumentsContract.getDocumentId(uri)
+                    val volume=id.substringBefore(':')
+                    val rest=id.substringAfter(':',"")
+                    val root=if(volume=="primary")android.os.Environment.getExternalStorageDirectory().path
+                    else if(volume.matches(Regex("[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}")))"/storage/"+volume else ""
+                    if(root.isEmpty()||rest.isEmpty()||rest.split('/').any{it=="."||it==".."})""
+                    else root+"/"+rest.substringBeforeLast('/',"")
+                }.getOrDefault("") else ""
+                obj("text" to text,"name" to name,"base" to base)
+            }
+            return
+        }
+        if(kind=="lyricsOpen"){
+            background(r){
+                val text=contentResolver.openInputStream(uris.first())?.use{LocalLyrics.text(readLimited(it,262144))}
+                    ?: error("Nieprawidłowy plik tekstu")
+                JSONObject.quote(text)
+            }
+            return
+        }
+        if(kind=="lyricsSave" || kind=="m3uSave"){
+            val text=lyricExport
+            lyricExport=null
+            if(text==null){r.error("picker","Brak tekstu",null);return}
+            background(r){
+                val stream=contentResolver.openOutputStream(uris.first(),"w") ?: error("Nie można zapisać tekstu")
+                stream.use{it.write(text.toByteArray(Charsets.UTF_8))}
+                true
+            }
+            return
+        }
         val relink = relinkId
         if (kind == "cover") {
             background(r) {
@@ -862,6 +989,11 @@ class MainActivity : FlutterActivity() {
         libraryNotify = null
         transferScanner?.error("cancelled", "Skanowanie przerwane", null)
         transferScanner = null
+        if(pickerKind in listOf("lyricsOpen","lyricsSave","m3uOpen","m3uSave")){
+            picker?.error("cancelled","Wybór pliku przerwany",null)
+            picker=null
+            lyricExport=null
+        }
         detachScan()
         libraryBridge = null
         worker.shutdown()

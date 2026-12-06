@@ -33,9 +33,9 @@ pub struct NetworkConfig {
 /// Protocols that really work in this build. The UI shows nothing else.
 pub fn protocols() -> Vec<&'static str> {
     if cfg!(windows) {
-        vec!["smb", "webdav", "subsonic"]
+        vec!["smb", "webdav", "subsonic", "jellyfin", "plex"]
     } else {
-        vec!["webdav", "subsonic"]
+        vec!["webdav", "subsonic", "jellyfin", "plex"]
     }
 }
 
@@ -46,6 +46,8 @@ pub fn capabilities(kind: &str) -> Vec<&'static str> {
         "files" | "managed" => vec!["tags", "artwork", "stream", "seek", "refresh"],
         // The server keeps its own index: no folders, but favourites, playlists and plays.
         "subsonic" => vec!["search", "tags", "artwork", "stream", "seek", "refresh", "syncLikes", "syncPlaylists", "scrobble"],
+        "jellyfin" => vec!["search","tags","artwork","stream","seek","refresh","syncLikes"],
+        "plex" => vec!["search","tags","artwork","stream","seek","refresh","syncLikes","scrobble"],
         _ => vec!["stream", "seek"],
     }
 }
@@ -243,6 +245,8 @@ pub fn clean(config: &NetworkConfig) -> Result<NetworkConfig> {
         "smb" => clean_smb(config),
         "webdav" => clean_webdav(config),
         "subsonic" => clean_subsonic(config),
+        "jellyfin" => clean_jellyfin(config),
+        "plex" => clean_plex(config),
         _ => bail!("Ten rodzaj źródła nie jest dostępny w tej wersji."),
     }
 }
@@ -331,6 +335,8 @@ pub fn connect(source_id: Option<&str>, config: &NetworkConfig) -> Result<()> {
             dav.list(dav.base()).map(|_| ())
         }
         "subsonic" => subsonic(source_id, config)?.ping().map(|_| ()),
+        "jellyfin" => jellyfin(source_id,config)?.ping(),
+        "plex" => plex(source_id,config)?.sections().map(|_|()),
         _ => bail!("Ten rodzaj źródła nie jest dostępny w tej wersji."),
     }
 }
@@ -444,4 +450,86 @@ mod tests {
         c.domain = "DOM".into();
         assert_eq!(login_name(&c), r"DOM\mat");
     }
+}
+
+
+/// Experimental user-token connection. The account ID is public metadata;
+/// the token uses the same system credential store as other sources.
+pub fn clean_jellyfin(config:&NetworkConfig)->Result<NetworkConfig>{
+    let url=crate::jellyfin::clean_address(&config.url)?;
+    let user=config.user.trim().to_owned();
+    anyhow::ensure!(crate::jellyfin::id_ok(&user),"Invalid Jellyfin user ID");
+    if let Some(token)=&config.password{
+        anyhow::ensure!(crate::jellyfin::id_ok(token),"Invalid Jellyfin user token");
+    }
+    Ok(NetworkConfig{protocol:"jellyfin".into(),url:url.to_string(),user,
+        name:if config.name.trim().is_empty(){"Jellyfin".into()}else{config.name.trim().chars().take(80).collect()},
+        domain:if crate::jellyfin::id_ok(&config.domain){config.domain.clone()}else{String::new()},
+        password:config.password.clone(),..Default::default()})
+}
+pub fn jellyfin(id:Option<&str>,config:&NetworkConfig)->Result<std::sync::Arc<crate::jellyfin::Jellyfin>>{
+    let config=clean_jellyfin(config)?;
+    let token=match (config.password,id){
+        (Some(t),_)=>t,
+        (None,Some(id))=>crate::secrets::load(id)?.ok_or_else(||anyhow::anyhow!("Missing Jellyfin token"))?,
+        _=>bail!("Missing Jellyfin token"),
+    };
+    // A stable source-scoped identifier, not the credential.
+    use sha2::{Digest,Sha256};
+    let device=if config.domain.is_empty(){crate::catalog::hex(Sha256::digest(format!("mytify-jellyfin\0{}",id.unwrap_or(&config.user)).as_bytes()))}else{config.domain.clone()};
+    Ok(std::sync::Arc::new(crate::jellyfin::Jellyfin::new(&config.url,&token,&config.user,&device)?))
+}
+
+
+/// Convert interactive password credentials into an ordinary user-token config.
+/// The existing domain field is reserved for the non-secret Jellyfin device ID.
+/// Never persist or serialize the raw account password.
+pub fn jellyfin_login_config(catalog:&crate::catalog::Catalog,id:Option<&str>,input:&NetworkConfig)->Result<(NetworkConfig,bool)>{
+    let url=crate::jellyfin::clean_address(&input.url)?.to_string();
+    let old=match id{
+        Some(id)=>{
+            let v=catalog.network_settings(id)?.ok_or_else(||anyhow::anyhow!("Missing Jellyfin settings"))?;
+            anyhow::ensure!(v.protocol=="jellyfin"&&v.url==url,"Add a new Jellyfin source for a different server");
+            Some(v)
+        }
+        None=>None,
+    };
+    if input.user.trim().is_empty()&&input.password.is_none(){
+        let mut saved=old.ok_or_else(||anyhow::anyhow!("Enter Jellyfin username and password"))?;
+        saved.name=input.name.clone();
+        return Ok((clean_jellyfin(&saved)?,false));
+    }
+    let device=crate::catalog::hex(crate::catalog::getrandom_bytes()?);
+    let pw=input.password.as_deref().ok_or_else(||anyhow::anyhow!("Enter Jellyfin password"))?;
+    let (mut user,token)=crate::jellyfin::Jellyfin::authenticate(&url,input.user.trim(),pw,&device)?;
+    if let Some(old)=old{
+        if !old.user.replace("-","").eq_ignore_ascii_case(&user.replace("-","")){
+            if let Ok(c)=crate::jellyfin::Jellyfin::new(&url,&token,&user,&device){let _=c.logout();}
+            bail!("Add a new Jellyfin source for a different account");
+        }
+        user=old.user;
+    }
+    let config=clean_jellyfin(&NetworkConfig{protocol:"jellyfin".into(),url,user,
+        name:input.name.clone(),domain:device,password:Some(token),..Default::default()})?;
+    Ok((config,true))
+}
+
+pub fn clean_plex(config:&NetworkConfig)->Result<NetworkConfig>{
+    let url=url::Url::parse(config.url.trim()).map_err(|_|anyhow::anyhow!("Invalid Plex server address"))?;
+    anyhow::ensure!(url.scheme()=="https"&&url.host_str().is_some()&&url.username().is_empty()&&url.password().is_none()&&url.query().is_none()&&url.fragment().is_none()&&url.path()=="/","Plex requires an HTTPS server origin");
+    Ok(NetworkConfig{protocol:"plex".into(),url:url.to_string(),name:if config.name.trim().is_empty(){"Plex".into()}else{config.name.trim().chars().take(80).collect()},
+        domain:config.domain.clone(),password:config.password.clone(),..Default::default()})
+}
+pub fn plex(id:Option<&str>,config:&NetworkConfig)->Result<std::sync::Arc<crate::plex::Plex>>{
+    let config=clean_plex(config)?;
+    let token=match (config.password,id){
+        (Some(t),_)=>t,
+        (None,Some(id))=>crate::secrets::load(id)?.ok_or_else(||anyhow::anyhow!("Missing Plex token"))?,
+        _=>bail!("Missing Plex token"),
+    };
+    use sha2::{Digest,Sha256};
+    let device=crate::catalog::hex(Sha256::digest(format!("mytify-plex\0{}",config.url).as_bytes()));
+    let client=crate::plex::Plex::new(&config.url,&token,&device)?;
+    if !config.domain.is_empty(){anyhow::ensure!(client.identity()?==config.domain,"Plex server identity changed");}
+    Ok(std::sync::Arc::new(client))
 }

@@ -248,7 +248,7 @@ fn start_job(app: &Arc<App>, scan: ScanRequest) -> Result<String> {
             })?;
             // Music servers: playlists follow the library.
             for s in app.catalog.sources()?.into_iter().filter(|s| {
-                s.kind == "subsonic" && s.state == "online" && only.as_ref().is_none_or(|o| *o == s.id)
+                matches!(s.kind.as_str(),"subsonic"|"jellyfin"|"plex") && !report.cancelled && s.state == "online" && only.as_ref().is_none_or(|o| *o == s.id)
             }) {
                 if let Err(e) = crate::playlist_sync::sync(&app.catalog, &app.transfer, &s.id) {
                     report.errors.push(format!("{}: playlisty: {e}", s.name));
@@ -279,7 +279,7 @@ fn start_job(app: &Arc<App>, scan: ScanRequest) -> Result<String> {
 fn flush_servers(app: &Arc<App>) {
     let catalog = app.catalog.clone();
     thread::spawn(move || {
-        for s in catalog.sources().unwrap_or_default().into_iter().filter(|s| s.kind == "subsonic") {
+        for s in catalog.sources().unwrap_or_default().into_iter().filter(|s| matches!(s.kind.as_str(),"subsonic"|"jellyfin"|"plex")) {
             let _ = catalog.flush_pending(&s.id);
         }
     });
@@ -370,6 +370,9 @@ fn handle(app: Arc<App>, mut request: Request) -> Result<()> {
         }
         if path == "/api/player/idle" && method == Method::Get {
             return send_json(request, 200, json!({ "idleMs": system_idle_ms() }));
+        }
+        if path == "/api/player/waveform" && method == Method::Get {
+            return send_json(request,200,app.player.waveform().unwrap_or(Value::Null));
         }
         if path == "/api/player/levels" && method == Method::Get {
             return send_json(request, 200, json!({ "bands": app.player.levels() }));
@@ -491,13 +494,44 @@ fn handle(app: Arc<App>, mut request: Request) -> Result<()> {
                     crate::network::queue_air(1, pin.into());
                     return Ok(());
                 }
+                if action=="castTrust"{
+                    let id=v["id"].as_str().ok_or_else(||anyhow!("Missing Cast ID"))?;
+                    let pin=v["fingerprint"].as_str().ok_or_else(||anyhow!("Missing Cast fingerprint"))?;
+                    anyhow::ensure!(!app.network.active(),"Disconnect the current receiver before pairing");
+                    return crate::network::trust_cast(id,pin);
+                }
+                if action=="retryReceiver"{return app.network.retry_receiver();}
                 if action == "device" {
                     let id = v["id"].as_str().unwrap_or("");
-                    if let Some(t) = crate::network::target(id).filter(|t| t.kind == "dlna") {
+                    if let Some(t) = crate::network::target(id).filter(|t| matches!(t.kind.as_str(),"dlna"|"cast")) {
                         let state = app.network.state(serde_json::to_value(app.player.state())?);
-                        app.player.command(crate::audio::Action::Pause)?;
-                        app.network.deselect();
-                        return app.network.select(t, &state);
+                        let was_remote=app.network.active();
+                        if t.kind=="cast"{
+                            anyhow::ensure!(!was_remote,"Disconnect the current network receiver before selecting Cast");
+                            // Validate trust and prepare paused first, preserving local playback
+                            // if the new connection fails.
+                            let mut paused=state.clone();paused["playing"]=json!(false);
+                            app.network.select(t,&paused)?;
+                            if let Err(e)=app.player.command(crate::audio::Action::Pause){app.network.deselect();return Err(e);}
+                            if state["playing"]==true&&!state["queueIds"].as_array().is_none_or(|a|a.is_empty()){
+                                if let Err(e)=app.network.command(&json!({"action":"play"})){
+                                    app.network.deselect();let _=app.player.command(crate::audio::Action::Play);return Err(e);
+                                }
+                            }
+                            return Ok(());
+                        }
+                        if !was_remote{
+                            let mut paused=state.clone();paused["playing"]=json!(false);
+                            app.network.select(t,&paused)?;
+                            if let Err(e)=app.player.command(crate::audio::Action::Pause){app.network.deselect();return Err(e);}
+                            if state["playing"]==true&&state["queueIds"].as_array().is_some_and(|a|!a.is_empty()){
+                                if let Err(e)=app.network.command(&json!({"action":"play"})){app.network.deselect();return Err(e);}
+                            }
+                            return Ok(());
+                        }
+                        // A remote-to-remote change must be explicit, not destroy a
+                        // working session before the new destination is verified.
+                        bail!("Disconnect the current network receiver before selecting another");
                     }
                     let old = app.network.state(serde_json::to_value(app.player.state())?);
                     let was_remote = app.network.active();
@@ -549,6 +583,49 @@ fn handle(app: Arc<App>, mut request: Request) -> Result<()> {
                     app.network.state(serde_json::to_value(app.player.state())?),
                 ),
                 Err(e) => send_error(request, 400, e),
+            };
+        }
+        if path == "/api/folder-locations" && method == Method::Get {
+            let source=parsed.query_pairs().find(|(k,_)|k=="source").map(|(_,v)|v.into_owned()).unwrap_or_default();
+            return match app.catalog.folder_locations(&source){
+                Ok(v)=>send_json(request,200,v),
+                Err(e)=>send_error(request,400,e),
+            };
+        }
+        if (path == "/api/playlist/jellyfin" || path == "/api/playlist/plex") && method == Method::Post {
+            let result=(||->Result<Value>{
+                let v=read_json(&mut request)?;
+                let source=v["source"].as_str().ok_or_else(||anyhow!("Missing source"))?;
+                let name=v["name"].as_str().ok_or_else(||anyhow!("Missing playlist name"))?;
+                let ids:Vec<String>=serde_json::from_value(v["ids"].clone())?;
+                let id=if path.ends_with("/plex"){crate::playlist_sync::publish_plex(&app.catalog,source,name,&ids)?}else{crate::playlist_sync::publish_jellyfin(&app.catalog,source,name,&ids)?};
+                Ok(json!({"id":id}))
+            })();
+            return match result{Ok(v)=>send_json(request,200,v),Err(e)=>send_error(request,400,e)};
+        }
+        if path == "/api/playlist/file" && method == Method::Post {
+            let result=read_json(&mut request).and_then(|v|playlist_file(&v));
+            return match result{Ok(v)=>send_json(request,200,v),Err(e)=>send_error(request,400,e)};
+        }
+        if path == "/api/lyrics/file" && method == Method::Post {
+            let result=read_json(&mut request).and_then(|v|lyric_file(&v));
+            return match result{
+                Ok(v)=>send_json(request,200,v),
+                Err(e)=>send_error(request,400,e),
+            };
+        }
+        if path == "/api/lyrics/lookup" && method == Method::Post {
+            let result=read_json(&mut request).and_then(|v|crate::lyrics_lookup::lookup_lyrics(&v));
+            return match result{
+                Ok(v)=>send_json(request,200,v),
+                Err(e)=>send_error(request,502,e),
+            };
+        }
+        if path == "/api/lyrics" && method == Method::Get {
+            let id=parsed.query_pairs().find(|(k,_)|k=="id").map(|(_,v)|v.into_owned()).unwrap_or_default();
+            return match app.catalog.local_lyrics(&id){
+                Ok(v)=>send_json(request,200,v),
+                Err(e)=>send_error(request,400,e),
             };
         }
         if path == "/api/metadata/search" && method == Method::Get {
@@ -842,6 +919,15 @@ fn handle(app: Arc<App>, mut request: Request) -> Result<()> {
                 };
             }
         }
+        if path == "/api/sources/plex-auth" && method == Method::Post {
+            let args=read_json(&mut request)?;
+            if args["action"].as_str()==Some("connect")&&app.busy.load(Ordering::Acquire){
+                return send_error(request,409,"Zaczekaj na zakończenie skanowania.");
+            }
+            return match crate::plex::cloud_action(&app.catalog,&args){
+                Ok(v)=>send_json(request,200,v),Err(e)=>send_error(request,400,e)
+            };
+        }
         if path == "/api/sources/probe" && method == Method::Post {
             // Before playing from a NAS: reach the shares now instead of waiting for the background check.
             app.catalog.probe_network_sources()?;
@@ -861,8 +947,41 @@ fn handle(app: Arc<App>, mut request: Request) -> Result<()> {
                     Ok(c) => c,
                     Err(_) => return send_error(request, 400, "Nieprawidłowe ustawienia źródła."),
                 };
+            // Password login is handled before the generic token-only source path.
+            if config.protocol=="jellyfin" && args["config"]["authMode"].as_str()==Some("password") {
+                if path!="/api/sources/test"&&path!="/api/sources/save"{
+                    return send_error(request,400,"Unsupported Jellyfin operation");
+                }
+                if path=="/api/sources/save"&&app.busy.load(Ordering::Acquire){
+                    return send_error(request,409,"Zaczekaj na zakończenie skanowania.");
+                }
+                let result=(||->Result<Value>{
+                    let (resolved,fresh)=crate::sources::jellyfin_login_config(&app.catalog,id.as_deref(),&config)?;
+                    if path=="/api/sources/test"{
+                        let client=crate::sources::jellyfin(id.as_deref(),&resolved)?;
+                        let checked=client.ping();
+                        if fresh{let _=client.logout();}
+                        checked?;
+                        Ok(json!({"ok":true,"folders":[],"message":"Połączono z Jellyfin."}))
+                    }else{
+                        let saved=app.catalog.save_network_source(id.as_deref(),&resolved);
+                        if saved.is_err()&&fresh{
+                            if let Ok(client)=crate::sources::jellyfin(id.as_deref(),&resolved){let _=client.logout();}
+                        }
+                        saved.map(|id|json!({"id":id}))
+                    }
+                })();
+                return match result{Ok(v)=>send_json(request,200,v),Err(e)=>send_error(request,400,e)};
+            }
             // Network calls can take a while; this request has its own thread.
             let result = match path.as_str() {
+                "/api/sources/test" if config.protocol == "plex" => {
+                    crate::sources::plex(id.as_deref(),&config).and_then(|c|c.sections()).map(|sections|json!({"ok":true,"folders":[],"message":format!("Plex: {} music libraries",sections.len())}))
+                }
+                "/api/sources/test" if config.protocol == "jellyfin" => {
+                    crate::sources::jellyfin(id.as_deref(),&config).and_then(|c|c.ping())
+                        .map(|_|json!({"ok":true,"folders":[],"message":"Połączono z Jellyfin."}))
+                }
                 "/api/sources/test" if config.protocol == "subsonic" => {
                     crate::sources::describe(id.as_deref(), &config)
                         .map(|message| json!({"ok":true,"folders":[],"message":message}))
@@ -1210,4 +1329,81 @@ fn system_idle_ms() -> Option<u64> {
         }
     }
     None
+}
+
+fn lyric_file(v:&Value)->Result<Value>{
+    #[cfg(not(windows))]
+    {
+        let _=v;
+        bail!("Systemowy wybór plików jest dostępny na Windows");
+    }
+    #[cfg(windows)]
+    {
+        use std::io::Write;
+        match v["action"].as_str(){
+            Some("open")=>{
+                let Some(path)=rfd::FileDialog::new().add_filter("Teksty", &["lrc","txt","ttml"]).pick_file() else{return Ok(Value::Null);};
+                anyhow::ensure!(path.is_file(),"Nieprawidłowy plik");
+                let mut bytes=Vec::new();
+                File::open(path)?.take(262145).read_to_end(&mut bytes)?;
+                anyhow::ensure!(bytes.len()<=262144,"Plik tekstu jest za duży");
+                let text=crate::catalog::decode_lyric_text(&bytes).ok_or_else(||anyhow!("Nieprawidłowy tekst UTF-8/UTF-16"))?;
+                Ok(json!(text))
+            }
+            Some("save")=>{
+                let text=v["text"].as_str().unwrap_or("");
+                let ext=v["extension"].as_str().unwrap_or("");
+                anyhow::ensure!(matches!(ext,"lrc"|"txt"|"ttml") && !text.trim().is_empty() && text.len()<=262144 && !text.contains('\0'),"Nieprawidłowy tekst");
+                let title:String=v["title"].as_str().unwrap_or("lyrics").chars().filter(|c|!c.is_control() && !r#"\/:*?"<>|"#.contains(*c)).take(80).collect();
+                let title=title.trim_matches([' ','.']);
+                let name=format!("{}.{}",if title.is_empty(){"lyrics"}else{title},ext);
+                let Some(path)=rfd::FileDialog::new().add_filter("Teksty",&[ext]).set_file_name(name).save_file() else{return Ok(json!(false));};
+                // Even if the dialog selected an existing file, refuse to overwrite.
+                let mut file=fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+                let saved=file.write_all(text.as_bytes()).and_then(|_|file.sync_all());
+                drop(file);
+                if let Err(e)=saved{
+                    let _=fs::remove_file(&path);
+                    return Err(e.into());
+                }
+                Ok(json!(true))
+            }
+            _=>bail!("Nieznana operacja tekstu"),
+        }
+    }
+}
+
+
+fn playlist_file(v:&Value)->Result<Value>{
+    #[cfg(not(windows))]
+    {let _=v;bail!("Systemowy wybór plików jest dostępny na Windows");}
+    #[cfg(windows)]
+    {
+        use std::io::Write;
+        match v["action"].as_str(){
+            Some("open")=>{
+                let Some(path)=rfd::FileDialog::new().add_filter("M3U / M3U8",&["m3u","m3u8"]).pick_file() else{return Ok(Value::Null);};
+                anyhow::ensure!(path.is_file(),"Nieprawidłowy plik");
+                let mut bytes=Vec::new();
+                File::open(&path)?.take(524289).read_to_end(&mut bytes)?;
+                anyhow::ensure!(bytes.len()<=524288,"Playlista jest za duża");
+                let text=crate::catalog::decode_lyric_text(&bytes).ok_or_else(||anyhow!("Wymagany plik UTF-8 lub UTF-16"))?;
+                Ok(json!({"text":text,"name":path.file_stem().unwrap_or_default().to_string_lossy(),"base":path.parent().map(|p|p.to_string_lossy().into_owned()).unwrap_or_default()}))
+            }
+            Some("save")=>{
+                let text=v["text"].as_str().unwrap_or("");
+                let ext=v["extension"].as_str().unwrap_or("");
+                anyhow::ensure!(matches!(ext,"m3u"|"m3u8") && !text.trim().is_empty() && text.len()<=524288 && !text.contains('\0'),"Nieprawidłowa playlista");
+                let title:String=v["title"].as_str().unwrap_or("playlist").chars().filter(|c|!c.is_control() && !r#"\/:*?"<>|"#.contains(*c)).take(80).collect();
+                let title=title.trim_matches([' ','.']);
+                let name=format!("{}.{}",if title.is_empty(){"playlist"}else{title},ext);
+                let Some(path)=rfd::FileDialog::new().add_filter("M3U / M3U8",&[ext]).set_file_name(name).save_file() else{return Ok(json!(false));};
+                let mut file=fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+                file.write_all(text.as_bytes())?;
+                file.sync_all()?;
+                Ok(json!(true))
+            }
+            _=>bail!("Nieznana operacja playlisty"),
+        }
+    }
 }

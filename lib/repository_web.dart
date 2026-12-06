@@ -135,6 +135,8 @@ class WebLibraryRepository extends LibraryRepository
   @override
   Future<List<String>> networkProtocols() async => [for (final p in await _net('protocols', '') as List) p as String];
   @override
+  Future<Map<String,dynamic>> plexAuth(Map<String,dynamic> args) async => Map<String,dynamic>.from(await _net('plex-auth',args) as Map);
+  @override
   Future<({List<String> folders, String? message})> testSource(Map<String, dynamic> config, {String? id}) async {
     final r = await _net('test', {'id': id, 'config': config}) as Map;
     return (folders: [for (final f in r['folders'] as List? ?? const []) f as String], message: r['message'] as String?);
@@ -190,6 +192,43 @@ class WebLibraryRepository extends LibraryRepository
   Future<dynamic> _meta(String action, Object? args) async => jsonDecode(
     (await _metadata(action.toJS, jsonEncode(args).toJS).toDart).toDart,
   );
+  @override
+  Future<List<Map<String,dynamic>>> folderLocations(String sourceId) async =>
+      [for(final v in (await _meta('folderLocations',sourceId)) as List) Map<String,dynamic>.from(v as Map)];
+  @override
+  Future<String> publishPlex(String source,String name,List<String> ids) async{
+    final args={'source':source,'name':name,'ids':ids};
+    final result=await _meta('publishPlex',args);
+    return (result as Map)['id'] as String;
+  }
+  @override
+  Future<String> publishJellyfin(String source,String name,List<String> ids) async{
+    final args={'source':source,'name':name,'ids':ids};
+    final result=await _meta('publishJellyfin',args);
+    return (result as Map)['id'] as String;
+  }
+  @override
+  Future<Map<String,dynamic>?> pickM3u() async {
+    final v=await _meta('playlistFile',{'action':'open'});
+    return v is Map?Map<String,dynamic>.from(v as Map):null;
+  }
+  @override
+  Future<bool> saveM3u(String name,String extension,String text) async => await _meta('playlistFile',{'action':'save','title':name,'extension':extension,'text':text})==true;
+  @override
+  Future<String?> pickLyrics() async => (await _meta('lyricsFile',{'action':'open'})) as String?;
+  @override
+  Future<bool> exportLyrics(String title,String extension,String text) async =>
+      await _meta('lyricsFile',{'action':'save','title':title,'extension':extension,'text':text})==true;
+  @override
+  Future<Map<String,dynamic>?> localLyrics(String id) async {
+    final value=await _meta('lyrics',id);
+    return value is Map?Map<String,dynamic>.from(value):null;
+  }
+  @override
+  Future<Map<String,dynamic>?> findLyrics(Track track) async {
+    final value=await _meta('lyricsLookup',{'title':track.title,'artist':track.artist,'album':track.album,'durationMs':track.durationMs});
+    return value is Map?Map<String,dynamic>.from(value):null;
+  }
   @override
   Future<List<ReleaseCandidate>> findReleases(
     String album,
@@ -259,6 +298,11 @@ class WebLibraryRepository extends LibraryRepository
 
   @override
   bool get hasAudioLevels => true;
+  @override
+  Future<Map<String,dynamic>?> audioWaveform() async{
+    final v=await _audioApi('waveform',null);
+    return v is Map?Map<String,dynamic>.from(v):null;
+  }
   @override
   Future<List<double>?> audioLevels() async =>
       levelsFrom(await _audioApi('levels', null));

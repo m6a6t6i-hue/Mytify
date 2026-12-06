@@ -42,6 +42,8 @@ pub struct Track {
     pub sample_rate: u32,
     pub bit_depth: u8,
     pub added_at: i64,
+    #[serde(default)]
+    pub year: u32,
     pub cover: Option<String>,
     pub liked: bool,
     pub available: bool,
@@ -127,7 +129,7 @@ pub struct Catalog {
     db: Mutex<Connection>,
 }
 
-const TRACK_SELECT: &str = "SELECT t.id,t.title,t.artist,t.album,t.album_artist,t.file_name,t.format,t.size,t.duration_ms,t.track_number,t.disc_number,t.sample_rate,t.bit_depth,t.added_at,t.cover,t.liked,MAX(CASE WHEN l.available=1 AND s.state IN ('online','partial','scanning') THEN 1 ELSE 0 END),COUNT(l.path_key),MIN(CASE WHEN s.kind='managed' THEN 1 ELSE 0 END),MAX(CASE WHEN s.kind='downloads' AND l.available=1 THEN 1 ELSE 0 END),MAX(CASE WHEN s.kind IN ('smb','webdav','subsonic') THEN 1 ELSE 0 END) FROM tracks t JOIN locations l ON l.track_id=t.id JOIN sources s ON s.id=l.source_id";
+const TRACK_SELECT: &str = "SELECT t.id,t.title,t.artist,t.album,t.album_artist,t.file_name,t.format,t.size,t.duration_ms,t.track_number,t.disc_number,t.sample_rate,t.bit_depth,t.added_at,t.cover,t.liked,MAX(CASE WHEN l.available=1 AND s.state IN ('online','partial','scanning') THEN 1 ELSE 0 END),COUNT(l.path_key),MIN(CASE WHEN s.kind='managed' THEN 1 ELSE 0 END),MAX(CASE WHEN s.kind='downloads' AND l.available=1 THEN 1 ELSE 0 END),MAX(CASE WHEN s.kind IN ('smb','webdav','subsonic','jellyfin','plex') THEN 1 ELSE 0 END),t.year FROM tracks t JOIN locations l ON l.track_id=t.id JOIN sources s ON s.id=l.source_id";
 
 fn track_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
     Ok(Track {
@@ -152,10 +154,17 @@ fn track_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
         managed: r.get(18)?,
         offline: r.get(19)?,
         remote: r.get(20)?,
+        year: r.get(21)?,
         edited: false,
         metadata_source: String::new(),
         release_id: None,
     })
+}
+
+pub(crate) fn tag_year(tag:Option<&lofty::tag::Tag>)->u32{
+    tag.and_then(|t|t.get_string(ItemKey::RecordingDate).or_else(||t.get_string(ItemKey::Year)))
+        .and_then(|s|s.trim().get(..4)).and_then(|s|s.parse::<u32>().ok())
+        .filter(|y|(1000..=9999).contains(y)).unwrap_or(0)
 }
 
 pub fn now_ms() -> i64 {
@@ -239,6 +248,18 @@ pub(crate) fn riff_text(value: String, wav: bool) -> String {
     value.trim_matches('\0').trim().to_string()
 }
 
+pub(crate) fn decode_lyric_text(bytes:&[u8])->Option<String>{
+    let s=if bytes.starts_with(&[0xff,0xfe]) || bytes.starts_with(&[0xfe,0xff]){
+        let le=bytes[0]==0xff;
+        if (bytes.len()-2)%2!=0{return None;}
+        let units:Vec<u16>=bytes[2..].chunks_exact(2).map(|b|if le{u16::from_le_bytes([b[0],b[1]])}else{u16::from_be_bytes([b[0],b[1]])}).collect();
+        String::from_utf16(&units).ok()?
+    }else{
+        String::from_utf8(bytes.strip_prefix(&[0xef,0xbb,0xbf]).unwrap_or(bytes).to_vec()).ok()?
+    };
+    (!s.trim().is_empty() && !s.contains('\0')).then_some(s)
+}
+
 impl Catalog {
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
         let root = root.as_ref().to_path_buf();
@@ -278,9 +299,12 @@ impl Catalog {
           CREATE TABLE IF NOT EXISTS kept_playlists(playlist_id TEXT PRIMARY KEY);
           CREATE TABLE IF NOT EXISTS remote_art(source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,art_id TEXT NOT NULL,cover TEXT,PRIMARY KEY(source_id,art_id));
           CREATE TABLE IF NOT EXISTS pending_sync(id INTEGER PRIMARY KEY AUTOINCREMENT,source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,kind TEXT NOT NULL,item TEXT NOT NULL,value TEXT NOT NULL,created INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS plex_user_state(source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,item TEXT NOT NULL,rating REAL,view_count INTEGER,last_viewed_at INTEGER,PRIMARY KEY(source_id,item));
           CREATE TABLE IF NOT EXISTS remote_playlists(source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,remote_id TEXT NOT NULL,local_id TEXT NOT NULL,server_hash TEXT NOT NULL,local_hash TEXT NOT NULL,PRIMARY KEY(source_id,remote_id));
           PRAGMA user_version=4;
           UPDATE sources SET state='partial' WHERE state='scanning';")?;
+        let has_year:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('tracks') WHERE name='year')",[],|r|r.get(0))?;
+        if !has_year{db.execute_batch("ALTER TABLE tracks ADD COLUMN year INTEGER NOT NULL DEFAULT 0;")?;}
         // Additive schema: all catalog writers, including scan/download, participate.
         db.execute_batch(r#"CREATE TABLE IF NOT EXISTS ui_catalog_revision(id INTEGER PRIMARY KEY CHECK(id=1),rev INTEGER NOT NULL,floor INTEGER NOT NULL);
           INSERT OR IGNORE INTO ui_catalog_revision VALUES(1,0,0);
@@ -346,7 +370,7 @@ impl Catalog {
         // No aggregate over all locations merely to check local roots.
         let roots = {
             let db = self.db()?;
-            let mut stmt = db.prepare("SELECT id,path,state FROM sources WHERE kind NOT IN ('files','smb','webdav','subsonic')")?;
+            let mut stmt = db.prepare("SELECT id,path,state FROM sources WHERE kind NOT IN ('files','smb','webdav','subsonic','jellyfin','plex')")?;
             let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
@@ -437,7 +461,7 @@ impl Catalog {
         id: Option<&str>,
         config: &crate::sources::NetworkConfig,
     ) -> Result<String> {
-        let config = crate::sources::clean(config)?;
+        let mut config = crate::sources::clean(config)?;
         let kind = config.protocol.clone();
         // Where the source lives and the key that makes two equal sources one.
         let (stored, key) = match kind.as_str() {
@@ -446,6 +470,8 @@ impl Catalog {
                 (root.to_string_lossy().into_owned(), path_key(&root))
             }
             "subsonic" => (config.url.clone(), format!("{}|{}", config.url.to_lowercase(), config.user)),
+            "jellyfin" => (config.url.clone(), format!("{}|{}", config.url, config.user)),
+            "plex" => (config.url.clone(),config.url.clone()),
             _ => {
                 let root = crate::sources::webdav_root(&config, "")?;
                 (root.to_string(), root.to_string().to_lowercase())
@@ -467,6 +493,22 @@ impl Catalog {
             Some(_) if adding => bail!("Ten folder sieciowy jest już dodany."),
             None if !adding => bail!("Nie znaleziono źródła."),
             _ => {}
+        }
+        if kind=="plex"{
+            if let Some(old)=self.network_settings(&id)?{
+                anyhow::ensure!(old.url==config.url,"Add a new Plex source for a different server");
+                anyhow::ensure!(config.domain.is_empty()||config.domain==old.domain,"Plex server identity changed");
+                config.domain=old.domain;
+            }
+            let client=crate::sources::plex(if adding{None}else{Some(&id)},&config)?;
+            client.sections()?;
+            config.domain=client.identity()?;
+        }
+        if kind=="jellyfin"{
+            if let Some(old)=self.network_settings(&id)?{
+                anyhow::ensure!(old.url==config.url&&old.user==config.user,"Add a new Jellyfin source for a different server or account");
+            }
+            crate::sources::jellyfin(if adding{None}else{Some(&id)},&config)?.ping()?;
         }
         if let Some(password) = &config.password {
             crate::secrets::store(&id, &crate::sources::login_name(&config), password)?;
@@ -500,7 +542,7 @@ impl Catalog {
         self.db()
             .and_then(|db| {
                 Ok(db.query_row(
-                    "SELECT COALESCE(SUM(CASE WHEN s.kind IN ('smb','webdav','subsonic') THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN s.kind NOT IN ('smb','webdav','subsonic') AND l.available=1 THEN 1 ELSE 0 END),0) FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?",
+                    "SELECT COALESCE(SUM(CASE WHEN s.kind IN ('smb','webdav','subsonic','jellyfin','plex') THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN s.kind NOT IN ('smb','webdav','subsonic','jellyfin','plex') AND l.available=1 THEN 1 ELSE 0 END),0) FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?",
                     [id],
                     |r| Ok(r.get::<_, i64>(0)? > 0 && r.get::<_, i64>(1)? == 0),
                 )?)
@@ -509,7 +551,7 @@ impl Catalog {
     }
     /// Background reachability check, so the library shows the real state of a NAS.
     pub fn probe_network_sources(&self) -> Result<()> {
-        for source in self.sources()?.into_iter().filter(|s| matches!(s.kind.as_str(), "smb" | "webdav" | "subsonic")) {
+        for source in self.sources()?.into_iter().filter(|s| matches!(s.kind.as_str(), "smb" | "webdav" | "subsonic" | "jellyfin" | "plex")) {
             let reachable = self.reconnect(&source.id).is_ok()
                 && (source.kind != "smb" || self
                     .db()?
@@ -530,7 +572,7 @@ impl Catalog {
                 "UPDATE sources SET state=?1 WHERE id=?2 AND state<>'scanning'",
                 params![state, source.id],
             )?;
-            if reachable && source.kind == "subsonic" {
+            if reachable && matches!(source.kind.as_str(),"subsonic"|"jellyfin"|"plex") {
                 let _ = self.flush_pending(&source.id);
             }
         }
@@ -653,7 +695,7 @@ impl Catalog {
         // A music server keeps its own favourites: remember the change and send it when
         // the server is reachable. The newest local choice replaces an unsent older one.
         let remote: Vec<(String, String)> = {
-            let mut stmt = tx.prepare("SELECT l.source_id,l.path FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?1 AND s.kind='subsonic'")?;
+            let mut stmt = tx.prepare("SELECT l.source_id,l.path FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?1 AND s.kind IN ('subsonic','jellyfin','plex')")?;
             let rows = stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
             rows
         };
@@ -811,11 +853,36 @@ impl Catalog {
         tx.commit()?;
         Ok(())
     }
+    /// Actual folder segments from catalog locations, not artist/album tags.
+    /// No filesystem traversal or source reconnect.
+    pub fn folder_locations(&self,source:&str)->Result<serde_json::Value>{
+        let db=self.db()?;
+        let (root,kind):(String,String)=db.query_row("SELECT path,kind FROM sources WHERE id=?1",[source],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        let mut stmt=db.prepare("SELECT track_id,path,display_name,available FROM locations WHERE source_id=?1 ORDER BY path_key")?;
+        let rows=stmt.query_map([source],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,bool>(3)?)))?;
+        let mut out=Vec::new();
+        for row in rows{
+            let (id,path,name,available)=row?;
+            let mut folders=Vec::new();
+            if !matches!(kind.as_str(),"files"|"subsonic"|"webdav"|"jellyfin"|"plex"){
+                if let Ok(rel)=Path::new(&path).strip_prefix(Path::new(&root)){
+                    if let Some(parent)=rel.parent(){
+                        folders=parent.components().filter_map(|c|match c{
+                            std::path::Component::Normal(s)=>Some(s.to_string_lossy().into_owned()),_=>None,
+                        }).collect();
+                    }
+                }
+            }
+            let physical=if matches!(kind.as_str(),"webdav"|"subsonic"|"jellyfin"|"plex"){None}else{Some(path)};
+            out.push(serde_json::json!({"id":id,"folders":folders,"name":name,"available":available,"physicalPath":physical}));
+        }
+        Ok(serde_json::Value::Array(out))
+    }
     pub fn audio_path(&self, id: &str) -> Result<PathBuf> {
         // Local copies first, network shares last; available locations before stale ones.
         let paths: Vec<(String, String, String)> = {
             let db = self.db()?;
-            let mut stmt = db.prepare("SELECT l.path,s.id,s.kind FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?1 AND s.kind NOT IN ('webdav','subsonic') ORDER BY CASE WHEN s.kind='smb' THEN 1 ELSE 0 END,l.available DESC")?;
+            let mut stmt = db.prepare("SELECT l.path,s.id,s.kind FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?1 AND s.kind NOT IN ('webdav','subsonic','jellyfin','plex') ORDER BY CASE WHEN s.kind='smb' THEN 1 ELSE 0 END,l.available DESC")?;
             let values = stmt
                 .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -848,6 +915,39 @@ impl Catalog {
             bail!("Źródło niedostępne. {e}");
         }
         bail!("Plik jest niedostępny. Podłącz źródło i wykonaj ponowny skan.")
+    }
+    /// Local and available SMB lyrics lookup. Do not reconnect offline sources.
+    pub fn local_lyrics(&self,id:&str)->Result<serde_json::Value>{
+        let paths:Vec<String>={
+            let db=self.db()?;
+            let mut stmt=db.prepare("SELECT l.path FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?1 AND l.available=1 AND s.kind NOT IN ('webdav','subsonic','jellyfin','plex') AND s.state<>'offline' ORDER BY CASE WHEN s.kind='smb' THEN 1 ELSE 0 END,l.path")?;
+            let rows=stmt.query_map([id],|r|r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        for raw in paths{
+            let path=PathBuf::from(raw);
+            let Ok(path)=fs::canonicalize(&path).map(|p| if path_key(&p)==path_key(&path){p}else{PathBuf::new()}) else{continue};
+            if !path.is_file(){continue;}
+            for ext in ["ttml","lrc","txt"]{
+                let sibling=path.with_extension(ext);
+                let Ok(real)=fs::canonicalize(&sibling) else{continue};
+                if path_key(&real)!=path_key(&sibling) || !real.is_file(){continue;}
+                let Ok(file)=File::open(real) else{continue};
+                let mut bytes=Vec::new();
+                if file.take(262145).read_to_end(&mut bytes).is_err() || bytes.len()>262144{continue;}
+                if let Some(text)=decode_lyric_text(&bytes){
+                    return Ok(serde_json::json!({"text":text,"source":ext}));
+                }
+            }
+            if let Ok(tagged)=Probe::open(&path).and_then(|p|p.read()){
+                for tag in tagged.tags(){
+                    if let Some(text)=tag.get_string(ItemKey::Lyrics).filter(|s|!s.trim().is_empty() && s.len()<=262144){
+                        return Ok(serde_json::json!({"text":text,"source":"embedded"}));
+                    }
+                }
+            }
+        }
+        Ok(serde_json::Value::Null)
     }
     pub fn artwork_path(&self, id: &str) -> Result<PathBuf> {
         if id.len() != 64 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -927,6 +1027,14 @@ impl Catalog {
                 continue;
             }
             let generation = format!("{}-{}", now_ms(), hex(getrandom_bytes()?));
+            if source.kind == "plex" {
+                self.scan_plex(&source,&generation,cancel,&mut progress,&mut report)?;
+                continue;
+            }
+            if source.kind == "jellyfin" {
+                self.scan_jellyfin(&source,&generation,cancel,&mut progress,&mut report)?;
+                continue;
+            }
             if source.kind == "subsonic" {
                 self.scan_subsonic(&source, &generation, cancel, &mut progress, &mut report)?;
                 continue;
@@ -1239,6 +1347,8 @@ impl Catalog {
             _ => "AUDIO",
         };
         tx.execute("INSERT OR IGNORE INTO tracks(id,title,artist,album,album_artist,file_name,format,size,duration_ms,track_number,disc_number,sample_rate,bit_depth,added_at,cover,liked) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",params![hash,title,artist,album,album_artist,name,format,size,properties.duration().as_millis() as i64,tag.and_then(|t|t.track()).unwrap_or(0),tag.and_then(|t|t.disk()).unwrap_or(0),properties.sample_rate().unwrap_or(0),properties.bit_depth().unwrap_or(0),now_ms(),cover,old_liked])?;
+        let year=tag_year(tag);
+        tx.execute("UPDATE tracks SET year=?2 WHERE id=?1 AND year<>?2",params![hash,year])?;
         if old_liked {
             tx.execute("UPDATE tracks SET liked=1 WHERE id=?", [&hash])?;
         }

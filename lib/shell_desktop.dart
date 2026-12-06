@@ -10,6 +10,7 @@ import 'main.dart';
 import 'radio.dart';
 import 'model.dart';
 import 'player_ui.dart';
+import 'lyrics_ui.dart';
 import 'playlists.dart';
 import 'views.dart';
 import 'widgets.dart';
@@ -142,7 +143,7 @@ class _DesktopShellState extends State<DesktopShell> {
   /// Queue or track details; the old "now playing" tab is the player bar now.
   String get panelTab {
     final t = app.prefs.get<String>('panel.tab', 'queue');
-    return t == 'info' ? 'info' : 'queue';
+    return t == 'info' || t == 'lyrics' ? t : 'queue';
   }
   void setPanel(bool open, [String? tab]) => app.refresh(() {
     if (_utility) {
@@ -158,6 +159,8 @@ class _DesktopShellState extends State<DesktopShell> {
       // Too narrow for a third column: queue opens as a sheet, now playing full screen.
       if (tab == 'queue') {
         showQueueSheet(app);
+      } else if (tab == 'lyrics') {
+        openLyrics(app, context);
       } else {
         app.openNowPlaying();
       }
@@ -244,7 +247,7 @@ class _DesktopShellState extends State<DesktopShell> {
                               ),
                               child: KeyedSubtree(
                                 key: ValueKey(app.navSerial),
-                                child: const {'home', 'library', 'album', 'artist', 'playlist', 'liked', 'recent', 'recent-albums', 'played-albums', 'search'}.contains(route.page)
+                                child: const {'home', 'library', 'album', 'artist', 'playlist', 'smart-playlist', 'listening-stats', 'liked', 'recent', 'recent-albums', 'played-albums', 'search'}.contains(route.page)
                                     ? SmoothWheelScope(child: pageFor(app, route))
                                     : pageFor(app, route),
                               ),
@@ -558,8 +561,11 @@ class Sidebar extends StatelessWidget {
                   _item(Icons.album_outlined, Icons.album_rounded, tr('Albumy'), const Nav('library', 'albums'), active: _active('library', 'albums') || _active('library', 'all') || _active('album')),
                   _item(Icons.person_outline_rounded, Icons.person_rounded, tr('Artyści'), const Nav('library', 'artists'), active: _active('library', 'artists') || _active('artist')),
                   _item(Icons.music_note_outlined, Icons.music_note_rounded, tr('Utwory'), const Nav('library', 'tracks')),
+                  _item(Icons.folder_outlined, Icons.folder_rounded, tr('Foldery'), const Nav('library','folders')),
                   _item(Icons.favorite_border_rounded, Icons.favorite_rounded, tr('Polubione'), const Nav('liked')),
                   _item(Icons.schedule_rounded, Icons.schedule_rounded, tr('Ostatnio dodane'), const Nav('recent')),
+                  _item(Icons.auto_awesome_outlined, Icons.auto_awesome, tr('Inteligentne playlisty'), const Nav('library','smart'),active:_active('library','smart')||_active('smart-playlist')),
+                  _item(Icons.bar_chart_outlined,Icons.bar_chart_rounded,tr('Statystyki słuchania'),const Nav('listening-stats')),
                   if (app.playlistRepo != null)
                     _label(
                       tr('Playlisty'),

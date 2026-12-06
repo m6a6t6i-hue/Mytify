@@ -1,0 +1,22 @@
+name: Audio regression (WIP)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-audio:
+    if: github.ref == 'refs/heads/wip-mytify-next'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/mytify_core
+      - name: Native audio unit tests
+        working-directory: native/mytify_core
+        run: |
+          cargo test --locked --features memory-secrets --lib audio:: -- --test-threads=1
+      - name: Decoder, renderer and queue integration tests
+        working-directory: native/mytify_core
+        run: cargo test --locked --features memory-secrets --test audio -- --test-threads=1

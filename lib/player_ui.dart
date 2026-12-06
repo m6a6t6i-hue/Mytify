@@ -6,11 +6,14 @@ import 'package:material_ui/material_ui.dart';
 import 'cover_tint.dart';
 import 'design.dart';
 import 'library_index.dart';
+import 'lyrics_ui.dart';
 import 'main.dart';
 import 'model.dart';
 import 'radio.dart';
 import 'widgets.dart';
 import 'l10n.dart';
+import 'signal_path.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
 
 /// Rebuilds on every player snapshot (position, state, device).
 class PlayerListener extends StatelessWidget {
@@ -189,8 +192,11 @@ class PlayerBar extends StatelessWidget {
     child: LayoutBuilder(
       builder: (context, box) {
         final w = box.maxWidth;
-        final side = (w * .28).clamp(180.0, 360.0);
-        final compact = w < 980;
+        final side = (w * .28).clamp(144.0, 360.0);
+        // Reserve actual width for the controls, including the new lyrics button.
+        final rightButtons = (app.canFloat ? 8 : 7) * 36.0;
+        final compact = w < 980 || w - side - rightButtons - 96 < 280;
+        final rightSide = compact ? (app.canFloat ? 5 : 4) * 36.0 : rightButtons + 96;
         final t = app.current;
         return Row(
           children: [
@@ -264,7 +270,7 @@ class PlayerBar extends StatelessWidget {
               ),
             ),
             SizedBox(
-              width: side,
+              width: rightSide,
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
@@ -291,6 +297,8 @@ class PlayerBar extends StatelessWidget {
                             : null,
                       ),
                     ),
+                  if (!compact)
+                    IconAction(Icons.music_note_rounded, tr('Tekst utworu'), t == null || isRadio(t.id) ? null : () => onPanel('lyrics'), active: panelOpen && panelTab == 'lyrics', color: panelOpen && panelTab == 'lyrics' ? accent : secondaryText),
                   IconAction(
                     Icons.queue_music_rounded,
                     tr('Kolejka'),
@@ -373,6 +381,7 @@ class SidePanel extends StatelessWidget {
                           for (final (key, label) in [
                             ('queue', tr('Kolejka')),
                             ('info', tr('Informacje')),
+                            ('lyrics', tr('Tekst utworu')),
                           ])
                             Padding(
                               padding: const EdgeInsets.only(right: 2),
@@ -415,6 +424,7 @@ class SidePanel extends StatelessWidget {
                             child: TrackFacts(track: t, snapshot: s),
                           ),
                         ),
+                  'lyrics' => LyricsPanel(app: app),
                   _ => QueueList(app: app),
                 },
               ),
@@ -434,8 +444,6 @@ class TrackFacts extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = track;
     final live = snapshot.currentId == t.id;
-    final out = snapshot.output;
-    final outRate = (out?['sampleRate'] as num? ?? 0).toInt();
     final added = t.addedAt > 0 ? DateTime.fromMillisecondsSinceEpoch(t.addedAt) : null;
     // Lossy files: bit rate is estimated from size and length (the cover counts too).
     final quality = [
@@ -453,9 +461,6 @@ class TrackFacts extends StatelessWidget {
       (tr('Rozmiar'), '${(t.size / 1024 / 1024).toStringAsFixed(1).replaceAll('.', ',')} MB'),
       (tr('Plik'), t.remote ? (t.offline ? tr('{0}\nz serwera, pobrany na urządzenie', [t.fileName]) : tr('{0}\nna serwerze w sieci', [t.fileName])) : t.fileName),
       if (added != null) (tr('Dodano'), '${added.day}.${added.month.toString().padLeft(2, '0')}.${added.year}'),
-      // Only when the PC engine really converts the signal for the output device.
-      if (live && outRate > 0 && t.sampleRate > 0 && outRate != t.sampleRate)
-        (tr('Odtwarzanie'), tr('konwersja {0} → {1}', [sampleRateLabel(t.sampleRate), sampleRateLabel(outRate)])),
     ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -471,6 +476,10 @@ class TrackFacts extends StatelessWidget {
               ],
             ),
           ),
+        if(live&&snapshot.output!=null) ...[
+          Divider(height:Sp.xl,color:softBorder),
+          SignalPathView(path:SignalPath.from(snapshot,track:t,android:defaultTargetPlatform==TargetPlatform.android)),
+        ],
       ],
     );
   }
@@ -776,6 +785,8 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
           style: Txt.meta.copyWith(color: primaryText.withValues(alpha: .8)),
         ),
       ),
+      if (!isRadio(t.id)) IconAction(Icons.music_note_rounded, tr('Tekst utworu'), () => openLyrics(app, context), size: 24, box: 48),
+      IconAction(Icons.open_in_full_rounded,tr('Tryb słuchania'),()=>app.openVisualizer(listening:true),size:24,box:48),
       IconAction(Icons.blur_on_rounded, tr('Wizualizacja'), app.openVisualizer, size: 24, box: 48),
       IconAction(
         Icons.more_horiz_rounded,

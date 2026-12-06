@@ -46,6 +46,9 @@ Section "Mytify"
   Sleep 500
   SetOutPath "$INSTDIR"
   File "/oname=Mytify.exe" "${EXE}"
+  !ifdef AIRPLAY
+    File "/oname=mytify_airplay.dll" "${AIRPLAY}"
+  !endif
   File "/oname=Mytify.ico" "${ICON}"
   CreateShortcut "$SMPROGRAMS\Mytify.lnk" "$INSTDIR\Mytify.exe" "" "$INSTDIR\Mytify.ico"
   CreateShortcut "$DESKTOP\Mytify.lnk" "$INSTDIR\Mytify.exe" "" "$INSTDIR\Mytify.ico"

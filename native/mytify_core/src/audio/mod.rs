@@ -1,7 +1,12 @@
 pub mod decoder;
+pub mod dop;
 pub mod eq;
 mod output;
 pub mod render;
+pub mod replaygain;
+pub mod crossfeed;
+pub mod loudness;
+mod true_peak;
 pub(crate) mod live;
 mod sequence;
 pub mod spectrum;
@@ -25,6 +30,8 @@ struct Settings {
     volume: f32,
     #[serde(default)]
     equalizer: eq::Equalizer,
+    #[serde(default)] replay_gain: replaygain::Mode,
+    #[serde(default)] crossfeed: u32,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -32,6 +39,8 @@ impl Default for Settings {
             device_id: "auto".into(),
             volume: 80.0,
             equalizer: eq::Equalizer::default(),
+            replay_gain: replaygain::Mode::Off,
+            crossfeed: 0,
         }
     }
 }
@@ -51,6 +60,13 @@ struct Data {
     radio: Option<RadioNow>,
     /// Stations next/previous walk through while on air (favourites first, chosen by the app).
     radio_list: Vec<RadioEntry>,
+    loudness_busy: bool,
+    loudness_result: Option<loudness::Measurement>,
+    loudness_id: Option<String>,
+    loudness_error: Option<String>,
+    loudness_members: Vec<String>,
+    loudness_progress: Option<(usize,usize)>,
+    loudness_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct RadioEntry {
@@ -118,6 +134,15 @@ pub struct State {
     pub error_serial: u64,
     pub underrun_frames: u64,
     pub rendered_frames: u64,
+    pub direct_pcm: bool,
+    pub direct_pcm_exact: bool,
+    pub replay_gain: replaygain::Mode,
+    pub crossfeed: u32,
+    pub loudness_busy: bool,
+    pub loudness_result: Option<loudness::Measurement>,
+    pub loudness_error: Option<String>,
+    pub loudness_progress: Option<(usize,usize)>,
+    pub loudness_album: bool,
     pub revision: u64,
     pub equalizer: eq::Equalizer,
     pub radio: Option<RadioState>,
@@ -164,6 +189,12 @@ pub enum Action {
         enabled: bool,
         gains: Vec<f32>,
     },
+    ReplayGain { mode: replaygain::Mode },
+    Crossfeed { mode: u32 },
+    AnalyzeLoudness,
+    AnalyzeAlbumLoudness { ids:Vec<String> },
+    CancelLoudness,
+    ParametricEqualizer { enabled: bool, bands: Vec<eq::Band>, #[serde(rename = "preampDb")] preamp_db: f32 },
     /// A live station: `id` is "radio:" plus the directory id or a hash of the address.
     Radio {
         id: String,
@@ -221,6 +252,8 @@ impl Player {
         let signals = Arc::new(Signals::new(settings.volume));
         let equalizer = settings.equalizer.clone().clean();
         signals.eq.set(&equalizer);
+        signals.replay_gain_mode.store(settings.replay_gain as u32,Ordering::Release);
+        signals.crossfeed.store(settings.crossfeed.min(3), Ordering::Release);
         let data = Arc::new(Mutex::new(Data {
             selected_device: settings.device_id.clone(),
             equalizer,
@@ -249,6 +282,15 @@ impl Player {
     /// `None` when nothing real is available: paused, buffering, a network receiver
     /// (DLNA decodes itself, AirPlay plays with seconds of delay) or a stalled device.
     pub fn levels(&self) -> Option<Vec<f32>> {
+        spectrum::bands(&self.signals,self.scope_rate()?)
+    }
+    /// Real mono PCM envelope, after local DSP and before output volume.
+    pub fn waveform(&self)->Option<serde_json::Value>{
+        let rate=self.scope_rate()?;
+        let points=spectrum::waveform(&self.signals)?;
+        Some(serde_json::json!({"sampleRate":rate,"frames":spectrum::WINDOW,"points":points}))
+    }
+    fn scope_rate(&self)->Option<u32>{
         if self.signals.paused.load(Ordering::Acquire) || !self.signals.ready.load(Ordering::Acquire) {
             return None;
         }
@@ -268,7 +310,7 @@ impl Player {
                 return None;
             }
         }
-        spectrum::bands(&self.signals, rate)
+        Some(rate)
     }
     pub fn flush_settings(&self) -> Result<()> {
         self.signals.paused.store(true, Ordering::Release);
@@ -280,6 +322,8 @@ impl Player {
             device_id,
             volume: f32::from_bits(self.signals.gain.load(Ordering::Relaxed)) * 100.0,
             equalizer,
+            replay_gain: replaygain::Mode::from_code(self.signals.replay_gain_mode.load(Ordering::Acquire)),
+            crossfeed: self.signals.crossfeed.load(Ordering::Acquire),
         };
         persist_settings(&self.root, &self.settings_io, &settings)
     }
@@ -322,6 +366,15 @@ impl Player {
             error_serial: data.error_serial,
             underrun_frames: self.signals.underrun_frames.load(Ordering::Relaxed),
             rendered_frames: self.signals.rendered_frames.load(Ordering::Relaxed),
+            direct_pcm: data.selected_device.starts_with("exclusive:") && self.signals.direct_pcm.load(Ordering::Acquire) && !self.signals.paused.load(Ordering::Acquire) && self.signals.ready.load(Ordering::Acquire),
+            direct_pcm_exact: data.selected_device.starts_with("exclusive:") && self.signals.direct_pcm.load(Ordering::Acquire) && self.signals.direct_pcm_exact.load(Ordering::Acquire) && !self.signals.paused.load(Ordering::Acquire) && self.signals.ready.load(Ordering::Acquire),
+            replay_gain: replaygain::Mode::from_code(self.signals.replay_gain_mode.load(Ordering::Acquire)),
+            crossfeed: self.signals.crossfeed.load(Ordering::Acquire),
+            loudness_busy: data.loudness_busy,
+            loudness_result: if data.ids.get(active).is_some_and(|id|data.loudness_members.contains(id)) {data.loudness_result} else {None},
+            loudness_error: if data.ids.get(active).is_some_and(|id|data.loudness_members.contains(id)) {data.loudness_error.clone()} else {None},
+            loudness_progress:data.loudness_progress,
+            loudness_album:data.loudness_members.len()>1,
             revision: data.revision,
             equalizer: data.equalizer.clone(),
             radio: data.radio.as_ref().map(|r| {
@@ -403,6 +456,7 @@ struct Worker {
     rate: u32,
     source: Option<SequenceSource>,
     pending_frame: Option<TaggedFrame>,
+    rate_switch_pending: bool,
     ended: bool,
     cursor: usize,
     seek_ms: u64,
@@ -442,6 +496,7 @@ impl Worker {
             rate: 48000,
             source: None,
             pending_frame: None,
+            rate_switch_pending: false,
             ended: true,
             cursor: 0,
             seek_ms: 0,
@@ -464,6 +519,7 @@ impl Worker {
     }
     fn reset(&mut self, index: usize, ms: u64) {
         self.signals.ready.store(false, Ordering::Release);
+        self.signals.direct_pcm.store(false, Ordering::Release);
         self.signals.completed.store(false, Ordering::Release);
         self.signals.epoch.fetch_add(1, Ordering::AcqRel);
         self.signals.active.store(index, Ordering::Release);
@@ -471,6 +527,7 @@ impl Worker {
             .position
             .store(ms * self.rate as u64 / 1000, Ordering::Release);
         self.source = None;
+        self.rate_switch_pending = false;
         self.waiting = None;
         self.seek_ms = ms;
         self.terminal_sent = false;
@@ -487,19 +544,37 @@ impl Worker {
         Ok(())
     }
     fn open_output(&mut self, id: &str) -> Result<()> {
+        self.open_output_rate(id, None)
+    }
+    fn open_output_rate(&mut self, id: &str, preferred_rate: Option<u32>) -> Result<()> {
+        let old_position = self.current_position();
         let was_paused = self.signals.paused.swap(true, Ordering::AcqRel);
         let result = (|| {
-            let spec = output::select(id, self.test)?;
+            let spec = output::select(id, self.test, preferred_rate)?;
             let info = spec.info.clone();
+            // Exclusive cannot acquire a device while our shared stream is still open,
+            // nor can shared open while our exclusive handle holds the endpoint.
+            if id.starts_with("exclusive:") || self.settings.device_id.starts_with("exclusive:") {
+                self.output = None;
+                self.feeder = None;
+                self.data.lock().unwrap().output = None;
+                let current = self.signals.active.load(Ordering::Acquire);
+                let position = self.current_position();
+                if current != usize::MAX { self.reset(current, position); }
+            }
+            self.signals.direct_pcm.store(false, Ordering::Release);
+            self.signals.ready.store(false, Ordering::Release);
             let (feeder, renderer) = render::pipe(info.sample_rate, self.signals.clone());
             let handle = output::open(spec, renderer, self.signals.clone(), self.capture.clone())?;
             self.output = Some(handle);
             self.feeder = Some(feeder);
             self.rate = info.sample_rate;
+            self.signals.position.store(old_position * self.rate as u64 / 1000, Ordering::Release);
             self.data.lock().unwrap().output = Some(info);
             Ok(())
         })();
-        // On failure the previous output is kept paused; never silently route to a different device.
+        // On failure keep playback paused; exclusive transitions may have released the old device.
+        // Never silently route to a different device.
         if result.is_ok() {
             self.signals.ready.store(false, Ordering::Release);
             self.signals.device_failed.store(false, Ordering::Release);
@@ -696,6 +771,7 @@ impl Worker {
                 self.signals.position.store(0, Ordering::Release);
                 self.source = None;
                 self.pending_frame = None;
+                self.rate_switch_pending = false;
                 self.ended = true;
                 self.terminal_sent = true;
                 let mut data = self.data.lock().unwrap();
@@ -751,6 +827,7 @@ impl Worker {
                     self.signals.completed.store(true, Ordering::Release);
                     self.signals.epoch.fetch_add(1, Ordering::AcqRel);
                     self.source = None;
+                    self.rate_switch_pending = false;
                     self.terminal_sent = true;
                     return Ok(());
                 };
@@ -773,8 +850,30 @@ impl Worker {
                 self.reset(base, 0);
                 self.signals.paused.store(false, Ordering::Release);
             }
+            Action::AnalyzeLoudness => { self.analyze_loudness(); }
+            Action::AnalyzeAlbumLoudness { ids } => { self.analyze_album_loudness(ids)?; }
+            Action::CancelLoudness => { if let Some(c)=&self.data.lock().unwrap().loudness_cancel {c.store(true,Ordering::Relaxed);} }
+            Action::Crossfeed { mode } => {
+                self.settings.crossfeed=mode.min(3);
+                self.signals.crossfeed.store(self.settings.crossfeed, Ordering::Release);
+                self.signals.direct_pcm.store(false, Ordering::Release);
+                self.dirty=true;
+            }
+            Action::ReplayGain { mode } => {
+                self.settings.replay_gain=mode;
+                self.signals.replay_gain_mode.store(mode as u32,Ordering::Release);
+                self.signals.direct_pcm.store(false,Ordering::Release);
+                self.dirty=true;
+            }
             Action::Equalizer { enabled, gains } => {
-                let eq = eq::Equalizer { enabled, gains }.clean();
+                let eq = eq::Equalizer { enabled, gains, parametric: None }.clean();
+                self.signals.eq.set(&eq);
+                self.data.lock().unwrap().equalizer = eq.clone();
+                self.settings.equalizer = eq;
+                self.dirty = true;
+            }
+            Action::ParametricEqualizer { enabled, bands, preamp_db } => {
+                let eq = eq::Equalizer { enabled, gains: self.settings.equalizer.gains.clone(), parametric: Some(eq::Parametric { bands, preamp_db }) }.clean();
                 self.signals.eq.set(&eq);
                 self.data.lock().unwrap().equalizer = eq.clone();
                 self.settings.equalizer = eq;
@@ -848,6 +947,83 @@ impl Worker {
         }
         Ok(())
     }
+    fn analyze_loudness(&self) {
+        let active=self.signals.active.load(Ordering::Acquire);
+        let id={
+            let mut d=self.data.lock().unwrap();
+            if d.loudness_busy || d.radio.is_some(){return;}
+            let Some(id)=d.ids.get(active).cloned() else{return;};
+            d.loudness_busy=true;d.loudness_members=vec![id.clone()];d.loudness_progress=None;d.loudness_id=Some(id.clone());d.loudness_error=None;d.loudness_result=None;id
+        };
+        let catalog=self.catalog.clone();let data=self.data.clone();
+        std::thread::spawn(move || {
+            let result=(||->Result<loudness::Measurement>{
+                if let Some(m)=loudness::cached(&catalog.root,&id).filter(|m|m.true_peak.is_some()){return Ok(m);}
+                anyhow::ensure!(!catalog.network_only(&id),"Analysis requires a local file");
+                let path=catalog.audio_path(&id)?;
+                let m=loudness::measure(&path)?;
+                loudness::store(&catalog.root,&id,m)?;
+                Ok(m)
+            })();
+            let mut d=data.lock().unwrap();d.loudness_busy=false;
+            match result {
+                Ok(m)=>{
+                    d.loudness_result=Some(m);
+                    if let Some(i)=d.ids.iter().position(|x|x==&id){
+                        if let Some(info)=d.infos.get_mut(i){loudness::supplement(&mut info.replay_gain,m);}
+                    }
+                }
+                Err(e)=>d.loudness_error=Some(e.to_string()),
+            }
+        });
+    }
+    fn analyze_album_loudness(&self,ids:Vec<String>)->Result<()> {
+        let unique:std::collections::HashSet<_>=ids.iter().collect();
+        anyhow::ensure!((2..=500).contains(&ids.len()) && unique.len()==ids.len() && ids.iter().all(|id|id.len()==64 && id.bytes().all(|b|b.is_ascii_hexdigit())),"Invalid album");
+        let cancel=Arc::new(std::sync::atomic::AtomicBool::new(false));
+        {
+            let mut d=self.data.lock().unwrap();
+            anyhow::ensure!(!d.loudness_busy,"Analysis already running");
+            let active=self.signals.active.load(Ordering::Acquire);
+            anyhow::ensure!(d.radio.is_none() && d.ids.get(active).is_some_and(|id|ids.contains(id)),"Album does not contain current track");
+            d.loudness_busy=true;d.loudness_members=ids.clone();d.loudness_progress=Some((0,ids.len()));
+            d.loudness_result=None;d.loudness_error=None;d.loudness_cancel=Some(cancel.clone());
+        }
+        let catalog=self.catalog.clone();let data=self.data.clone();
+        std::thread::spawn(move || {
+            let result=(||->Result<_>{
+                let mut paths=Vec::with_capacity(ids.len());
+                for id in &ids{
+                    anyhow::ensure!(!cancel.load(Ordering::Relaxed),"Analysis cancelled");
+                    anyhow::ensure!(!catalog.network_only(id),"Album analysis requires all tracks locally");
+                    paths.push((id.clone(),catalog.audio_path(id)?));
+                }
+                let (album,tracks)=loudness::measure_album(&paths,&cancel,|done|{
+                    data.lock().unwrap().loudness_progress=Some((done,ids.len()));
+                })?;
+                anyhow::ensure!(!cancel.load(Ordering::Relaxed),"Analysis cancelled");
+                for (id,m) in &tracks{loudness::store(&catalog.root,id,*m)?;}
+                loudness::store_album(&catalog.root,&ids,album)?;
+                Ok((album,tracks))
+            })();
+            let mut d=data.lock().unwrap();d.loudness_busy=false;d.loudness_progress=None;d.loudness_cancel=None;
+            match result{
+                Ok((album,tracks))=>{
+                    d.loudness_result=Some(album);
+                    for id in &ids{
+                        if let Some(i)=d.ids.iter().position(|x|x==id){
+                            if let Some(info)=d.infos.get_mut(i){
+                                loudness::supplement_album(&mut info.replay_gain,album);
+                                if let Some((_,m))=tracks.iter().find(|(t,_)|t==id){loudness::supplement(&mut info.replay_gain,*m);}
+                            }
+                        }
+                    }
+                }
+                Err(e)=>d.loudness_error=Some(e.to_string()),
+            }
+        });
+        Ok(())
+    }
     fn produce_live(&mut self) -> Result<bool> {
         let Some(live) = &self.live else {
             return Ok(false);
@@ -871,8 +1047,11 @@ impl Worker {
         };
         block.len = live.take(&mut block.samples);
         block.terminal = false;
+        block.drain = false;
         block.epoch = self.signals.epoch.load(Ordering::Acquire);
         block.track = 0;
+        block.replay_track=1.0;
+        block.replay_album=1.0;
         block.start = self.live_position;
         self.live_position += block.len as u64;
         feeder.send(block);
@@ -881,23 +1060,38 @@ impl Worker {
         }
         Ok(true)
     }
+    fn finish_rate_switch(&mut self) -> Result<bool> {
+        let epoch = self.signals.epoch.load(Ordering::Acquire);
+        if self.signals.paused.load(Ordering::Acquire)
+            || self.signals.drained.load(Ordering::Acquire) != epoch {
+            return Ok(false);
+        }
+        let (cursor, index, mut next) = self.source.as_mut()
+            .ok_or_else(|| anyhow!("Missing rate transition source"))?
+            .take_rate_transition()?.ok_or_else(|| anyhow!("Missing next rate segment"))?;
+        let id = self.settings.device_id.clone();
+        let preferred = next.initial_rate();
+        // Commit the next track identity before reopening. On failure, a retry
+        // must restart this track, not seek to the end of the previous one.
+        self.cursor = cursor;
+        self.reset(index, 0);
+        self.open_output_rate(&id, Some(preferred))?;
+        next = next.with_initial_output_rate(self.rate)?;
+        self.source = Some(next);
+        Ok(true)
+    }
+
     fn produce(&mut self) -> Result<bool> {
         if self.live.is_some() {
             return self.produce_live();
         }
+        if self.rate_switch_pending { return self.finish_rate_switch(); }
         if self.terminal_sent || self.feeder.is_none() {
             return Ok(false);
         }
-        let Some(mut block) = self.feeder.as_mut().unwrap().take() else {
-            return Ok(false);
-        };
-        block.len = 0;
-        block.terminal = false;
-        block.epoch = self.signals.epoch.load(Ordering::Acquire);
         if self.source.is_none() && !self.ended {
             if let Some(w) = &self.waiting {
                 if Instant::now() < w.next || w.probing.load(Ordering::Acquire) {
-                    self.feeder.as_mut().unwrap().spare = Some(block);
                     return Ok(false);
                 }
             }
@@ -909,7 +1103,16 @@ impl Worker {
                 self.rate,
                 true,
             )? {
-                sequence::Opening::Ready(source) => {
+                sequence::Opening::Ready(mut source) => {
+                    // A fresh sequence has not emitted samples, so the endpoint can be
+                    // reopened without discarding buffered music. Same-rate playback
+                    // and the existing shared/network paths are unchanged.
+                    let native_rate = source.initial_rate();
+                    if self.settings.device_id.starts_with("exclusive:") && native_rate != self.rate {
+                        let id = self.settings.device_id.clone();
+                        self.open_output_rate(&id, Some(native_rate))?;
+                        source = source.with_initial_output_rate(self.rate)?;
+                    }
                     self.source = Some(source);
                     self.waiting = None;
                 }
@@ -924,8 +1127,7 @@ impl Worker {
                     let deadline = self.waiting.as_ref().map(|w| w.deadline).unwrap_or(now + Duration::from_secs(15));
                     if now >= deadline {
                         self.waiting = None;
-                        self.feeder.as_mut().unwrap().spare = Some(block);
-                        anyhow::bail!("Serwer z muzyką nie odpowiada ({reason}). Sprawdź, czy NAS jest włączony i w tej samej sieci.");
+                            anyhow::bail!("Serwer z muzyką nie odpowiada ({reason}). Sprawdź, czy NAS jest włączony i w tej samej sieci.");
                     }
                     let probing = Arc::new(std::sync::atomic::AtomicBool::new(true));
                     let flag = probing.clone();
@@ -935,16 +1137,25 @@ impl Worker {
                         flag.store(false, Ordering::Release);
                     });
                     self.waiting = Some(Waiting { deadline, next: now + Duration::from_millis(1500), probing });
-                    self.feeder.as_mut().unwrap().spare = Some(block);
                     return Ok(false);
                 }
             }
         }
+        let Some(mut block) = self.feeder.as_mut().unwrap().take() else {
+            return Ok(false);
+        };
+        block.len = 0;
+        block.terminal = false;
+        block.epoch = self.signals.epoch.load(Ordering::Acquire);
         while block.len < BLOCK {
             let next = if let Some(frame) = self.pending_frame.take() {
                 Some(frame)
             } else if !self.ended {
-                match self.source.as_mut().unwrap().next() {
+                let source = self.source.as_mut().unwrap();
+                let result = if self.settings.device_id.starts_with("exclusive:") {
+                    source.next_until_rate_change()
+                } else { source.next() };
+                match result {
                     Ok(v) => {
                         if v.is_none() {
                             self.ended = true;
@@ -966,6 +1177,9 @@ impl Worker {
             if block.len == 0 {
                 block.track = frame.index;
                 block.start = frame.position;
+                let tags=self.data.lock().unwrap().infos[frame.index].replay_gain;
+                block.replay_track=tags.factor(replaygain::Mode::Track);
+                block.replay_album=tags.factor(replaygain::Mode::Album);
             } else if frame.index != block.track || frame.position != block.start + block.len as u64
             {
                 self.pending_frame = Some(frame);
@@ -975,11 +1189,16 @@ impl Worker {
             block.len += 1;
         }
         if block.len == 0 && self.ended {
-            block.terminal = true;
-            self.terminal_sent = true;
+            if self.settings.device_id.starts_with("exclusive:") && self.source.as_ref().and_then(SequenceSource::pending_rate).is_some() {
+                block.drain = true;
+                self.rate_switch_pending = true;
+            } else {
+                block.terminal = true;
+                self.terminal_sent = true;
+            }
         }
         self.feeder.as_mut().unwrap().send(block);
-        if self.feeder.as_ref().unwrap().pushed >= 4 || self.terminal_sent {
+        if self.feeder.as_ref().unwrap().pushed >= 4 || self.terminal_sent || self.rate_switch_pending {
             self.signals.ready.store(true, Ordering::Release);
         }
         Ok(true)
@@ -1024,6 +1243,7 @@ impl Worker {
                 self.live = None;
                 self.source = None;
                 self.pending_frame = None;
+                self.rate_switch_pending = false;
                 self.ended = true;
                 self.terminal_sent = true;
                 self.data.lock().unwrap().output = None;
@@ -1037,7 +1257,9 @@ impl Worker {
                 Err(e) => {
                     self.error(e);
                     self.signals.paused.store(true, Ordering::Release);
+                    self.signals.ready.store(false, Ordering::Release);
                     self.source = None;
+                    self.rate_switch_pending = false;
                     self.terminal_sent = true;
                 }
             }

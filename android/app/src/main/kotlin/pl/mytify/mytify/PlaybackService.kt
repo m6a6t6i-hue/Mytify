@@ -27,6 +27,8 @@ class PlaybackService : MediaLibraryService() {
     private var session: MediaLibrarySession? = null
     private lateinit var carCallback: CarSessionCallback
     private lateinit var catalog: Catalog
+    private lateinit var loudness: LoudnessScan
+    private lateinit var loudnessCache: LoudnessCache
     private val handler = Handler(Looper.getMainLooper())
     private val saver =
         object : Runnable {
@@ -46,20 +48,60 @@ class PlaybackService : MediaLibraryService() {
         private set
 
     /** Band levels of what this phone plays now, or null when there is nothing real to show. */
+    fun waveform(): JSONObject? =
+        if (networkTarget != null || airplay != null) null else levels?.waveform()
     fun levelBands(): DoubleArray? =
         if (networkTarget != null || airplay != null) null else levels?.bands()
 
     private var airplay: AirplaySession? = null
     private var networkTarget: NetworkTarget? = null
+    private var castRoutes:CastRoutes?=null
+    private var castRelay:CastRelay?=null
+    private data class CastCheckpoint(val items:List<MediaItem>,val index:Int,val position:Long,val repeat:Int,val shuffle:Boolean)
+    private var castCheckpoint:CastCheckpoint?=null
+    private var pendingOutput:String?=null
+    private var pendingCancel:(()->Unit)?=null
+    private var airplayFailed=false
+    private fun reportOutputFailure(message:String){
+        if(errorMessage!=message){errorMessage=message;errorSerial++;revision++}
+    }
+    fun enableCast(){
+        if(castRoutes!=null)return
+        castRoutes=runCatching{CastRoutes(this,::startCast,::castEnded){message->errorMessage=message;errorSerial++;revision++}}.getOrNull()
+    }
+    fun castEntries()=castRoutes?.entries().orEmpty()
+    private var usbDevice: android.media.AudioDeviceInfo? = null
+    private var usbCapabilities: JSONObject? = null
+    private lateinit var usbDirect: UsbDirect
+    private var routes:AudioRouteMonitor?=null
+    private val usbCallback = object : android.media.AudioDeviceCallback() {
+        override fun onAudioDevicesRemoved(removed: Array<out android.media.AudioDeviceInfo>) {
+            val selected = usbDevice ?: return
+            if (removed.none { it.id == selected.id }) return
+            val player = session?.player
+            player?.pause()
+            player?.stop()
+            usbDirect.clear()
+            (player as? ExoPlayer)?.setPreferredAudioDevice(null)
+            usbDevice = null
+            usbCapabilities = null
+            errorMessage = "USB DAC disconnected. Playback paused."
+            errorSerial++
+            revision++
+        }
+    }
+    private fun selectedOutputId() = networkTarget?.id ?: usbDevice?.let(UsbAudio::id) ?: "auto"
     private val networkSaver =
         object : Runnable {
             override fun run() {
+                if(usbDirect.armed)usbDirect.pollStartup(session?.player?.playWhenReady==true)
                 airplay?.let { a ->
                     a.persist()
-                    if (a.state() == 3) {
-                        errorMessage = "AirPlay: ${a.text()}"
-                        errorSerial++
+                    if (a.state() == 3 && !airplayFailed) {
+                        airplayFailed=true
+                        reportOutputFailure("AirPlay: ${a.text()}")
                         session?.player?.pause()
+                        save()
                     }
                 }
                 handler.postDelayed(this, 1000)
@@ -94,7 +136,19 @@ class PlaybackService : MediaLibraryService() {
         super.onCreate()
         instance = this
         catalog = Catalog(this)
+        loudnessCache = LoudnessCache(applicationContext)
+        loudness = LoudnessScan(applicationContext, loudnessCache)
+        Thread({ loudnessCache.reload() }, "mytify-loudness-cache").start()
+        usbDirect=UsbDirect(applicationContext) { message ->
+            handler.post {
+                session?.player?.pause()
+                errorMessage=message;errorSerial++;revision++
+            }
+        }
+        UsbAudio.manager(this).registerAudioDeviceCallback(usbCallback, handler)
         Equalizer.load(this)
+        ReplayGain.load(this)
+        HeadphoneCrossfeed.load(this)
         Lang.load(this)
         val p = createPlayer(null)
         val intent =
@@ -142,6 +196,8 @@ class PlaybackService : MediaLibraryService() {
 
     private fun createPlayer(a: AirplaySession?): ExoPlayer {
         levels = null
+        val routeMonitor=AudioRouteMonitor()
+        routes=if(a==null)routeMonitor else null
         val factory =
             if (a == null)
                 object : DefaultRenderersFactory(this) {
@@ -152,7 +208,10 @@ class PlaybackService : MediaLibraryService() {
                             enableAudioOutputPlaybackParams: Boolean,
                         ): AudioSink? =
                             super.buildAudioSink(context, enableFloatOutput, enableAudioOutputPlaybackParams)
-                                ?.let { EqSink(LevelSink(it).also { sink -> levels = sink }) }
+                                ?.let {
+                                    it.setAudioOutputProvider(UsbOutputProvider(context,usbDirect,routeMonitor))
+                                    EqSink(LevelSink(it).also { sink -> levels = sink }, loudnessCache, usbDirect)
+                                }
                     }
                     .setEnableAudioFloatOutput(true)
             else
@@ -166,7 +225,7 @@ class PlaybackService : MediaLibraryService() {
                             DefaultAudioSink.Builder(context)
                                 .setEnableFloatOutput(false)
                                 .setAudioProcessors(arrayOf<AudioProcessor>(AirplayProcessor(a)))
-                                .build()
+                                .build(), loudnessCache
                         )
                 }
         return ExoPlayer.Builder(this, factory)
@@ -235,7 +294,7 @@ class PlaybackService : MediaLibraryService() {
                         // A file on a NAS that does not open yet: reach the share again and retry
                         // for up to 15 s (NAS waking up, Wi-Fi not ready after the screen was off).
                         val uri = currentMediaItem?.localConfiguration?.uri
-                        if (id != null && !onAir(this@apply) && uri?.scheme in setOf("smb", "dav", "subsonic")) {
+                        if (id != null && !onAir(this@apply) && uri?.scheme in setOf("smb", "dav", "subsonic", "jellyfin", "plex")) {
                             val now = android.os.SystemClock.elapsedRealtime()
                             if (networkRetryId != id) {
                                 networkRetryId = id
@@ -298,6 +357,10 @@ class PlaybackService : MediaLibraryService() {
                     }
 
                     override fun onVolumeChanged(volume: Float) {
+                        if (a == null) {
+                            usbDirect.volume(volume)
+                            if (usbDirect.armed && volume != 1f) usbDirect.reject("USB direct stopped: volume changed")
+                        }
                         a?.volume(volume)
                         save()
                     }
@@ -345,10 +408,78 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    private fun checkpoint(p:Player)=CastCheckpoint((0 until p.mediaItemCount).map{p.getMediaItemAt(it)},maxOf(0,p.currentMediaItemIndex),maxOf(0,p.currentPosition),p.repeatMode,p.shuffleModeEnabled)
+    private fun restoreCheckpoint(player:Player,saved:CastCheckpoint){
+        player.pause()
+        if(saved.items.isNotEmpty()){
+            player.setMediaItems(saved.items,saved.index.coerceIn(0,saved.items.lastIndex),saved.position)
+            player.repeatMode=saved.repeat
+            if(player.isCommandAvailable(Player.COMMAND_SET_SHUFFLE_MODE))player.shuffleModeEnabled=saved.shuffle
+            player.prepare()
+        }
+    }
+    private fun startCast(id:String,connected:com.google.android.gms.cast.framework.CastSession){
+        val s=session?:error("No playback session")
+        val old=s.player
+        check(old !is IntegerUsbPlayer&&!usbDirect.armed){"Disable direct USB playback before casting"}
+        val device=connected.castDevice?:error("Missing Cast device")
+        val host=device.inetAddress?.hostAddress?:error("Missing Cast address")
+        val saved=checkpoint(old)
+        val relay=CastRelay(this,catalog,host,device.servicePort,device.friendlyName)
+        val remote=androidx.media3.cast.RemoteCastPlayer.Builder(this).setMediaItemConverter(relay).build()
+        try{
+            check(remote.isCastSessionAvailable){"Cast session unavailable"}
+            saved.items.forEach{relay.validate(it)}
+            if(saved.items.isNotEmpty()){
+                remote.setMediaItems(saved.items,saved.index,saved.position)
+                remote.repeatMode=saved.repeat
+                remote.shuffleModeEnabled=saved.shuffle
+                remote.prepare()
+            }
+        }catch(e:Exception){remote.release();relay.close();throw e}
+        val playing=old.playWhenReady
+        old.pause()
+        s.setPlayer(remote)
+        networkTarget=NetworkTarget(id,device.friendlyName,host,device.servicePort,"cast")
+        castRelay=relay;castCheckpoint=saved
+        old.release();airplay?.close();airplay=null
+        usbDevice=null;usbCapabilities=null
+        if(playing&&saved.items.isNotEmpty())remote.play()
+        clearError();revision++;save()
+    }
+    private fun castEnded(){
+        if(networkTarget?.kind!="cast")return
+        val s=session?:return
+        val old=s.player
+        val saved=runCatching{checkpoint(old)}.getOrNull()?.takeIf{it.items.isNotEmpty()&&it.items.all{item->item.mediaId.matches(Regex("[a-f0-9]{64}"))}}?:castCheckpoint
+        val next=createPlayer(null)
+        s.setPlayer(next)
+        networkTarget=null;castCheckpoint=null
+        old.release();castRelay?.close();castRelay=null
+        if(saved!=null)restoreCheckpoint(next,saved)
+        // Unexpected disconnect does not suddenly play through the phone speaker.
+        next.pause();reportOutputFailure("Cast disconnected. Playback paused.");save()
+    }
     fun selectDevice(id: String) {
-        if (id == (networkTarget?.id ?: "auto")) return
+        check(pendingOutput==null){"An output change is already in progress"}
+        if (id == selectedOutputId()) return
+        if(id.startsWith("cast:")){
+            check(networkTarget?.kind!="cast"){"Disconnect the current Cast receiver first"}
+            check(session?.player !is IntegerUsbPlayer&&!usbDirect.armed){"Disable direct USB playback before casting"}
+            enableCast()
+            (castRoutes?:error("Google Cast unavailable")).select(id)
+            return
+        }
+        if(networkTarget?.kind=="cast"){
+            castRoutes?.disconnect()
+            castEnded()
+            clearError()
+            if(id=="auto")return
+        }
+        val nextUsb = if (UsbAudio.isId(id)) UsbAudio.find(this,id) ?: error("USB DAC unavailable") else null
+        val nextCapabilities = nextUsb?.let { UsbAudio.capabilities(this,it) }
         val nextTarget =
-            if (id == "auto") null
+            if (id == "auto" || nextUsb != null) null
             else
                 NetworkDevices.targets[id]
                     ?: error("Odbiornik jest niedostępny. Odśwież urządzenia.")
@@ -357,11 +488,21 @@ class PlaybackService : MediaLibraryService() {
         }
         val s = session ?: error("Brak sesji")
         val old = s.player
+        if(old is IntegerUsbPlayer && old.busy){old.stop();error("PCM32 output is stopping; retry device selection")}
+        if(usbDirect.armed){old.pause();old.stop();usbDirect.clear()}
+        if (networkTarget == null && nextTarget == null && old is ExoPlayer) {
+            old.setPreferredAudioDevice(nextUsb)
+            usbDevice = nextUsb
+            usbCapabilities = nextCapabilities
+            clearError()
+            return
+        }
         val list = (0 until old.mediaItemCount).map { old.getMediaItemAt(it) }
         val index = maxOf(0, old.currentMediaItemIndex)
         val pos = maxOf(0, old.currentPosition)
         val playing = old.playWhenReady
         val rep = old.repeatMode
+        val shuffle = old.shuffleModeEnabled
         val previousAir = airplay
         val nextAir = if (nextTarget?.kind == "airplay") AirplaySession(this, nextTarget) else null
         val next =
@@ -371,20 +512,119 @@ class PlaybackService : MediaLibraryService() {
                     errorSerial++
                 }
             else createPlayer(nextAir)
+        (next as? ExoPlayer)?.setPreferredAudioDevice(nextUsb)
+        if(next is DlnaPlayer&&list.isNotEmpty()){
+            old.pause()
+            pendingOutput=id
+            var finished=false
+            lateinit var listener:Player.Listener
+            lateinit var timeout:Runnable
+            fun finish(ok:Boolean,message:String?=null){
+                if(finished)return
+                finished=true;handler.removeCallbacks(timeout);next.removeListener(listener)
+                pendingOutput=null;pendingCancel=null
+                if(ok&&session?.player===old){
+                    s.setPlayer(next);airplay=null;airplayFailed=false
+                    networkTarget=nextTarget;usbDevice=null;usbCapabilities=null
+                    old.release();previousAir?.close()
+                    if(playing)next.play()
+                    clearError()
+                }else{
+                    next.release()
+                    reportOutputFailure(message?:"Receiver connection cancelled. Playback paused.")
+                }
+                revision++;save()
+            }
+            listener=object:Player.Listener{
+                override fun onPlaybackStateChanged(state:Int){if(state==Player.STATE_READY)finish(true)}
+                override fun onPlayerError(error:PlaybackException){finish(false,error.message)}
+            }
+            timeout=Runnable{finish(false,"Receiver connection timed out. Playback paused.")}
+            pendingCancel={finish(false)}
+            next.addListener(listener)
+            handler.postDelayed(timeout,20000)
+            try{
+                next.setMediaItems(list,index,pos)
+                next.repeatMode=rep
+                next.prepare()
+            }catch(e:Exception){finish(false,e.message)}
+            return
+        }
         old.pause()
         s.setPlayer(next)
         airplay = nextAir
+        airplayFailed=false
         networkTarget = nextTarget
+        usbDevice = nextUsb
+        usbCapabilities = nextCapabilities
         old.release()
         previousAir?.close()
         if (list.isNotEmpty()) {
             next.setMediaItems(list, index, pos)
             next.repeatMode = rep
+            if(next.isCommandAvailable(Player.COMMAND_SET_SHUFFLE_MODE))next.shuffleModeEnabled = shuffle
             next.prepare()
             if (playing) next.play()
         }
         clearError()
         save()
+    }
+
+    fun cancelOutputChange(){pendingCancel?.invoke()}
+    fun retryReceiver(){
+        check(pendingOutput==null){"Output change in progress"}
+        val target=networkTarget?:error("No receiver selected")
+        val p=session?.player?:error("No playback session")
+        val saved=checkpoint(p)
+        p.pause()
+        if(target.kind=="dlna"){restoreCheckpoint(p,saved)}
+        else if(target.kind=="airplay"){
+            selectDevice("auto");session?.player?.pause();selectDevice(target.id)
+        }else error("Disconnect and select Cast again")
+        revision++;save()
+    }
+    fun setUsbPcm32(enabled:Boolean){
+        val s=session ?: error("No player")
+        val old=s.player
+        if(enabled==(old is IntegerUsbPlayer))return
+        if(old is IntegerUsbPlayer && old.busy){old.stop();error("PCM32 output is stopping; retry disabling")}
+        val items=(0 until old.mediaItemCount).map{old.getMediaItemAt(it)}
+        val index=maxOf(0,old.currentMediaItemIndex)
+        val pos=maxOf(0,old.currentPosition)
+        val repeat=old.repeatMode
+        val next=if(enabled){
+            val device=usbDevice ?: error("Select a USB DAC")
+            require(android.os.Build.VERSION.SDK_INT>=34)
+            check(networkTarget==null && old.volume==1f && !Equalizer.enabled && ReplayGain.mode==ReplayGainMode.OFF && HeadphoneCrossfeed.mode==0){"PCM32 requires unity volume, EQ, ReplayGain and Crossfeed off"}
+            check(!usbDirect.armed){"Disable ordinary USB Direct first"}
+            IntegerUsbPlayer(this,catalog,device){message->errorMessage=message;errorSerial++;revision++}
+        }else createPlayer(null).also{it.setPreferredAudioDevice(usbDevice)}
+        old.pause();old.stop();old.release()
+        s.setPlayer(next)
+        if(items.isNotEmpty()){
+            next.setMediaItems(items,index,pos);next.repeatMode=repeat;next.prepare()
+        }
+        clearError();save();refreshButtons()
+    }
+
+    fun setUsbDirect(enabled:Boolean) {
+        val p=session?.player as? ExoPlayer ?: error("Local player required")
+        val d=usbDevice ?: error("Select a USB DAC first")
+        if(enabled && usbDirect.armed && usbDirect.state!="blocked")return
+        if(!enabled && !usbDirect.armed)return
+        // Explicit opt-in; do not resume playback automatically.
+        p.pause()
+        if(enabled){
+            check(usbDirect.state=="off"){"Disable USB direct before retrying"}
+            usbDirect.arm(d,p.volume)
+        }
+        val pos=maxOf(0,p.currentPosition)
+        val index=maxOf(0,p.currentMediaItemIndex)
+        p.stop()
+        if(!enabled)usbDirect.clear()
+        if(p.mediaItemCount>0){p.seekTo(index,pos);p.prepare()}
+        clearError()
+        revision++
     }
 
     fun setNetworkVolume(value: Float) {
@@ -408,15 +648,16 @@ class PlaybackService : MediaLibraryService() {
 
     fun save() {
         val p = session?.player ?: return
+        val state=if(networkTarget?.kind=="cast"&&p.mediaItemCount==0)castCheckpoint else null
         getSharedPreferences("player", 0)
             .edit()
             .putString(
                 "queue",
-                JSONArray((0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId })
+                JSONArray(state?.items?.map{it.mediaId}?: (0 until p.mediaItemCount).map { p.getMediaItemAt(it).mediaId })
                     .toString(),
             )
-            .putInt("index", maxOf(0, p.currentMediaItemIndex))
-            .putLong("position", maxOf(0, p.currentPosition))
+            .putInt("index", state?.index?:maxOf(0, p.currentMediaItemIndex))
+            .putLong("position", state?.position?:maxOf(0, p.currentPosition))
             .putFloat("volume", p.volume)
             .putBoolean("repeat", p.repeatMode == Player.REPEAT_MODE_ALL)
             .putBoolean("shuffle", p.shuffleModeEnabled)
@@ -501,7 +742,21 @@ class PlaybackService : MediaLibraryService() {
             stopSelf()
     }
 
+    fun analyzeLoudness(ids: List<String>? = null) {
+        val current = session?.player?.currentMediaItem?.mediaId ?: error("No track selected")
+        val members = ids ?: listOf(current)
+        require(current in members && !current.startsWith("radio:")) { "Invalid album" }
+        loudness.start(members)
+    }
+    fun cancelLoudness() = loudness.cancel()
+
     override fun onDestroy() {
+        cancelOutputChange()
+        castRoutes?.close();castRoutes=null
+        castRelay?.close();castRelay=null
+        loudness.cancel()
+        usbDirect.clear()
+        UsbAudio.manager(this).unregisterAudioDeviceCallback(usbCallback)
         networkCallback?.let { cb ->
             runCatching { getSystemService(android.net.ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
         }
@@ -532,6 +787,11 @@ class PlaybackService : MediaLibraryService() {
         snapshot(session?.player ?: error("Brak odtwarzacza"), knownQueue)
 
     fun snapshot(p: Player, knownQueue: String? = null): JSONObject {
+        if(networkTarget?.kind=="cast"&&p===session?.player&&p.mediaItemCount>0){
+            val state=checkpoint(p)
+            if(state.items.all{it.mediaId.matches(Regex("[a-f0-9]{64}"))})castCheckpoint=state
+        }
+        val route=if(p is ExoPlayer && networkTarget==null && airplay==null)routes?.current() else null
         val f = (session?.player as? ExoPlayer)?.audioFormat
         // ExoPlayer publishes immutable timelines. Other output implementations
         // retain the full protocol until they expose the same guarantee.
@@ -543,6 +803,8 @@ class PlaybackService : MediaLibraryService() {
             queueVersion++
         }
         val token = if (local) "$queueSession:$queueVersion" else null
+        val ls = loudness.status
+        val relevant = p.currentMediaItem?.mediaId in ls.members
         return obj(
             "available" to true,
             "playing" to p.isPlaying,
@@ -562,8 +824,15 @@ class PlaybackService : MediaLibraryService() {
             "volume" to p.volume * 100.0,
             "positionMs" to maxOf(0, p.currentPosition),
             "durationMs" to maxOf(0, p.duration),
-            "selectedDevice" to (networkTarget?.id ?: "auto"),
-            "equalizer" to Equalizer.json(),
+            "selectedDevice" to selectedOutputId(),
+            "equalizer" to if (p is IntegerUsbPlayer || p is DlnaPlayer || networkTarget?.kind=="cast") null else Equalizer.json(),
+            "replayGain" to if (p is DlnaPlayer || p is IntegerUsbPlayer || networkTarget?.kind=="cast") null else ReplayGain.mode.wire,
+            "crossfeed" to if (p is DlnaPlayer || p is IntegerUsbPlayer || networkTarget?.kind=="cast") null else HeadphoneCrossfeed.mode,
+            "loudnessBusy" to if (p is DlnaPlayer || networkTarget?.kind=="cast") null else ls.busy,
+            "loudnessAlbum" to (ls.members.size > 1),
+            "loudnessProgress" to if (ls.busy) JSONArray(listOf(ls.done,ls.members.size)) else null,
+            "loudnessResult" to if (relevant) ls.result?.json() else null,
+            "loudnessError" to if (relevant) ls.error else null,
             "radio" to
                 p.currentMediaItem?.takeIf { onAir(p) }?.let { item ->
                     val s = carCallback.library.station(item.mediaId)
@@ -587,27 +856,42 @@ class PlaybackService : MediaLibraryService() {
                     )
                 },
             "pairingRequired" to (airplay?.state() == 2),
-            "volumeAvailable" to ((session?.player as? DlnaPlayer)?.volumeKnown ?: true),
+            "volumeAvailable" to (p !is IntegerUsbPlayer && ((session?.player as? DlnaPlayer)?.volumeKnown ?: true)),
             "source" to
                 f?.let {
                     obj(
                         "sampleRate" to it.sampleRate,
                         "bitDepth" to 0,
                         "channels" to it.channelCount,
-                        "resampled" to false,
+                        // Android may resample in the system mixer; Media3 source format does not prove output rate.
+                        "resampled" to null,
                     )
                 },
             "output" to
                 obj(
-                    "name" to (networkTarget?.name ?: "Wyjście systemowe Android"),
+                    "name" to (networkTarget?.name ?: route?.name ?: usbDevice?.let(UsbAudio::name) ?: "Wyjście systemowe Android"),
+                    "physicalRouteName" to route?.name,
+                    "physicalRouteKind" to route?.kind,
+                    "physicalProfileId" to (if(usbDevice==null && !usbDirect.armed)route?.profileId else null),
+                    "usbCapabilities" to usbCapabilities,
+                    "usbPcm32" to (p is IntegerUsbPlayer),
+                    "usbPcm32Phase" to (p as? IntegerUsbPlayer)?.pcmStatus?.phase,
+                    "usbDirectState" to if (usbDevice != null) usbDirect.state else null,
+                    "usbDirectRate" to usbDirect.requestedRate,
+                    "usbDirectBits" to usbDirect.requestedBits,
+                    "usbDirectRepacked24" to usbDirect.repacked24,
+                    "usbDirectRouteVerified" to usbDirect.routeVerified,
                     "backend" to
                         (if (networkTarget?.kind == "airplay") "AirPlay · 16 bit / 44,1 kHz"
                         else if (networkTarget?.kind == "dlna") "DLNA · oryginalny plik"
+                        else if(networkTarget?.kind=="cast") "Google Cast · original file / receiver decoding"
+                        else if (p is IntegerUsbPlayer) "Native WAV32 / FLAC32 / AudioTrack · experimental"
+                        else if (usbDevice != null) "Media3 / AudioTrack · USB preferred route"
                         else "Media3 / AudioTrack"),
-                    "sampleRate" to (if (airplay != null) 44100 else 0),
+                    "sampleRate" to (if (airplay != null) 44100 else (p as? IntegerUsbPlayer)?.pcmStatus?.rate ?: 0),
                     "sampleFormat" to
                         (if (airplay != null) "PCM16 / ALAC" else "System / format pliku"),
-                    "channels" to (if (networkTarget != null) 2 else 0),
+                    "channels" to (if (networkTarget != null && networkTarget?.kind!="cast") 2 else 0),
                     "testSink" to false,
                 ),
         ).apply {

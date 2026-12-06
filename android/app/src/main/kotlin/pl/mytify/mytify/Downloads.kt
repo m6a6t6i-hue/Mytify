@@ -99,7 +99,7 @@ class Downloads(private val context: Context, private val catalog: Catalog) {
     private fun info(id: String): Triple<Boolean, Boolean, Long> =
         catalog.readableDatabase
             .rawQuery(
-                "SELECT MAX(CASE WHEN source LIKE 'offline:%' AND available=1 THEN 1 ELSE 0 END),MAX(CASE WHEN uri LIKE 'smb:%' OR uri LIKE 'dav:%' OR uri LIKE 'subsonic:%' THEN 1 ELSE 0 END),MAX(size) FROM locations WHERE track=?",
+                "SELECT MAX(CASE WHEN source LIKE 'offline:%' AND available=1 THEN 1 ELSE 0 END),MAX(CASE WHEN uri LIKE 'smb:%' OR uri LIKE 'dav:%' OR uri LIKE 'subsonic:%' OR uri LIKE 'jellyfin:%' OR uri LIKE 'plex:%' THEN 1 ELSE 0 END),MAX(size) FROM locations WHERE track=?",
                 arrayOf(id),
             )
             .use { if (it.moveToFirst()) Triple(it.getInt(0) > 0, it.getInt(1) > 0, it.getLong(2)) else Triple(false, false, 0L) }
@@ -252,7 +252,7 @@ class Downloads(private val context: Context, private val catalog: Catalog) {
         val (uri, size, version, name) =
             catalog.readableDatabase
                 .rawQuery(
-                    "SELECT uri,size,modified,name FROM locations WHERE track=? AND (uri LIKE 'smb:%' OR uri LIKE 'dav:%' OR uri LIKE 'subsonic:%') ORDER BY available DESC,CASE WHEN uri LIKE 'smb:%' THEN 0 WHEN uri LIKE 'subsonic:%' THEN 1 ELSE 2 END LIMIT 1",
+                    "SELECT uri,size,modified,name FROM locations WHERE track=? AND (uri LIKE 'smb:%' OR uri LIKE 'dav:%' OR uri LIKE 'subsonic:%' OR uri LIKE 'jellyfin:%' OR uri LIKE 'plex:%') ORDER BY available DESC,CASE WHEN uri LIKE 'smb:%' THEN 0 WHEN uri LIKE 'subsonic:%' THEN 1 ELSE 2 END LIMIT 1",
                     arrayOf(id),
                 )
                 .use {
@@ -260,15 +260,26 @@ class Downloads(private val context: Context, private val catalog: Catalog) {
                     listOf(it.getString(0), it.getLong(1).toString(), it.getLong(2).toString(), it.getString(3))
                 }
         val location = Uri.parse(uri)
-        val total = size.toLong()
+        val sourceSize=size.toLong()
+        val original:Pair<OriginalAudioSource,String>?=when(location.scheme){
+            "jellyfin"->catalog.jellyfin(location.authority?:error("Invalid Jellyfin source")) to location.pathSegments.single()
+            "plex"->{
+                val client=catalog.plex(location.authority?:error("Invalid Plex source"))
+                val song=client.track(location.pathSegments.single())
+                require(sourceSize<=0||song.size==0L||song.size==sourceSize){"Plex file changed; rescan the library"}
+                client to song.part
+            }
+            else->null
+        }
+        val total=original?.let{(client,item)->client.size(item,sourceSize.coerceAtLeast(0))}?:sourceSize
         val ext = name.substringAfterLast('.', "").lowercase().takeIf { it.length in 1..8 && it.all(Char::isLetterOrDigit) }?.let { ".$it" } ?: ""
         val target = File(dir, "$id$ext")
         val partial = File(dir, "$id$ext.part")
         val marker = File(dir, "$id$ext.part.json")
         // Never continue a partial file of another version of the source file.
-        val resumable = partial.isFile && marker.isFile && marker.readText() == version
+        val resumable = original==null && partial.isFile && marker.isFile && marker.readText() == version
         if (!resumable) {
-            partial.delete()
+            check(!partial.exists()||partial.delete()){"Cannot discard incomplete download"}
             marker.writeText(version)
         }
         var start = if (resumable) partial.length() else 0L
@@ -276,6 +287,11 @@ class Downloads(private val context: Context, private val catalog: Catalog) {
         catalog.writableDatabase.update("downloads", catalog.cv("total" to total, "done" to start, "version" to version), "track=?", arrayOf(id))
         val input: InputStream =
             when (location.scheme) {
+                "jellyfin","plex" -> {
+                    check(start==0L)
+                    val (client,item)=checkNotNull(original)
+                    client.originalInput(item,total)
+                }
                 "subsonic" -> {
                     // The download API always gives the original file, never a conversion.
                     val source = location.authority!!
@@ -348,7 +364,7 @@ class Downloads(private val context: Context, private val catalog: Catalog) {
                     }
                 }
                 digest.digest().joinToString("") { "%02x".format(it) } == id
-            } else total <= 0 || partial.length() == total
+            } else if(original!=null)total>0&&partial.length()==total else total <= 0 || partial.length() == total
         if (!ok) {
             partial.delete()
             marker.delete()

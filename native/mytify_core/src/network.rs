@@ -96,7 +96,7 @@ pub fn sender_identity(root: &Path) -> String {
     let _ = std::fs::write(path, &s);
     s
 }
-fn lan(ip: IpAddr) -> bool {
+pub(crate) fn lan(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v) => v.is_private() || v.is_link_local(),
         _ => false,
@@ -208,6 +208,14 @@ fn describe(location: &str) -> Result<Target> {
 }
 pub fn discover() -> Vec<Target> {
     let (tx, rx) = std::sync::mpsc::channel();
+    let cast_tx=tx.clone();
+    std::thread::spawn(move||{
+        if let Ok(receivers)=crate::cast::discover(){
+            for r in receivers{
+                let _=cast_tx.send(Target{id:format!("cast:{}",r.id),name:r.name,host:r.address.ip().to_string(),port:r.address.port(),kind:"cast".into(),..Default::default()});
+            }
+        }
+    });
     let a = tx.clone();
     std::thread::spawn(move || {
         if let Ok(s) = UdpSocket::bind("0.0.0.0:0") {
@@ -377,6 +385,8 @@ struct Remote {
     position: u64,
     duration: u64,
     playing: bool,
+    buffering: bool,
+    completed: bool,
     repeat: bool,
     shuffled: bool,
     volume: f64,
@@ -393,6 +403,7 @@ struct Remote {
 type Control = Arc<dyn Fn(&Target, &str, &[(&str, String)], bool) -> Result<String> + Send + Sync>;
 pub struct Network {
     control: Control,
+    cast: Arc<Mutex<Option<crate::cast::Link>>>,
     data: Arc<Mutex<Remote>>,
     io: Arc<Mutex<()>>,
     catalog: Arc<Catalog>,
@@ -400,6 +411,19 @@ pub struct Network {
 }
 impl Network {
     fn soap(&self, t: &Target, a: &str, v: &[(&str, String)], r: bool) -> Result<String> {
+        if t.kind=="cast"{
+            let mut slot=self.cast.lock().unwrap();
+            let link=slot.as_mut().ok_or_else(||anyhow!("Cast session unavailable"))?;
+            match a{
+                "Play"=>link.command("PLAY",None)?,
+                "Pause"=>link.command("PAUSE",None)?,
+                "Stop"=>link.command("STOP",None)?,
+                "Seek"=>link.command("SEEK",Some(parse_clock(v.iter().find(|(k,_)|*k=="Target").map(|(_,x)|x.as_str()).unwrap_or(""))))?,
+                "SetVolume"=>link.volume(v.iter().find(|(k,_)|*k=="DesiredVolume").ok_or_else(||anyhow!("Missing volume"))?.1.parse()?)?,
+                _=>bail!("Unsupported Cast command"),
+            }
+            return Ok(String::new());
+        }
         (self.control)(t, a, v, r)
     }
     pub fn new(catalog: Arc<Catalog>) -> Result<Self> {
@@ -410,6 +434,7 @@ impl Network {
         let port = Arc::new(std::sync::atomic::AtomicU16::new(0));
         let s = Self {
             control,
+            cast:Arc::new(Mutex::new(None)),
             data,
             io: Arc::new(Mutex::new(())),
             catalog,
@@ -425,6 +450,7 @@ impl Network {
     fn clone_handle(&self) -> Self {
         Self {
             control: self.control.clone(),
+            cast:self.cast.clone(),
             data: self.data.clone(),
             io: self.io.clone(),
             catalog: self.catalog.clone(),
@@ -473,7 +499,7 @@ impl Network {
         let d = self.data.lock().unwrap();
         if let Some(t) = &d.target {
             let radio = d.radio.as_ref().map(|r| json!({"id":r["id"],"name":r["name"],"url":r["url"],"logo":r["logo"],"title":null,"station":null,"codec":"","bitrate":0,"reconnecting":false,"stations":r["stations"]}));
-            let mut v = json!({"available":true,"playing":d.playing,"completed":false,"buffering":false,"queueIds":d.ids,"currentId":d.ids.get(d.index),"index":d.index,"positionMs":d.position,"durationMs":d.duration,"volume":d.volume,"volumeAvailable":d.volume_known,"repeat":d.repeat,"shuffled":d.shuffled,"selectedDevice":t.id,"source":null,"output":{"name":t.name,"backend":"DLNA · oryginalny plik","sampleRate":0,"sampleFormat":"Format pliku","channels":2,"testSink":false},"error":d.error,"errorSerial":d.serial,"revision":d.revision,"underrunFrames":0,"renderedFrames":0});
+            let mut v = json!({"available":true,"playing":d.playing,"completed":d.completed,"buffering":d.buffering,"queueIds":d.ids,"currentId":d.ids.get(d.index),"index":d.index,"positionMs":d.position,"durationMs":d.duration,"volume":d.volume,"volumeAvailable":d.volume_known,"repeat":d.repeat,"shuffled":d.shuffled,"selectedDevice":t.id,"source":null,"output":{"name":t.name,"backend":if t.kind=="cast"{"Google Cast · original file / receiver decoding"}else{"DLNA · oryginalny plik"},"sampleRate":0,"sampleFormat":"Format pliku","channels":if t.kind=="cast"{0}else{2},"testSink":false},"error":d.error,"errorSerial":d.serial,"revision":d.revision,"underrunFrames":0,"renderedFrames":0});
             v["radio"] = radio.unwrap_or(Value::Null);
             v
         } else {
@@ -496,7 +522,8 @@ impl Network {
         let _g = self.io.lock().unwrap();
         let target = self.data.lock().unwrap().target.take();
         if let Some(t) = target {
-            let _ = self.soap(&t, "Stop", &[], false);
+            if t.kind=="cast"{if let Some(mut link)=self.cast.lock().unwrap().take(){link.close();}}
+            else{let _ = self.soap(&t, "Stop", &[], false);}
         }
         let mut d = self.data.lock().unwrap();
         d.allowed.clear();
@@ -506,6 +533,29 @@ impl Network {
     pub fn select(&self, t: Target, local: &Value) -> Result<()> {
         let _g = self.io.lock().unwrap();
         self.ensure_server()?;
+        if t.kind=="cast"{
+            anyhow::ensure!(!local["radio"].is_object(),"Cast radio is not yet supported");
+            let receiver=cast_receiver(&t)?;
+            let ids:Vec<String>=serde_json::from_value(local["queueIds"].clone())?;
+            let index=local["index"].as_u64().unwrap_or(0)as usize;
+            anyhow::ensure!(ids.len()<=10000&&(ids.is_empty()||index<ids.len()),"Invalid Cast queue");
+            for id in &ids{self.catalog.check_playable(id)?;}
+            let token=hex(getrandom_bytes()?);
+            let link=crate::cast::Link::open(&receiver)?;
+            *self.cast.lock().unwrap()=Some(link);
+            *self.data.lock().unwrap()=Remote{target:Some(t),ids,index,position:local["positionMs"].as_u64().unwrap_or(0),
+                repeat:local["repeat"]==true,token,..Default::default()};
+            let has_queue=!self.data.lock().unwrap().ids.is_empty();
+            if has_queue{
+                if let Err(e)=self.load_current(local["playing"]==true,local["positionMs"].as_u64().unwrap_or(0)){
+                    if let Some(mut link)=self.cast.lock().unwrap().take(){link.close();}
+                    *self.data.lock().unwrap()=Remote::default();return Err(e);
+                }
+            }
+            return Ok(());
+        }
+        // A successful transport query is required before accepting a new DLNA output.
+        self.soap(&t,"GetTransportInfo",&[],false)?;
         let vol = self
             .soap(&t, "GetVolume", &[("Channel", "Master".into())], true)
             .ok()
@@ -523,6 +573,7 @@ impl Network {
             position: local["positionMs"].as_u64().unwrap_or(0),
             volume: vol.unwrap_or(0.),
             volume_known: vol.is_some(),
+            repeat:local["repeat"]==true,
             token: hex(getrandom_bytes()?),
             ..Default::default()
         };
@@ -532,10 +583,12 @@ impl Network {
         }
         drop(d);
         if has_queue {
-            self.load_current(
-                local["playing"] == true,
-                local["positionMs"].as_u64().unwrap_or(0),
-            )?;
+            if let Err(e)=self.load_current(local["playing"]==true,local["positionMs"].as_u64().unwrap_or(0)){
+                let failed=self.data.lock().unwrap().target.clone();
+                if let Some(t)=failed{let _=self.soap(&t,"Stop",&[],false);}
+                *self.data.lock().unwrap()=Remote::default();
+                return Err(e);
+            }
         }
         Ok(())
     }
@@ -603,6 +656,18 @@ impl Network {
             self.port.load(std::sync::atomic::Ordering::Acquire)
         );
         let mime = mime(&path);
+        if t.kind=="cast"{
+            anyhow::ensure!(mime.starts_with("audio/"),"Unsupported Cast audio format");
+            {
+                let mut d=self.data.lock().unwrap();d.allowed=HashSet::from([id]);d.duration=track.duration_ms.max(0)as u64;
+                d.completed=false;d.seen_playing=false;d.position=pos;d.buffering=true;
+            }
+            let result=self.cast.lock().unwrap().as_mut().ok_or_else(||anyhow!("Cast session unavailable"))?
+                .load(&uri,mime,&track.title,&track.artist,&track.album,pos,play);
+            let mut d=self.data.lock().unwrap();
+            match result{Ok(s)=>{d.playing=s.playing;d.buffering=s.buffering;d.position=s.position_ms.unwrap_or(pos);return Ok(());},
+                Err(e)=>{d.allowed.clear();d.buffering=false;d.playing=false;return Err(e);}}
+        }
         let didl=format!("<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\"><item id=\"{id}\" parentID=\"0\" restricted=\"1\"><dc:title>{}</dc:title><upnp:artist>{}</upnp:artist><upnp:album>{}</upnp:album><upnp:class>object.item.audioItem.musicTrack</upnp:class><res protocolInfo=\"http-get:*:{mime}:*\">{}</res></item></DIDL-Lite>",escape(&track.title),escape(&track.artist),escape(&track.album),escape(&uri));
         {
             let mut d = self.data.lock().unwrap();
@@ -662,6 +727,7 @@ impl Network {
             }
             match action {
                 "radio" => {
+                    anyhow::ensure!(t.kind!="cast","Cast radio is not yet supported");
                     let text = |k: &str| v[k].as_str().unwrap_or("").to_string();
                     let (id, url) = (text("id"), text("url"));
                     if !id.starts_with("radio:") || !(url.starts_with("http://") || url.starts_with("https://")) {
@@ -782,11 +848,12 @@ impl Network {
                 "repeat" => self.data.lock().unwrap().repeat = v["value"] == true,
                 "shuffle" => {
                     if v["value"] == true {
-                        bail!("Losowanie kolejki DLNA nie jest jeszcze obsługiwane")
+                        bail!("Shuffle is not yet supported for this network output")
                     }
                     self.data.lock().unwrap().shuffled = false;
                 }
                 "receiverPower" => {
+                    anyhow::ensure!(t.kind=="dlna","Receiver power is available only through DLNA");
                     let url = format!(
                         "http://{}/YamahaExtendedControl/v1/main/setPower?power=on",
                         t.host
@@ -807,12 +874,55 @@ impl Network {
         }
         result
     }
+    pub fn retry_receiver(&self)->Result<()>{
+        let snapshot=self.state(Value::Null);
+        let id=snapshot["selectedDevice"].as_str().ok_or_else(||anyhow!("No receiver selected"))?;
+        let t=target(id).or_else(||self.data.lock().unwrap().target.clone()).ok_or_else(||anyhow!("Receiver unavailable"))?;
+        self.deselect();
+        let mut paused=snapshot.clone();paused["playing"]=json!(false);
+        if let Err(e)=self.select(t.clone(),&paused){
+            let mut d=self.data.lock().unwrap();
+            d.target=Some(t);d.ids=serde_json::from_value(snapshot["queueIds"].clone()).unwrap_or_default();
+            d.index=snapshot["index"].as_u64().unwrap_or(0)as usize;d.position=snapshot["positionMs"].as_u64().unwrap_or(0);
+            d.repeat=snapshot["repeat"]==true;d.radio=snapshot["radio"].as_object().map(|_|snapshot["radio"].clone());
+            d.allowed.clear();d.playing=false;d.buffering=false;d.volume_known=false;
+            d.error=Some(format!("Utracono łączność z odbiornikiem: {e}"));d.serial+=1;
+            return Err(e);
+        }
+        Ok(())
+    }
+    fn poll_cast(&self)->Result<()>{
+        let result={let mut slot=self.cast.lock().unwrap();match slot.as_mut(){Some(link)=>link.poll(),None=>return Ok(())}};
+        match result{
+            Ok(s)=>{
+                let mut d=self.data.lock().unwrap();
+                d.playing=s.playing;d.buffering=s.buffering;
+                if let Some(p)=s.position_ms{d.position=p;}
+                d.volume_known=s.volume.is_some();if let Some(v)=s.volume{d.volume=v;}
+                if s.finished&&!d.completed&&!d.allowed.is_empty(){
+                    d.completed=true;d.playing=false;d.buffering=false;d.allowed.clear();
+                    if d.index+1<d.ids.len(){d.index+=1;drop(d);self.load_current(true,0)?;}
+                    else if d.repeat&&!d.ids.is_empty(){d.index=0;drop(d);self.load_current(true,0)?;}
+                }
+            }
+            Err(e)=>{
+                // Revoke the media capability immediately; do not silently
+                // reconnect or resume through speakers after a lost session.
+                self.cast.lock().unwrap().take();
+                let mut d=self.data.lock().unwrap();d.allowed.clear();d.playing=false;d.buffering=false;d.volume_known=false;
+                d.error=Some(format!("Cast connection lost: {e}"));d.serial+=1;
+            }
+        }
+        Ok(())
+    }
     fn poll(&self) -> Result<()> {
         if !self.active() {
             return Ok(());
         }
         let _g = self.io.lock().unwrap();
-        let t = self.data.lock().unwrap().target.clone().unwrap();
+        let Some(t)=self.data.lock().unwrap().target.clone()else{return Ok(());};
+        if t.kind=="cast"{return self.poll_cast();}
+        if self.data.lock().unwrap().error.as_deref().is_some_and(|e|e.starts_with("Utracono łączność z odbiornikiem:")){return Ok(());}
         let result = (|| {
             let transport = self.soap(&t, "GetTransportInfo", &[], false)?;
             let pos = self.soap(&t, "GetPositionInfo", &[], false)?;
@@ -869,6 +979,9 @@ impl Network {
                 }
                 d.error = Some(format!("Utracono łączność z odbiornikiem: {e}"));
                 d.playing = false;
+                d.buffering=false;
+                d.seen_playing=false;
+                d.allowed.clear();
                 d.volume_known = false;
             }
         }
@@ -936,25 +1049,48 @@ pub fn range(value: &str, len: u64) -> Result<(u64, u64)> {
     };
     Ok((start, end))
 }
+fn cast_receiver(t:&Target)->Result<crate::cast::Receiver>{
+    anyhow::ensure!(t.kind=="cast","Not a Cast receiver");
+    let id=t.id.strip_prefix("cast:").ok_or_else(||anyhow!("Invalid Cast ID"))?;
+    anyhow::ensure!(id.len()==32&&id.bytes().all(|b|b.is_ascii_hexdigit()),"Invalid Cast ID");
+    let ip:IpAddr=t.host.parse()?;anyhow::ensure!(lan(ip)&&t.port>0,"Invalid Cast address");
+    Ok(crate::cast::Receiver{id:id.into(),name:t.name.clone(),address:SocketAddr::new(ip,t.port)})
+}
+pub fn trust_cast(id:&str,pin:&str)->Result<()>{
+    let t=target(id).ok_or_else(||anyhow!("Cast receiver unavailable"))?;
+    crate::cast::trust(&cast_receiver(&t)?,pin)
+}
 fn stream(r: tiny_http::Request, data: &Mutex<Remote>, catalog: &Catalog) -> Result<()> {
-    let auth = {
+    let (auth,cast_mode) = {
         let d = data.lock().unwrap();
         let parts = r.url().split('/').collect::<Vec<_>>();
-        parts.len() == 3
-            && parts[1] == d.token
+        (parts.len() == 3
+            && !d.token.is_empty() && parts[1] == d.token
             && d.allowed.contains(parts[2])
             && r.remote_addr().is_some_and(|a| {
                 d.target
                     .as_ref()
                     .is_some_and(|t| t.host == a.ip().to_string())
-            })
+            }),d.target.as_ref().is_some_and(|t|t.kind=="cast"))
     };
-    if !auth || !matches!(r.method(), tiny_http::Method::Get | tiny_http::Method::Head) {
+    if !auth || !(matches!(r.method(), tiny_http::Method::Get | tiny_http::Method::Head)||cast_mode&&r.method()==&tiny_http::Method::Options) {
         r.respond(tiny_http::Response::empty(403))?;
         return Ok(());
     }
+    let cors=||vec![
+        tiny_http::Header::from_bytes("Access-Control-Allow-Origin","*").unwrap(),
+        tiny_http::Header::from_bytes("Access-Control-Allow-Methods","GET, HEAD, OPTIONS").unwrap(),
+        tiny_http::Header::from_bytes("Access-Control-Allow-Headers","Range, Content-Type, Accept-Encoding").unwrap(),
+        tiny_http::Header::from_bytes("Access-Control-Expose-Headers","Content-Length, Content-Range, Accept-Ranges").unwrap()];
+    if r.method()==&tiny_http::Method::Options{
+        let mut reply=tiny_http::Response::empty(204);for h in cors(){reply.add_header(h);}
+        r.respond(reply)?;return Ok(());
+    }
     let id = r.url().rsplit('/').next().unwrap();
-    let input = catalog.open_audio(id)?;
+    let input = match catalog.open_audio(id){
+        Ok(input)=>input,
+        Err(_)=>{r.respond(tiny_http::Response::empty(502))?;return Ok(());}
+    };
     let path = PathBuf::from(&input.name);
     let len = input.len;
     let mut f = input.reader;
@@ -967,7 +1103,8 @@ fn stream(r: tiny_http::Request, data: &Mutex<Remote>, catalog: &Catalog) -> Res
         match range(h, len) {
             Ok((a, b)) => (a, b, 206),
             Err(_) => {
-                r.respond(tiny_http::Response::empty(416))?;
+                r.respond(tiny_http::Response::empty(416).with_header(
+                    tiny_http::Header::from_bytes("Content-Range",format!("bytes */{len}")).unwrap()))?;
                 return Ok(());
             }
         }
@@ -981,6 +1118,7 @@ fn stream(r: tiny_http::Request, data: &Mutex<Remote>, catalog: &Catalog) -> Res
         tiny_http::Header::from_bytes("Accept-Ranges", "bytes").unwrap(),
         tiny_http::Header::from_bytes("transferMode.dlna.org", "Streaming").unwrap(),
     ];
+    if cast_mode{headers.extend(cors());}
     if code == 206 {
         headers.push(
             tiny_http::Header::from_bytes("Content-Range", format!("bytes {start}-{end}/{len}"))

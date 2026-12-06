@@ -14,7 +14,8 @@ use symphonia::core::{
     units::Time,
 };
 
-pub type Stereo = [f32; 2];
+// f64 exactly represents every normalized signed integer PCM32 sample.
+pub type Stereo = [f64; 2];
 #[derive(Clone, Debug, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceInfo {
@@ -23,6 +24,7 @@ pub struct SourceInfo {
     pub bit_depth: u32,
     pub duration_ms: u64,
     pub resampled: bool,
+    pub replay_gain: super::replaygain::Tags,
 }
 pub(crate) struct NativeSource {
     format: Box<dyn FormatReader>,
@@ -48,7 +50,7 @@ impl NativeSource {
         if let Some(ext) = Path::new(name).extension().and_then(|s| s.to_str()) {
             hint.with_extension(ext);
         }
-        let probed = symphonia::default::get_probe().format(
+        let mut probed = symphonia::default::get_probe().format(
             &hint,
             MediaSourceStream::new(reader, Default::default()),
             &FormatOptions {
@@ -57,7 +59,10 @@ impl NativeSource {
             },
             &MetadataOptions::default(),
         )?;
+        let mut replay_gain=super::replaygain::Tags::default();
+        if let Some(meta)=probed.metadata.get(){if let Some(rev)=meta.current(){replay_gain.read(rev.tags());}}
         let mut format = probed.format;
+        if let Some(rev)=format.metadata().current(){replay_gain.read(rev.tags());}
         let track = format
             .default_track()
             .ok_or_else(|| anyhow!("Brak ścieżki audio"))?;
@@ -102,6 +107,7 @@ impl NativeSource {
                 bit_depth: params.bits_per_sample.unwrap_or(0),
                 duration_ms,
                 resampled: false,
+                replay_gain,
             },
         };
         source.refill()?; // Read one packet to confirm actual decoder parameters before opening DSP.
@@ -141,7 +147,7 @@ impl NativeSource {
             }
             self.info.sample_rate = spec.rate;
             self.info.channels = channels;
-            let mut samples = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
+            let mut samples = SampleBuffer::<f64>::new(decoded.capacity() as u64, spec);
             samples.copy_interleaved_ref(decoded);
             self.buffer.clear();
             self.offset = 0;
@@ -286,7 +292,7 @@ impl<I: StereoInput> Converter<I> {
                     self.done = true;
                     break;
                 }
-                self.pending.push([l as f32, r as f32]);
+                self.pending.push([l, r]);
                 self.output_frames += 1;
             }
             if self.eof && self.output_frames >= target {

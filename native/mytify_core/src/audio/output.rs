@@ -1,4 +1,8 @@
 use super::render::{Renderer, Signals};
+#[cfg(any(windows, test))]
+mod pcm;
+#[cfg(all(windows, feature = "desktop"))]
+mod exclusive;
 #[cfg(windows)]
 use anyhow::anyhow;
 use anyhow::{bail, Result};
@@ -25,6 +29,8 @@ pub struct OutputInfo {
 pub struct Spec {
     pub info: OutputInfo,
     network: Option<crate::network::Target>,
+    #[cfg(all(windows, feature = "desktop"))]
+    exclusive: Option<(String, exclusive::Format)>,
     #[cfg(windows)]
     device: Option<cpal::Device>,
     #[cfg(windows)]
@@ -32,6 +38,8 @@ pub struct Spec {
 }
 pub struct OutputHandle {
     _network: Option<crate::airplay::Output>,
+    #[cfg(all(windows, feature = "desktop"))]
+    _exclusive: Option<exclusive::Handle>,
     #[cfg(windows)]
     _stream: Option<cpal::Stream>,
     #[cfg(debug_assertions)]
@@ -75,10 +83,13 @@ pub fn devices(test: bool) -> Result<Vec<Device>> {
         use cpal::traits::{DeviceTrait, HostTrait};
         let host = cpal::default_host();
         for d in host.output_devices()? {
-            result.push(Device {
-                id: d.id()?.to_string(),
-                name: d.description()?.name().into(),
-            });
+            let id = d.id()?.to_string();
+            let name = d.description()?.name().to_string();
+            result.push(Device { id: id.clone(), name: name.clone() });
+            #[cfg(feature = "desktop")]
+            if id.starts_with("wasapi:") {
+                result.push(Device { id: format!("exclusive:{id}"), name: format!("{name} · WASAPI Exclusive (test)") });
+            }
         }
         Ok(result)
     }
@@ -88,7 +99,8 @@ pub fn devices(test: bool) -> Result<Vec<Device>> {
         bail!("Natywne wyjście tej paczki jest dostępne na Windows.")
     }
 }
-pub fn select(id: &str, test: bool) -> Result<Spec> {
+pub fn select(id: &str, test: bool, preferred_rate: Option<u32>) -> Result<Spec> {
+    let _ = preferred_rate;
     if let Some(t) = crate::network::target(id).filter(|t| t.kind == "airplay") {
         if t.auth == 1 {
             bail!("Odbiornik wymaga hasła AirPlay. Wybierz DLNA lub wyłącz hasło na odbiorniku.")
@@ -105,6 +117,8 @@ pub fn select(id: &str, test: bool) -> Result<Spec> {
                 test_sink: false,
             },
             network: Some(t),
+            #[cfg(all(windows, feature = "desktop"))]
+            exclusive: None,
             #[cfg(windows)]
             device: None,
             #[cfg(windows)]
@@ -121,6 +135,8 @@ pub fn select(id: &str, test: bool) -> Result<Spec> {
         };
         return Ok(Spec {
             network: None,
+            #[cfg(all(windows, feature = "desktop"))]
+            exclusive: None,
             info: OutputInfo {
                 device_id: id.into(),
                 name: "Wyjście testowe — bez dźwięku".into(),
@@ -142,6 +158,21 @@ pub fn select(id: &str, test: bool) -> Result<Spec> {
     {
         use cpal::traits::{DeviceTrait, HostTrait};
         let host = cpal::default_host();
+        #[cfg(feature = "desktop")]
+        if let Some(raw) = id.strip_prefix("exclusive:") {
+            let endpoint = raw.strip_prefix("wasapi:").ok_or_else(|| anyhow!("Invalid WASAPI endpoint"))?;
+            let device = host.device_by_id(&raw.parse::<cpal::DeviceId>()?).ok_or_else(|| anyhow!("WASAPI device unavailable"))?;
+            let default_rate = device.default_output_config()?.sample_rate();
+            let format = exclusive::probe(endpoint.to_string(), preferred_rate.unwrap_or(default_rate), default_rate)?;
+            return Ok(Spec {
+                info: OutputInfo {
+                    device_id: id.into(), name: device.description()?.name().into(),
+                    sample_rate: format.rate, channels: 2, sample_format: format.label(),
+                    backend: "Windows WASAPI Exclusive (experimental)".into(), shared: false, test_sink: false,
+                },
+                network: None, exclusive: Some((endpoint.to_string(), format)), device: None, config: None,
+            });
+        }
         let device = if id == "auto" {
             host.default_output_device()
         } else {
@@ -164,7 +195,7 @@ pub fn select(id: &str, test: bool) -> Result<Spec> {
             .unwrap_or(default);
         if !matches!(
             config.sample_format(),
-            cpal::SampleFormat::F32 | cpal::SampleFormat::I16 | cpal::SampleFormat::I32
+            cpal::SampleFormat::F32 | cpal::SampleFormat::I16 | cpal::SampleFormat::I24 | cpal::SampleFormat::I32
         ) {
             bail!("Wyjście wymaga nieobsługiwanego formatu próbek. Wybierz inne urządzenie.");
         }
@@ -183,6 +214,8 @@ pub fn select(id: &str, test: bool) -> Result<Spec> {
         };
         Ok(Spec {
             network: None,
+            #[cfg(all(windows, feature = "desktop"))]
+            exclusive: None,
             info,
             device: Some(device),
             config: Some(config),
@@ -200,9 +233,20 @@ pub fn open(
     signals: Arc<Signals>,
     capture: Option<std::path::PathBuf>,
 ) -> Result<OutputHandle> {
+    #[cfg(all(windows, feature = "desktop"))]
+    if let Some((endpoint, format)) = spec.exclusive {
+        return Ok(OutputHandle {
+            _network: None, _exclusive: Some(exclusive::open(endpoint, format, renderer, signals)?),
+            _stream: None,
+            #[cfg(debug_assertions)]
+            _test: None,
+        });
+    }
     if let Some(t) = spec.network {
         return Ok(OutputHandle {
             _network: Some(crate::airplay::open(t, renderer, signals)?),
+            #[cfg(all(windows, feature = "desktop"))]
+            _exclusive: None,
             #[cfg(windows)]
             _stream: None,
             #[cfg(debug_assertions)]
@@ -242,6 +286,8 @@ pub fn open(
         });
         return Ok(OutputHandle {
             _network: None,
+            #[cfg(all(windows, feature = "desktop"))]
+            _exclusive: None,
             #[cfg(windows)]
             _stream: None,
             _test: Some(TestClock {
@@ -270,27 +316,15 @@ pub fn open(
                 None,
             )?,
             cpal::SampleFormat::I16 => {
-                let mut rng = 1u32;
+                let mut dither = pcm::Tpdf::new(1);
                 device.build_output_stream(
                     config,
                     move |data: &mut [i16], _| {
-                        let mut scratch = [0f32; 4096];
+                        let mut scratch = [0f64; 4096];
                         for chunk in data.chunks_mut(512 * channels) {
-                            renderer.render(&mut scratch[..chunk.len()], channels);
+                            renderer.render_f64(&mut scratch[..chunk.len()], channels);
                             for (dest, &sample) in chunk.iter_mut().zip(scratch.iter()) {
-                                rng ^= rng << 13;
-                                rng ^= rng >> 17;
-                                rng ^= rng << 5;
-                                let a = rng as f64 / u32::MAX as f64;
-                                rng ^= rng << 13;
-                                rng ^= rng >> 17;
-                                rng ^= rng << 5;
-                                let b = rng as f64 / u32::MAX as f64;
-                                *dest = (sample as f64 * 32768.0
-                                    + if sample == 0.0 { 0.0 } else { a - b })
-                                .round()
-                                .clamp(-32768.0, 32767.0)
-                                    as i16;
+                                *dest = pcm::quantize(sample, 16, Some(&mut dither)) as i16;
                             }
                         }
                     },
@@ -298,17 +332,28 @@ pub fn open(
                     None,
                 )?
             }
+            cpal::SampleFormat::I24 => device.build_output_stream(
+                config,
+                move |data: &mut [cpal::I24], _| {
+                    let mut scratch = [0f64; 4096];
+                    for chunk in data.chunks_mut(512 * channels) {
+                        renderer.render_f64(&mut scratch[..chunk.len()], channels);
+                        for (dest, &sample) in chunk.iter_mut().zip(scratch.iter()) {
+                            *dest = cpal::I24::new_unchecked(pcm::quantize(sample, 24, None));
+                        }
+                    }
+                },
+                error,
+                None,
+            )?,
             cpal::SampleFormat::I32 => device.build_output_stream(
                 config,
                 move |data: &mut [i32], _| {
-                    let mut scratch = [0f32; 4096];
+                    let mut scratch = [0f64; 4096];
                     for chunk in data.chunks_mut(512 * channels) {
-                        renderer.render(&mut scratch[..chunk.len()], channels);
+                        renderer.render_f64(&mut scratch[..chunk.len()], channels);
                         for (dest, &sample) in chunk.iter_mut().zip(scratch.iter()) {
-                            *dest = (sample as f64 * 2147483648.0)
-                                .round()
-                                .clamp(-2147483648.0, 2147483647.0)
-                                as i32;
+                            *dest = pcm::quantize(sample, 32, None);
                         }
                     }
                 },
@@ -320,6 +365,8 @@ pub fn open(
         stream.play()?;
         Ok(OutputHandle {
             _network: None,
+            #[cfg(feature = "desktop")]
+            _exclusive: None,
             _stream: Some(stream),
             #[cfg(debug_assertions)]
             _test: None,

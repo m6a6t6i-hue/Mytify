@@ -64,7 +64,11 @@ impl QueueInput {
             let result = catalog
                 .open_audio(id)
                 .and_then(|input| NativeSource::open_reader(input.reader, &input.name, seek_ms))
-                .and_then(|mut source| source.next().map(|first| (source, first)));
+                .and_then(|mut source| {
+                    if let Some(m)=super::loudness::cached(&catalog.root,id){super::loudness::supplement(&mut source.info.replay_gain,m);}
+                    if let Some(m)=super::loudness::cached_album(&catalog.root,id){super::loudness::supplement_album(&mut source.info.replay_gain,m);}
+                    source.next().map(|first| (source, first))
+                });
             match result {
                 Ok((source, Some(first))) => {
                     return Ok(Some(Opened {
@@ -244,7 +248,48 @@ impl SequenceSource {
             output_rate,
         }))
     }
+    /// The decoded first track, not a filename/tag guess.
+    pub fn initial_rate(&self) -> u32 { self.converter.input.rate }
+
+    /// Rebuild the converter before emitting any frame, keeping the opened
+    /// reader and its first sample. Never renegotiate a prefetched sequence.
+    pub fn with_initial_output_rate(self, output_rate: u32) -> Result<Self> {
+        anyhow::ensure!(self.position == 0 && self.converter.input.native_frames == 0,
+            "Cannot change rate after decoding has advanced");
+        if output_rate == self.output_rate { return Ok(self); }
+        let mut input = self.converter.input;
+        let rate = input.rate;
+        let index = input.plan.order[input.cursor];
+        input.data.lock().unwrap().infos[index].resampled = rate != output_rate;
+        input.output_rate = output_rate;
+        Ok(Self { converter: Converter::new(input, rate, output_rate)?, position: 0, output_rate })
+    }
+
     pub fn next(&mut self) -> Result<Option<TaggedFrame>> {
+        self.next_inner(false)
+    }
+
+    /// Stop at a change of source sample rate, retaining the already opened reader.
+    pub fn next_until_rate_change(&mut self) -> Result<Option<TaggedFrame>> {
+        self.next_inner(true)
+    }
+
+    pub fn pending_rate(&self) -> Option<u32> {
+        self.converter.input.pending.as_ref().map(|p| p.source.info.sample_rate)
+    }
+
+    /// Called only after the previous renderer and device buffers have drained.
+    pub fn take_rate_transition(&mut self) -> Result<Option<(usize, usize, SequenceSource)>> {
+        let input = &mut self.converter.input;
+        let Some(opened) = input.pending.take() else { return Ok(None); };
+        let cursor = opened.cursor;
+        let index = input.plan.order[cursor];
+        let rate = opened.source.info.sample_rate;
+        let input = QueueInput::new(input.catalog.clone(), input.data.clone(), input.plan.clone(), opened, rate);
+        Ok(Some((cursor, index, Self { converter: Converter::new(input, rate, rate)?, position: 0, output_rate: rate })))
+    }
+
+    fn next_inner(&mut self, stop_at_rate_change: bool) -> Result<Option<TaggedFrame>> {
         loop {
             if let Some(sample) = self.converter.next()? {
                 let (index, position) = self.converter.input.tag(self.position);
@@ -255,6 +300,7 @@ impl SequenceSource {
                     position,
                 }));
             }
+            if stop_at_rate_change { return Ok(None); }
             let input = &mut self.converter.input;
             let Some(opened) = input.pending.take() else {
                 return Ok(None);
@@ -277,7 +323,7 @@ mod tests {
     use super::*;
     use crate::{audio::decoder::AudioSource, catalog::ScanRequest};
     use std::{path::Path, sync::atomic::AtomicBool};
-    fn compare(parts: &[&str], whole: Option<&str>) {
+    fn compare_at_rate(parts: &[&str], whole: Option<&str>, initial_output: u32, output_rate: u32) {
         let src = tempfile::tempdir().unwrap();
         let dest = tempfile::tempdir().unwrap();
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/fixtures/audio");
@@ -311,9 +357,12 @@ mod tests {
             infos: vec![SourceInfo::default(); parts.len()],
             ..Default::default()
         }));
-        let Opening::Ready(mut source) = SequenceSource::open(catalog, data.clone(), 0, 0, 48000, true).unwrap() else {
+        let Opening::Ready(mut source) = SequenceSource::open(catalog, data.clone(), 0, 0, initial_output, true).unwrap() else {
             panic!("the queue did not open")
         };
+        let native_rate = source.initial_rate();
+        source = source.with_initial_output_rate(output_rate).unwrap();
+        assert_eq!(data.lock().unwrap().infos[0].resampled, native_rate != output_rate);
         let mut samples = vec![];
         let mut boundaries = vec![];
         while let Some(frame) = source.next().unwrap() {
@@ -324,7 +373,7 @@ mod tests {
         }
         let mut reference = vec![];
         for name in whole.map(|w| vec![w]).unwrap_or_else(|| parts.to_vec()) {
-            let mut s = AudioSource::open(&fixtures.join(name), 48000, 0).unwrap();
+            let mut s = AudioSource::open(&fixtures.join(name), output_rate, 0).unwrap();
             while let Some(f) = s.next_frame().unwrap() {
                 reference.push(f);
             }
@@ -333,7 +382,12 @@ mod tests {
         assert_eq!(samples, reference, "Boundary changed waveform");
         assert_eq!(boundaries.len(), parts.len());
         assert_eq!(boundaries[0], (0, 0));
-        assert_eq!(boundaries[1], (1, 24000));
+        assert_eq!(boundaries[1], (1, output_rate as usize / 2));
+    }
+    fn compare(parts: &[&str], whole: Option<&str>) { compare_at_rate(parts, whole, 48000, 48000); }
+    #[test]
+    fn initial_rate_switch_preserves_all_samples_and_gapless_same_rate_boundary() {
+        compare_at_rate(&["part-44100-a.wav", "part-44100-b.flac"], Some("whole-44100.wav"), 48000, 44100);
     }
     #[test]
     fn shared_sinc_state_keeps_44100_album_boundary_identical_to_unsplit_file() {
@@ -342,6 +396,49 @@ mod tests {
             Some("whole-44100.wav"),
         );
     }
+    #[test]
+    fn exclusive_mixed_rate_transition_keeps_each_native_sample() {
+        let src = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/fixtures/audio");
+        let files = ["part-a.wav", "dc-44100.wav"];
+        for (i, file) in files.iter().enumerate() {
+            std::fs::copy(fixtures.join(file), src.path().join(format!("{i}.wav"))).unwrap();
+        }
+        let catalog = Arc::new(Catalog::open(dest.path()).unwrap());
+        catalog.scan(ScanRequest { paths: vec![src.path().to_string_lossy().into()], folder: true, ..Default::default() }, &AtomicBool::new(false), |_| {}).unwrap();
+        let mut tracks = catalog.tracks().unwrap();
+        tracks.sort_by(|a, b| a.file_name.cmp(&b.file_name));
+        let data = Arc::new(Mutex::new(Data {
+            ids: tracks.iter().map(|t| t.id.clone()).collect(),
+            order: vec![0, 1],
+            infos: vec![SourceInfo::default(); 2],
+            ..Default::default()
+        }));
+        let Opening::Ready(mut source) = SequenceSource::open(catalog, data, 0, 0, 48000, true).unwrap() else { panic!("queue failed"); };
+        for (i, file) in files.iter().enumerate() {
+            let rate = source.initial_rate();
+            let mut reference = AudioSource::open(&fixtures.join(file), rate, 0).unwrap();
+            let mut n = 0u64;
+            while let Some(frame) = source.next_until_rate_change().unwrap() {
+                assert_eq!(frame.index, i);
+                assert_eq!(frame.position, n);
+                assert_eq!(Some(frame.sample), reference.next_frame().unwrap());
+                n += 1;
+            }
+            assert!(n > 0);
+            assert!(reference.next_frame().unwrap().is_none());
+            if i == 0 {
+                assert_eq!(source.pending_rate(), Some(44100));
+                let (cursor, index, next) = source.take_rate_transition().unwrap().unwrap();
+                assert_eq!((cursor, index), (1, 1));
+                source = next;
+            } else {
+                assert!(source.pending_rate().is_none());
+            }
+        }
+    }
+
     #[test]
     fn changing_source_rates_has_exact_duration_and_no_inserted_block() {
         compare(&["part-a.wav", "dc-44100.wav"], None);

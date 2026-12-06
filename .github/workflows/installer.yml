@@ -6,6 +6,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   installer:
+    if: github.ref == 'refs/heads/main'
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -15,6 +16,7 @@ jobs:
         run: |
           git fetch --depth 1 origin builds-windows
           git show origin/builds-windows:mytify.exe > "$RUNNER_TEMP/mytify.exe"
+          git show origin/builds-windows:mytify_airplay.dll > "$RUNNER_TEMP/mytify_airplay.dll"
           ls -la "$RUNNER_TEMP/mytify.exe"
       - name: Build the installer
         run: |
@@ -27,7 +29,7 @@ jobs:
             test -n "$VERSION"
           fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          makensis -V2 -DEXE="$RUNNER_TEMP/mytify.exe" -DOUT="$RUNNER_TEMP/Mytify-$VERSION-Setup.exe" -DICON="$PWD/assets/mytify.ico" -DVERSION="$VERSION" tools/installer.nsi
+          makensis -V2 -DEXE="$RUNNER_TEMP/mytify.exe" -DAIRPLAY="$RUNNER_TEMP/mytify_airplay.dll" -DOUT="$RUNNER_TEMP/Mytify-$VERSION-Setup.exe" -DICON="$PWD/assets/mytify.ico" -DVERSION="$VERSION" tools/installer.nsi
           ls -la "$RUNNER_TEMP"/*.exe
       - name: Publish next to the build
         run: |

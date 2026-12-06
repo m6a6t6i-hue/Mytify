@@ -28,7 +28,8 @@ class Track {
       discNumber,
       sampleRate,
       bitDepth,
-      addedAt;
+      addedAt,
+      year;
   final bool liked, available, managed, edited;
 
   /// A complete copy on this device ("Pobrane") / lives on a network source.
@@ -57,6 +58,7 @@ class Track {
     this.sampleRate = 0,
     this.bitDepth = 0,
     this.addedAt = 0,
+    this.year = 0,
     this.cover,
     this.liked = false,
     this.available = true,
@@ -83,6 +85,7 @@ class Track {
     sampleRate: (j['sampleRate'] as num?)?.toInt() ?? 0,
     bitDepth: (j['bitDepth'] as num?)?.toInt() ?? 0,
     addedAt: (j['addedAt'] as num?)?.toInt() ?? 0,
+    year: (j['year'] as num?)?.toInt() ?? 0,
     cover: j['cover'] as String?,
     liked: j['liked'] == true,
     available: j['available'] != false,
@@ -109,6 +112,7 @@ class Track {
     'sampleRate': sampleRate,
     'bitDepth': bitDepth,
     'addedAt': addedAt,
+    'year': year,
     'cover': cover,
     'liked': liked,
     'available': available,
@@ -130,7 +134,7 @@ class Track {
       fileName == t.fileName && format == t.format && size == t.size &&
       durationMs == t.durationMs && trackNumber == t.trackNumber &&
       discNumber == t.discNumber && sampleRate == t.sampleRate &&
-      bitDepth == t.bitDepth && addedAt == t.addedAt && cover == t.cover &&
+      bitDepth == t.bitDepth && addedAt == t.addedAt && year == t.year && cover == t.cover &&
       liked == t.liked && available == t.available && managed == t.managed &&
       offline == t.offline && remote == t.remote &&
       locationCount == t.locationCount && edited == t.edited &&
@@ -309,6 +313,18 @@ abstract class LibraryRepository {
   Future<void> setLiked(String id, bool value);
   Future<void> remove(String id);
   Future<String> playableUri(String id);
+  /// Local lyrics only; no network discovery or download.
+  Future<Map<String,dynamic>?> localLyrics(String id) async => null;
+  Future<String?> pickLyrics() async => null;
+  Future<String> publishPlex(String source,String name,List<String> ids) async => throw UnsupportedError('Plex');
+  Future<String> publishJellyfin(String source,String name,List<String> ids) async => throw UnsupportedError('Jellyfin');
+  Future<Map<String,dynamic>?> pickM3u() async => null;
+  Future<bool> saveM3u(String name,String extension,String text) async => false;
+  /// Catalogued locations for one source, without rescanning the device.
+  Future<List<Map<String,dynamic>>> folderLocations(String sourceId) async => const [];
+  Future<bool> exportLyrics(String title,String extension,String text) async => false;
+  /// Explicit, user-initiated lookup of track metadata at LRCLIB.
+  Future<Map<String,dynamic>?> findLyrics(Track track) async => null;
   Future<List<LibrarySource>> sources();
   Future<ImportReport> rescan({
     String? sourceId,
@@ -340,6 +356,7 @@ abstract class LibraryRepository {
   /// Band levels in dBFS (low to high) of what the output is playing right now,
   /// or null when the platform has no real signal to show.
   Future<List<double>?> audioLevels() async => null;
+  Future<Map<String,dynamic>?> audioWaveform() async => null;
   bool get hasAudioLevels => false;
 
   /// The desktop window can switch to the mini player and full screen.
@@ -364,6 +381,7 @@ abstract class LibraryRepository {
 
   /// Network protocols that really work here ("smb" ...). Empty means local music only.
   Future<List<String>> networkProtocols() async => const [];
+  Future<Map<String,dynamic>> plexAuth(Map<String,dynamic> args) async => throw UnsupportedError("Plex");
 
   /// Logs in and lists the chosen folder; nothing is saved. Throws a readable message.
   /// Music servers have no folders and describe themselves in [message].

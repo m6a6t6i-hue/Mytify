@@ -24,6 +24,14 @@ class AudioSnapshot {
 
   /// {enabled, gains[10]} when this platform has the equalizer.
   final Map<String, dynamic>? equalizer;
+  final bool directPcm, directPcmExact;
+  final String? replayGain;
+  final int? crossfeed;
+  final bool? loudnessBusy;
+  final bool loudnessAlbum;
+  final List<int>? loudnessProgress;
+  final Map<String,dynamic>? loudnessResult;
+  final String? loudnessError;
 
   /// The station on air: {id, name, url, logo, title, station, codec, bitrate, reconnecting}.
   /// `title` is only what the station itself reports.
@@ -53,6 +61,15 @@ class AudioSnapshot {
     this.source,
     this.output,
     this.equalizer,
+    this.directPcm = false,
+    this.directPcmExact = false,
+    this.replayGain,
+    this.crossfeed,
+    this.loudnessBusy,
+    this.loudnessAlbum = false,
+    this.loudnessProgress,
+    this.loudnessResult,
+    this.loudnessError,
     this.radio,
     this.selectedDevice = 'auto',
   });
@@ -80,6 +97,15 @@ class AudioSnapshot {
     source: j['source'] as Map<String, dynamic>?,
     output: j['output'] as Map<String, dynamic>?,
     equalizer: j['equalizer'] as Map<String, dynamic>?,
+    directPcm: j['directPcm'] == true,
+    directPcmExact: j['directPcmExact'] == true,
+    replayGain: j['replayGain'] as String?,
+    crossfeed: (j['crossfeed'] as num?)?.toInt(),
+    loudnessBusy: j['loudnessBusy'] as bool?,
+    loudnessAlbum: j['loudnessAlbum'] == true,
+    loudnessProgress: j['loudnessProgress'] is List ? (j['loudnessProgress'] as List).map((v)=>(v as num).toInt()).toList() : null,
+    loudnessResult: j['loudnessResult'] is Map ? Map<String,dynamic>.from(j['loudnessResult'] as Map) : null,
+    loudnessError: j['loudnessError'] as String?,
     radio: j['radio'] is Map ? Map<String, dynamic>.from(j['radio'] as Map) : null,
     selectedDevice: j['selectedDevice'] as String,
   );

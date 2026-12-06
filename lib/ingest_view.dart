@@ -65,10 +65,29 @@ class _IngestViewState extends State<IngestView> {
             sub: !s.appSource && (s.archiveSide || s.selectedSession?['archiveSide'] == true) ? tr('Kopie archiwalne są zachowywane.') : null),
           const SizedBox(height: Sp.m),
         ],
+        _check(tr('Automatycznie pobieraj teksty utworów'), s.autoLyrics,
+          !s.busy && !s.running ? (v) => unawaited(_setAutoLyrics(v)) : null),
         if (s.tab == IngestState.tabCd) ..._cd() else ..._analog(fromApp: s.appSource),
+        if (!s.running && ((s.status['lyricsSaved'] as num? ?? 0)+(s.status['lyricsMissing'] as num? ?? 0)+(s.status['lyricsSkipped'] as num? ?? 0))>0)
+          Padding(padding:const EdgeInsets.only(top:Sp.m),child:Text(tr('Teksty: zapisano {0}, brak {1}, pominięto {2}',[
+            s.status['lyricsSaved']??0,s.status['lyricsMissing']??0,s.status['lyricsSkipped']??0,
+          ]),style:Txt.meta)),
       ],
     ),
   );
+
+  Future<void> _setAutoLyrics(bool enabled) async {
+    if(!enabled){s.setAutoLyrics(false);return;}
+    final agreed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:Text(tr('Automatycznie pobieraj teksty utworów')),
+      content:Text(tr('Przy imporcie tytuł, wykonawca, album i długość każdego utworu zostaną wysłane do LRCLIB. Teksty LRC lub TXT będą zapisane obok muzyki. Pliki audio nie są wysyłane.')),
+      actions:[
+        TextButton(onPressed:()=>Navigator.pop(ctx,false),child:Text(tr('Anuluj'))),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:Text(tr('Włącz'))),
+      ],
+    ));
+    if(mounted && agreed==true && !s.running && !s.busy)s.setAutoLyrics(true);
+  }
 
   /// Tabs as shown: app, CD, vinyl and tape.
   static const _order = [IngestState.tabApp, IngestState.tabCd, IngestState.tabVinyl];
@@ -539,7 +558,7 @@ class _IngestViewState extends State<IngestView> {
           padding: const EdgeInsets.only(bottom: Sp.xs),
           child: Row(
             children: [
-              Checkbox(value: s.picked[i], onChanged: idle ? (v) => s.pick(i, v ?? false) : null),
+              Checkbox(key: ValueKey('cd-track-pick-$i'), value: s.picked[i], onChanged: idle ? (v) => s.pick(i, v ?? false) : null),
               SizedBox(width: 28, child: Text('${tracks[i]['number'] ?? i + 1}', textAlign: TextAlign.right, style: Ctl.label)),
               const SizedBox(width: Sp.m),
               Expanded(flex: 3, child: TextField(controller: s.cdForm.tracks[i].title, enabled: idle, style: Ctl.fieldText, decoration: Ctl.field())),

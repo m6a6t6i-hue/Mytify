@@ -108,7 +108,7 @@ window.mytifyBridge = {
     }
     if(action==='probe') return JSON.stringify(await api('/api/sources/probe',{method:'POST',body:{}}));
     if(action==='played') return JSON.stringify(await api('/api/played/'+encodeURIComponent(body),{method:'POST',body:{}}));
-    if(!['test','browse','save'].includes(action)) throw new Error('Nieznana operacja źródła.');
+    if(!['test','browse','save','plex-auth'].includes(action)) throw new Error('Nieznana operacja źródła.');
     return JSON.stringify(await api('/api/sources/'+action,{method:'POST',body:JSON.parse(body)}));
   },
   async ingest(body) {
@@ -118,13 +118,20 @@ window.mytifyBridge = {
     return JSON.stringify(await api(args.action==='disc'?'/api/metadata/disc':'/api/ingest',{method:'POST',body:args}));
   },
   async audio(route,body) {
-    if(!['state','devices','command','levels','idle'].includes(route)) throw new Error('Nieznana operacja odtwarzania.');
+    if(!['state','devices','command','levels','waveform','idle'].includes(route)) throw new Error('Nieznana operacja odtwarzania.');
     const token=route==='state'?JSON.parse(body)?.queueToken:null;
     return JSON.stringify(await api('/api/player/'+route+(token?'?queueToken='+encodeURIComponent(token):''),route==='command'?{method:'POST',body:JSON.parse(body)}:{}));
   },
   async metadata(action,argsJson) {
     const args=JSON.parse(argsJson);
     if(action==='search') return JSON.stringify(await api('/api/metadata/search?album='+encodeURIComponent(args.album)+'&artist='+encodeURIComponent(args.artist)));
+    if(action==='folderLocations') return JSON.stringify(await api('/api/folder-locations?source='+encodeURIComponent(args)));
+    if(action==='lyrics') return JSON.stringify(await api('/api/lyrics?id='+encodeURIComponent(args)));
+    if(action==='publishPlex') return JSON.stringify(await api('/api/playlist/plex',{method:'POST',body:args}));
+    if(action==='publishJellyfin') return JSON.stringify(await api('/api/playlist/jellyfin',{method:'POST',body:args}));
+    if(action==='playlistFile') return JSON.stringify(await api('/api/playlist/file',{method:'POST',body:args}));
+    if(action==='lyricsFile') return JSON.stringify(await api('/api/lyrics/file',{method:'POST',body:args}));
+    if(action==='lyricsLookup') return JSON.stringify(await api('/api/lyrics/lookup',{method:'POST',body:args}));
     if(action==='release'||action==='cover'||action==='discogs') return JSON.stringify(await api('/api/metadata/'+action+'/'+encodeURIComponent(args)));
     if(action==='edits'||action==='reset') return JSON.stringify(await api('/api/metadata/'+action,{method:'POST',body:args}));
     if(action==='chooseCover') {

@@ -15,10 +15,14 @@ import 'test_env.dart' if (dart.library.io) 'test_env_io.dart';
 import 'intro.dart';
 import 'startup_signal.dart';
 import 'library_index.dart';
+import 'listening_stats.dart';
 import 'metadata_ui.dart';
 import 'model.dart';
 import 'player_ui.dart';
 import 'playlists.dart';
+import 'm3u_ui.dart';
+import 'jellyfin_playlist_ui.dart';
+import 'smart_playlists.dart';
 import 'queue.dart';
 import 'radio.dart';
 import 'repository.dart';
@@ -237,6 +241,7 @@ class LibraryScreenState extends State<LibraryScreen> {
   late final player = NativeAudioPlayer(repository);
   final queue = PlaybackQueue();
   final prefs = UiPrefs();
+  late final smartPlaylists=SmartPlaylistStore(prefs);
   final searchText = TextEditingController();
   final searchFocus = FocusNode(debugLabel: 'search');
   final pageStorage = PageStorageBucket();
@@ -388,7 +393,8 @@ class LibraryScreenState extends State<LibraryScreen> {
   String? _histId;
   int _histMs = 0;
   bool _histCounted = false;
-  DateTime _histStamp = DateTime.now();
+  final _listeningClock=ListeningClock();
+  final _listeningStopwatch=Stopwatch()..start();
 
   Nav get route => desktopMode ? _route : _stacks[tab].last;
   bool get canGoBack => desktopMode ? _back.isNotEmpty : _stacks[tab].length > 1;
@@ -431,7 +437,7 @@ class LibraryScreenState extends State<LibraryScreen> {
         );
       }),
     );
-    subscriptions.add(player.stream.snapshot.listen(syncNativeAudio));
+    subscriptions.add(player.stream.snapshot.listen((s){syncNativeAudio(s);if(mounted)outputs.observeSnapshot();}));
     if (repository is RadioRepository) {
       unawaited(
         (repository as RadioRepository).radioLogoBase().then((v) {
@@ -447,7 +453,7 @@ class LibraryScreenState extends State<LibraryScreen> {
         unawaited(repository.setLanguage(l).catchError((Object _) {}));
       }
       if (p != palette || l != 'pl') applyPalette(p);
-      if (mounted) setState(() {});
+      if (mounted) {outputs.prefsReady();setState(() {});}
     }));
     final scanRepo = repository;
     if (scanRepo is BackgroundScanRepository) {
@@ -594,8 +600,15 @@ class LibraryScreenState extends State<LibraryScreen> {
 
   void _account(AudioSnapshot s) {
     final now = DateTime.now();
+    final historyRevision=prefs.history.revision;
     // Stations are not tracks: they do not enter the listening history.
     final id = isRadio(s.currentId) ? null : s.currentId;
+    final active=s.playing && !s.buffering && s.available && !s.completed;
+    final delta=_listeningClock.observe(id,s.position.inMilliseconds,active,_listeningStopwatch.elapsedMilliseconds);
+    if(prefs.statsReady&&id!=null&&delta>0){
+      prefs.stats.record(id,delta,now);
+      prefs.saveStats();
+    }
     if (id != _histId) {
       _histId = id;
       _histMs = 0;
@@ -604,20 +617,23 @@ class LibraryScreenState extends State<LibraryScreen> {
         prefs.history.started(id);
         prefs.saveHistory();
       }
-    } else if (s.playing) {
-      final delta = now.difference(_histStamp).inMilliseconds;
-      if (delta > 0 && delta < 5000) _histMs += delta;
+    } else if (active) {
+      _histMs += delta;
       final total = s.duration.inMilliseconds;
       final needed = math.min(30000, math.max(5000, total ~/ 2));
       if (!_histCounted && id != null && _histMs >= needed) {
         _histCounted = true;
         prefs.history.counted(id);
+        if(prefs.statsReady){prefs.stats.counted(id,now);prefs.saveStats();}
         unawaited(repository.played(id).catchError((Object _) {}));
         if (prefs.history.recent.firstOrNull != id) prefs.history.started(id);
         prefs.saveHistory();
       }
     }
-    _histStamp = now;
+    if(historyRevision!=prefs.history.revision && mounted &&
+        (route.page=='smart-playlist'||route.page=='library'&&route.arg=='smart')){
+      setState(() {});
+    }
   }
 
   Future<void> audioOperation(Future<void> Function() operation) async {
@@ -1196,6 +1212,11 @@ class LibraryScreenState extends State<LibraryScreen> {
       MenuEntry(tr('Dodaj do kolejki'), icon: Icons.queue_rounded, onTap: list.isEmpty ? null : () => unawaited(enqueue(list))),
       MenuEntry(prefs.pinned(pinId) ? tr('Odepnij') : tr('Przypnij'), icon: Icons.push_pin_outlined, onTap: () => togglePin(pinId)),
       MenuEntry(tr('Zmień nazwę'), icon: Icons.edit_outlined, onTap: () => unawaited(renamePlaylist(p))),
+      MenuEntry(tr('Eksport M3U / M3U8'),icon:Icons.file_download_outlined,onTap:list.isEmpty?null:()=>unawaited(exportM3u(this,context,p.name,list))),
+      if(librarySources.any((s)=>s.protocol=='plex'))
+        MenuEntry(tr('Wyślij kopię do Plex'),icon:Icons.cloud_upload_outlined,onTap:p.ids.isEmpty?null:()=>unawaited(publishJellyfinPlaylist(this,p,protocol:'plex'))),
+      if(librarySources.any((s)=>s.protocol=='jellyfin'))
+        MenuEntry(tr('Wyślij kopię do Jellyfin'),icon:Icons.cloud_upload_outlined,onTap:p.ids.isEmpty?null:()=>unawaited(publishJellyfinPlaylist(this,p))),
       ...downloads.entries(list, title: tr('Pobrać playlistę offline?')),
       if (list.any((t) => t.remote))
         MenuEntry(
@@ -1255,6 +1276,8 @@ class LibraryScreenState extends State<LibraryScreen> {
       visibleList.where((t) => selected.contains(t.id)).toList();
 
   Future<void> deleteSelection() async {
+    // Membership is computed; Delete must never remove library files from this view.
+    if(route.page=='smart-playlist')return;
     final list = selectedTracks;
     if (list.isEmpty) return;
     final p = visiblePlaylist;
@@ -1727,14 +1750,16 @@ class LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
-  void openVisualizer({bool screensaver = false}) {
+  void openVisualizer({bool screensaver = false,bool listening=false}) {
+    if(visualizerOpen)return;
+    visualizerOpen=true;
     if (floating != null) setFloating(null);
     Navigator.of(context).push(
       PageRouteBuilder<void>(
         opaque: true,
         transitionDuration: motion(context, Dur.screen),
         reverseTransitionDuration: motion(context, Dur.standard),
-        pageBuilder: (_, _, _) => VisualizerScreen(app: this, screensaver: screensaver),
+        pageBuilder: (_, _, _) => VisualizerScreen(app: this, screensaver: screensaver,listening:listening),
         transitionsBuilder: (_, animation, _, child) => FadeTransition(opacity: animation, child: child),
       ),
     );

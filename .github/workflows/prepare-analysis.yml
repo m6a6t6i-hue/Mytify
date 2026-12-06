@@ -1,0 +1,25 @@
+name: Prepare release analysis fixes
+on:
+  push:
+    branches: [release/prepare-mytify-0.30.22]
+    paths: ['.github/workflows/prepare-analysis.yml']
+permissions: { contents: write }
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.1'
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: dart fix --apply lib && dart fix --apply test
+      - run: |
+          git add -- lib test
+          if ! git diff --cached --quiet; then
+            git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -m "Apply Dart analyzer fixes for the release"
+            git push origin HEAD:release/prepare-mytify-0.30.22
+          fi
+      - run: flutter analyze --no-pub

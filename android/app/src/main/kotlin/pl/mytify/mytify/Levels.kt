@@ -130,6 +130,25 @@ class LevelSink(sink: AudioSink) : ForwardingAudioSink(sink) {
 
     /** Band levels in dBFS of what is heard now; null when paused, stalled or not yet known. */
     fun bands(): DoubleArray? {
+        val (window,sampleRate)=currentWindow() ?: return null
+        return Spectrum.bands(window,sampleRate)
+    }
+    fun waveform(): org.json.JSONObject?{
+        val (window,sampleRate)=currentWindow() ?: return null
+        val points=org.json.JSONArray()
+        for(i in 0 until 128){
+            var lo=Float.POSITIVE_INFINITY
+            var hi=Float.NEGATIVE_INFINITY
+            for(j in i*(WINDOW/128) until (i+1)*(WINDOW/128)){
+                val v=window[j]
+                if(!v.isFinite())return null
+                lo=kotlin.math.min(lo,v);hi=kotlin.math.max(hi,v)
+            }
+            points.put(org.json.JSONArray().put(lo.coerceIn(-1f,1f).toDouble()).put(hi.coerceIn(-1f,1f).toDouble()))
+        }
+        return org.json.JSONObject().put("sampleRate",sampleRate).put("frames",WINDOW).put("points",points)
+    }
+    private fun currentWindow():Pair<FloatArray,Int>?{
         val window = FloatArray(WINDOW)
         val sampleRate: Int
         synchronized(lock) {
@@ -152,7 +171,7 @@ class LevelSink(sink: AudioSink) : ForwardingAudioSink(sink) {
             for (i in 0 until WINDOW) window[i] = ring[((index - WINDOW + i) % RING).toInt()]
             sampleRate = rate
         }
-        return Spectrum.bands(window, sampleRate)
+        return window to sampleRate
     }
 
     companion object {

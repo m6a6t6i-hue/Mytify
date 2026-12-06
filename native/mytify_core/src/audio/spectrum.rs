@@ -123,3 +123,52 @@ mod tests {
         assert!(bands(&s, 48000).unwrap().iter().all(|v| *v < -100.0));
     }
 }
+
+
+/// Min/max envelope of the last real PCM window. No FFT, no callback allocations.
+/// The published head can move during the read; discard if the writer could
+/// have overwritten any of these samples or the playback epoch changed.
+pub fn waveform(signals:&Signals)->Option<Vec<[f32;2]>>{
+    const COLUMNS:usize=128;
+    let epoch=signals.epoch.load(Ordering::Acquire);
+    let head=signals.scope_head.load(Ordering::Acquire);
+    if head<WINDOW as u64{return None;}
+    let start=head-WINDOW as u64;
+    let mut points=Vec::with_capacity(COLUMNS);
+    for column in 0..COLUMNS{
+        let mut min=f32::INFINITY;
+        let mut max=f32::NEG_INFINITY;
+        for i in column*(WINDOW/COLUMNS)..(column+1)*(WINDOW/COLUMNS){
+            let v=f32::from_bits(signals.scope[((start+i as u64) as usize)&(SCOPE-1)].load(Ordering::Relaxed));
+            if !v.is_finite(){return None;}
+            min=min.min(v);max=max.max(v);
+        }
+        points.push([min.clamp(-1.0,1.0),max.clamp(-1.0,1.0)]);
+    }
+    let after=signals.scope_head.load(Ordering::Acquire);
+    if after<head||after-start>SCOPE as u64||signals.epoch.load(Ordering::Acquire)!=epoch||
+        signals.paused.load(Ordering::Acquire)||!signals.ready.load(Ordering::Acquire){return None;}
+    Some(points)
+}
+
+#[cfg(test)]
+mod waveform_tests{
+    use super::*;
+    #[test]
+    fn actual_pcm_extrema(){
+        let sig=Signals::new(100.0);
+        sig.paused.store(false,Ordering::Release);
+        sig.ready.store(true,Ordering::Release);
+        assert!(waveform(&sig).is_none());
+        for i in 0..WINDOW{
+            let v=if i%2==0{-0.25f32}else{0.75f32};
+            sig.scope[i].store(v.to_bits(),Ordering::Relaxed);
+        }
+        sig.scope_head.store(WINDOW as u64,Ordering::Release);
+        let points=waveform(&sig).unwrap();
+        assert_eq!(points.len(),128);
+        assert!(points.iter().all(|p|*p==[-0.25,0.75]));
+        sig.paused.store(true,Ordering::Release);
+        assert!(waveform(&sig).is_none());
+    }
+}
