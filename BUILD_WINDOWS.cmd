@@ -27,7 +27,10 @@ call flutter analyze --no-pub
 if errorlevel 1 goto failed
 call flutter test --no-pub
 if errorlevel 1 goto failed
-call flutter build web --release --no-pub --no-web-resources-cdn --no-wasm-dry-run
+if not defined MYTIFY_TEST_BUILD set MYTIFY_TEST_BUILD=0
+set MYTIFY_TEST_DART=false
+if "%MYTIFY_TEST_BUILD%"=="1" set MYTIFY_TEST_DART=true
+call flutter build web --release --no-pub --no-web-resources-cdn --no-wasm-dry-run --dart-define=MYTIFY_TEST_BUILD=%MYTIFY_TEST_DART%
 if errorlevel 1 goto failed
 cmake -S native\network -B native\network\build-win -A x64 -DMYTIFY_NETWORK_TESTS=ON
 if errorlevel 1 goto failed
@@ -36,7 +39,7 @@ if errorlevel 1 goto failed
 ctest --test-dir native\network\build-win -C Release --output-on-failure -R "^airplay_"
 if errorlevel 1 goto failed
 pushd native\mytify_core
-cargo test --locked
+cargo test --locked -- --test-threads=1
 if errorlevel 1 goto corefailed
 cargo build --locked --release --features desktop,embed-ui
 if errorlevel 1 goto corefailed

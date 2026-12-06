@@ -473,7 +473,7 @@ mod tests {
         w.finish().unwrap();
     }
 
-    fn decode(path: &Path) -> Vec<f32> {
+    fn decode(path: &Path) -> Vec<f64> {
         let mut d = NativeSource::open(path, 0).unwrap();
         let mut out = Vec::new();
         while let Some(s) = d.next().unwrap() {
@@ -525,7 +525,7 @@ mod tests {
         assert!(r.clicks >= 8, "{}", r.clicks);
         let out = decode(&flac);
         // After the notch settles, the 50 Hz component is gone: compare 50 Hz energy.
-        let energy = |x: &[f32], f: f64| {
+        let energy = |x: &[f64], f: f64| {
             let (mut re, mut im) = (0.0, 0.0);
             for (i, v) in x.iter().enumerate() {
                 let a = 2.0 * std::f64::consts::PI * f * i as f64 / 48000.0;

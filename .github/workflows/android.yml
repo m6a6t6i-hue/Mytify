@@ -1,13 +1,14 @@
 name: Android test APK
 on:
   push:
-    branches: [main, wip-mytify-next]
+    branches: [main]
   workflow_dispatch:
 concurrency:
   group: ${{ github.ref == 'refs/heads/main' && 'mytify-android-publish' || format('mytify-android-{0}', github.ref) }}
   cancel-in-progress: false
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     permissions:
       contents: write
     runs-on: ubuntu-latest

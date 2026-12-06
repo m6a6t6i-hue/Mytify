@@ -1,7 +1,7 @@
 name: Windows build
 on:
   push:
-    branches: [main, wip-mytify-next]
+    branches: [main]
   workflow_dispatch:
     inputs:
       package:
@@ -13,6 +13,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   windows:
+    if: github.ref == 'refs/heads/main'
     permissions:
       contents: write
     runs-on: windows-latest

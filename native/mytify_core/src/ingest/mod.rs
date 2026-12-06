@@ -1967,7 +1967,7 @@ mod tests {
                 ];
                 for v in values {
                     let sample = if bits == 24 { v * 256 + (i % 256) } else { v };
-                    expected.push(sample as f32 / (if bits == 24 { 8388608. } else { 32768. }));
+                    expected.push(sample as f64 / (if bits == 24 { 8388608. } else { 32768. }));
                     raw.extend_from_slice(&sample.to_le_bytes()[..bits as usize / 8]);
                 }
             }
@@ -2081,7 +2081,7 @@ mod tests {
         let t = &tracks[1];
         while let Some(f) = dec.next().unwrap() {
             let at = (t.start as usize * 588 + n) * 4;
-            let l = i16::from_le_bytes([audio[at], audio[at + 1]]) as f32 / 32768.0;
+            let l = i16::from_le_bytes([audio[at], audio[at + 1]]) as f64 / 32768.0;
             assert_eq!(f[0], l, "sample {n}");
             n += 1;
         }

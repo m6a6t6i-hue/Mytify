@@ -1,7 +1,5 @@
 name: Audio regression (WIP)
 on:
-  push:
-    branches: [wip-mytify-next]
   workflow_dispatch:
 permissions:
   contents: read
