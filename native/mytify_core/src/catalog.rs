@@ -299,6 +299,7 @@ impl Catalog {
           CREATE TABLE IF NOT EXISTS kept_playlists(playlist_id TEXT PRIMARY KEY);
           CREATE TABLE IF NOT EXISTS remote_art(source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,art_id TEXT NOT NULL,cover TEXT,PRIMARY KEY(source_id,art_id));
           CREATE TABLE IF NOT EXISTS pending_sync(id INTEGER PRIMARY KEY AUTOINCREMENT,source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,kind TEXT NOT NULL,item TEXT NOT NULL,value TEXT NOT NULL,created INTEGER NOT NULL);
+          CREATE TABLE IF NOT EXISTS plex_user_state(source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,item TEXT NOT NULL,rating REAL,view_count INTEGER,last_viewed_at INTEGER,PRIMARY KEY(source_id,item));
           CREATE TABLE IF NOT EXISTS remote_playlists(source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,remote_id TEXT NOT NULL,local_id TEXT NOT NULL,server_hash TEXT NOT NULL,local_hash TEXT NOT NULL,PRIMARY KEY(source_id,remote_id));
           PRAGMA user_version=4;
           UPDATE sources SET state='partial' WHERE state='scanning';")?;
@@ -571,7 +572,7 @@ impl Catalog {
                 "UPDATE sources SET state=?1 WHERE id=?2 AND state<>'scanning'",
                 params![state, source.id],
             )?;
-            if reachable && matches!(source.kind.as_str(),"subsonic"|"jellyfin") {
+            if reachable && matches!(source.kind.as_str(),"subsonic"|"jellyfin"|"plex") {
                 let _ = self.flush_pending(&source.id);
             }
         }
@@ -694,7 +695,7 @@ impl Catalog {
         // A music server keeps its own favourites: remember the change and send it when
         // the server is reachable. The newest local choice replaces an unsent older one.
         let remote: Vec<(String, String)> = {
-            let mut stmt = tx.prepare("SELECT l.source_id,l.path FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?1 AND s.kind IN ('subsonic','jellyfin')")?;
+            let mut stmt = tx.prepare("SELECT l.source_id,l.path FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?1 AND s.kind IN ('subsonic','jellyfin','plex')")?;
             let rows = stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
             rows
         };

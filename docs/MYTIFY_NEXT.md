@@ -209,3 +209,6 @@ Windows and Android download queues now recognize Plex locations in estimates, a
 
 ## Connectivity 2.0 — Plex playlists
 Read-only audio playlist mirrors after successful catalog scan, preserving local edits, tombstones and conflict copies. Import deduplicates repeated track IDs to match local playlist model; incomplete playlists are not applied. Explicit Send copy to Plex uses validated same-source IDs, maximum 200 tracks, then verifies returned ordered track IDs. No automatic server overwrite/deletion, no ratings/history sync, no build or live testing.
+
+## Connectivity 2.0 — Plex user state and scrobbling
+Read explicit userRating (0–10), viewCount, lastViewedAt into additive per-source storage; no aggregate counts merged into the local listening event log. Binary likes map to 10/0; intermediate ratings and missing metadata are not overwritten on pull, intermediate ratings are protected on push. Pending local likes take precedence; synchronized scans and writes, latest local intent replaces queued older intent. Finished-play scrobble uses documented PUT endpoint; retry only before dispatch, discard events older than ten minutes, no duplicate automatic retry after uncertain dispatch. This is best-effort reporting, not historical two-way reconciliation. No rating editor, account identity pin, build or live testing.

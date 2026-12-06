@@ -47,13 +47,16 @@ internal class PlexClient(address:String,private val token:String,private val de
                 v.optString("originalTitle").take(2048).ifEmpty{albumArtist},albumArtist,v.optLong("duration").coerceAtLeast(0),
                 v.optInt("index").coerceIn(0,9999),v.optInt("parentIndex").coerceIn(0,9999),v.optInt("year").takeIf{it in 1000..9999}?:0,
                 part.optLong("size").coerceAtLeast(0),format,stream?.optInt("samplingRate")?.takeIf{it in 1..768000}?:0,
-                if(format in setOf("FLAC","ALAC","WAV","AIFF"))stream?.optInt("bitDepth")?.takeIf{it in 1..64}?:0 else 0,key,art)
+                if(format in setOf("FLAC","ALAC","WAV","AIFF"))stream?.optInt("bitDepth")?.takeIf{it in 1..64}?:0 else 0,key,art,
+                v.optDouble("userRating",Double.NaN).takeIf{it in 0.0..10.0},
+                v.optLong("viewCount",-1).takeIf{it>=0},v.optLong("lastViewedAt",-1).takeIf{it>=0})
         }
     }
     data class Section(val id:String,val name:String)
     data class Song(val id:String,val title:String,val album:String,val artist:String,val albumArtist:String,
         val durationMs:Long,val track:Int,val disc:Int,val year:Int,val size:Long,val format:String,
-        val sampleRate:Int,val bitDepth:Int,val part:String,val artwork:String?)
+        val sampleRate:Int,val bitDepth:Int,val part:String,val artwork:String?,
+        val userRating:Double?=null,val viewCount:Long?=null,val lastViewedAt:Long?=null)
     data class Page(val tracks:List<Song>,val rawCount:Int,val total:Int)
     private val base:HttpUrl
     private val client=OkHttpClient.Builder().connectTimeout(8,TimeUnit.SECONDS).callTimeout(25,TimeUnit.SECONDS)
@@ -99,6 +102,25 @@ internal class PlexClient(address:String,private val token:String,private val de
         require(song.id==id){"Unexpected Plex track ID"}
         return song
     }
+    private fun putAction(path:String,id:String,rating:String?=null){
+        require(numeric.matches(id))
+        val address=url(path).addQueryParameter("identifier","com.plexapp.plugins.library").addQueryParameter("key",id)
+        if(rating!=null)address.addQueryParameter("rating",rating)
+        val request=Request.Builder().url(address.build()).header("X-Plex-Token",token).header("X-Plex-Client-Identifier",device)
+            .header("X-Plex-Product","Mytify").header("X-Plex-Platform","Android")
+            .put(okhttp3.FormBody.Builder().build()).build()
+        val r=try{client.newCall(request).execute()}catch(_:java.io.IOException){error("Plex write unconfirmed")}
+        r.use{require(it.isSuccessful){"Plex write HTTP "+it.code}}
+    }
+    fun favorite(id:String,liked:Boolean):Double?{
+        val current=track(id).userRating
+        if(current!=null&&current>0&&current<10)return null
+        val wanted=if(liked)10.0 else 0.0
+        if(current==wanted||(!liked&&current==null))return wanted
+        putAction("/:/rate",id,if(liked)"10" else "0")
+        return wanted
+    }
+    fun scrobble(id:String)=putAction("/:/scrobble",id)
     fun sections():List<Section>{
         val v=json(url("/library/sections").build())
         val rows=v.optJSONArray("Directory")?:org.json.JSONArray()
@@ -340,3 +362,5 @@ internal object PlexCloud{
         error("Unknown Plex sign-in operation")
     }
 }
+
+internal object PlexSyncLock

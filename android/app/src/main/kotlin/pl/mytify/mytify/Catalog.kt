@@ -103,6 +103,7 @@ class Catalog(private val context: Context) :
     override fun onOpen(db: SQLiteDatabase) {
         super.onOpen(db)
         if (db.isReadOnly) return
+        db.execSQL("CREATE TABLE IF NOT EXISTS plex_user_state(source TEXT NOT NULL,item TEXT NOT NULL,rating REAL,view_count INTEGER,last_viewed_at INTEGER,PRIMARY KEY(source,item))")
         // Additive tables and triggers, no user data or schema version changed.
         val ready = db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='ui_catalog_su'", null).use { it.moveToFirst() }
         if (ready) return
@@ -182,7 +183,7 @@ class Catalog(private val context: Context) :
                                             if (kind == "subsonic")
                                                 listOf("search", "tags", "artwork", "stream", "seek", "refresh", "syncLikes", "syncPlaylists", "scrobble")
                                             else if(kind=="jellyfin")listOf("search","tags","artwork","stream","seek","refresh","syncLikes")
-                                            else if(kind=="plex")listOf("search","tags","artwork","stream","seek","refresh")
+                                            else if(kind=="plex")listOf("search","tags","artwork","stream","seek","refresh","syncLikes","scrobble")
                                             else if (kind == "smb" || kind == "webdav" || kind == "folder")
                                                 listOf("browse", "scan", "tags", "artwork", "stream", "seek", "refresh")
                                             else listOf("tags", "artwork", "stream", "seek")
@@ -404,13 +405,13 @@ class Catalog(private val context: Context) :
 
     /** (source, song id) of a track on music servers. */
     fun serverLocations(id: String): List<Pair<String, String>> =
-        readableDatabase.rawQuery("SELECT source,uri FROM locations WHERE track=? AND (uri LIKE 'subsonic:%' OR uri LIKE 'jellyfin:%')", arrayOf(id)).use { c ->
+        readableDatabase.rawQuery("SELECT source,uri FROM locations WHERE track=? AND (uri LIKE 'subsonic:%' OR uri LIKE 'jellyfin:%' OR uri LIKE 'plex:%')", arrayOf(id)).use { c ->
             buildList { while (c.moveToNext()) add(c.getString(0) to Uri.parse(c.getString(1)).pathSegments.first()) }
         }
 
     /** A finished play: scrobbled now or when the server is reachable again. */
     fun played(id: String) {
-        serverLocations(id).filter{sourceSettings(it.first)?.optString("protocol")=="subsonic"}.forEach { (source, song) ->
+        serverLocations(id).filter{sourceSettings(it.first)?.optString("protocol") in setOf("subsonic","plex")}.forEach { (source, song) ->
             writableDatabase.insertOrThrow(
                 "pending_sync",
                 null,
@@ -427,6 +428,7 @@ class Catalog(private val context: Context) :
 
     /** Sends waiting favourites and plays; stops at the first network error and keeps the rest. */
     fun flushPending(source: String): Int {
+        if(sourceSettings(source)?.optString("protocol")=="plex")return synchronized(PlexSyncLock){flushPlexLocked(source)}
         if(sourceSettings(source)?.optString("protocol")=="jellyfin"){
             return synchronized(JellyfinSyncLock){flushJellyfinLocked(source)}
         }
@@ -478,7 +480,7 @@ class Catalog(private val context: Context) :
         try {
             db.delete("locations", "source=?", arrayOf(id))
             db.delete("source_settings", "source=?", arrayOf(id))
-            for (t in listOf("pending_sync", "remote_playlists", "remote_art")) db.delete(t, "source=?", arrayOf(id))
+            for (t in listOf("pending_sync", "remote_playlists", "remote_art", "plex_user_state")) db.delete(t, "source=?", arrayOf(id))
             db.delete("sources", "id=?", arrayOf(id))
             db.execSQL("DELETE FROM tracks WHERE id NOT IN (SELECT track FROM locations)")
             db.setTransactionSuccessful()
@@ -931,7 +933,34 @@ class Catalog(private val context: Context) :
         progress(seen.size,total?:seen.size,name)
     }
 
-    private fun scanPlex(id:String,name:String,report:JSONObject,bump:(String)->Unit,progress:(Int,Int,String)->Unit){
+    private fun flushPlexLocked(source:String):Int{
+        val rows=readableDatabase.rawQuery("SELECT id,kind,item,value,created FROM pending_sync WHERE source=? ORDER BY id LIMIT 200",arrayOf(source)).use{c->
+            buildList{while(c.moveToNext())add(listOf(c.getString(0),c.getString(1),c.getString(2),c.getString(3),c.getString(4)))}
+        }
+        if(rows.isEmpty())return 0
+        val client=plex(source);var sent=0
+        for((row,kind,item,value,created) in rows){
+            val db=writableDatabase
+            if(!db.rawQuery("SELECT 1 FROM pending_sync WHERE id=?",arrayOf(row)).use{it.moveToFirst()})continue
+            if(kind=="star"){
+                val rating=client.favorite(item,value=="1")
+                db.beginTransaction()
+                try{
+                    if(rating!=null){
+                        db.execSQL("INSERT INTO plex_user_state(source,item,rating) VALUES(?,?,?) ON CONFLICT(source,item) DO UPDATE SET rating=excluded.rating",arrayOf<Any>(source,item,rating))
+                    }
+                    db.delete("pending_sync","id=?",arrayOf(row));db.setTransactionSuccessful();sent++
+                }finally{db.endTransaction()}
+            }else if(kind=="scrobble"){
+                db.delete("pending_sync","id=?",arrayOf(row))
+                if(System.currentTimeMillis()-created.toLong()<=600000){client.scrobble(item);sent++}
+            }
+        }
+        return sent
+    }
+    private fun scanPlex(id:String,name:String,report:JSONObject,bump:(String)->Unit,progress:(Int,Int,String)->Unit)=
+        synchronized(PlexSyncLock){scanPlexLocked(id,name,report,bump,progress)}
+    private fun scanPlexLocked(id:String,name:String,report:JSONObject,bump:(String)->Unit,progress:(Int,Int,String)->Unit){
         val db=writableDatabase
         val errors=report.getJSONArray("errors")
         progress(0,0,name)
@@ -940,6 +969,7 @@ class Catalog(private val context: Context) :
             bump("offlineSources");if(errors.length()<100)errors.put("$name: Plex connection failed");return
         }
         db.update("sources",cv("state" to "scanning"),"id=?",arrayOf(id))
+        runCatching{flushPlexLocked(id)}.onFailure{if(errors.length()<100)errors.put("$name: Plex sync incomplete")}
         val seen=HashSet<String>()
         val covers=HashMap<String,String>()
         var complete=false
@@ -990,6 +1020,14 @@ class Catalog(private val context: Context) :
                             db.update("tracks",cv("raw" to raw.toString()),"id=?",arrayOf(track))
                         }
                         record(id,uri,fileName,track,song.size,version,prior?.first,exists,raw)
+                        val rating=song.userRating
+                        val oldRating=db.rawQuery("SELECT rating FROM plex_user_state WHERE source=? AND item=?",arrayOf(id,song.id)).use{if(it.moveToFirst()&&!it.isNull(0))it.getDouble(0) else null}
+                        if((rating==10.0&&oldRating!=10.0)||(rating==0.0&&oldRating==10.0)){
+                            if(!db.rawQuery("SELECT 1 FROM pending_sync WHERE source=? AND kind='star' AND item=?",arrayOf(id,song.id)).use{it.moveToFirst()})
+                                db.update("tracks",cv("liked" to if(rating==10.0)1 else 0),"id=?",arrayOf(track))
+                        }
+                        db.execSQL("INSERT INTO plex_user_state(source,item,rating,view_count,last_viewed_at) VALUES(?,?,?,?,?) ON CONFLICT(source,item) DO UPDATE SET rating=COALESCE(excluded.rating,plex_user_state.rating),view_count=COALESCE(excluded.view_count,plex_user_state.view_count),last_viewed_at=COALESCE(excluded.last_viewed_at,plex_user_state.last_viewed_at)",
+                            arrayOf<Any?>(id,song.id,rating,song.viewCount,song.lastViewedAt))
                         db.setTransactionSuccessful()
                     }finally{db.endTransaction()}
                     bump(if(prior==null)"added" else if(prior.second==version)"unchanged" else "updated")

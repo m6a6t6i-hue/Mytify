@@ -30,6 +30,7 @@ pub struct Track{
     pub id:String,pub title:String,pub album:String,pub artist:String,pub album_artist:String,
     pub duration_ms:u64,pub track:u32,pub disc:u32,pub year:u32,pub size:u64,pub format:String,
     pub sample_rate:u32,pub bit_depth:u8,pub part:String,pub artwork:Option<String>,
+    pub user_rating:Option<f64>,pub view_count:Option<u64>,pub last_viewed_at:Option<u64>,
 }
 impl Track{
     pub fn parse(v:&Value)->Option<Self>{
@@ -65,7 +66,10 @@ impl Track{
             size:number(part,"size"),sample_rate:stream.map(|s|number(s,"samplingRate")).filter(|n|(1..=768000).contains(n)).unwrap_or(0) as u32,
             bit_depth:if matches!(format.as_str(),"FLAC"|"ALAC"|"WAV"|"AIFF"){
                 stream.map(|s|number(s,"bitDepth")).filter(|n|(1..=64).contains(n)).unwrap_or(0) as u8
-            }else{0},format,part:key,artwork:if art_key(&art){Some(art)}else{None}})
+            }else{0},format,part:key,artwork:if art_key(&art){Some(art)}else{None},
+            user_rating:v["userRating"].as_f64().or_else(||v["userRating"].as_str()?.parse().ok()).filter(|r|(0.0..=10.0).contains(r)),
+            view_count:v["viewCount"].as_u64().or_else(||v["viewCount"].as_str()?.parse().ok()),
+            last_viewed_at:v["lastViewedAt"].as_u64().or_else(||v["lastViewedAt"].as_str()?.parse().ok())})
     }
 }
 pub struct Plex{client:Client,base:Url,token:String,device:String}
@@ -105,6 +109,25 @@ impl Plex{
         let song=Track::parse(&rows[0]).ok_or_else(||anyhow!("Unsupported Plex track version"))?;
         ensure!(song.id==id,"Unexpected Plex track ID");Ok(song)
     }
+    fn put_action(&self,path:&str,id:&str,rating:Option<&str>)->Result<()>{
+        ensure!(numeric(id),"Invalid Plex track ID");
+        let mut u=self.url(path);
+        u.query_pairs_mut().append_pair("identifier","com.plexapp.plugins.library").append_pair("key",id);
+        if let Some(r)=rating{u.query_pairs_mut().append_pair("rating",r);}
+        let response=self.client.put(u).header("X-Plex-Token",&self.token).header("X-Plex-Client-Identifier",&self.device)
+            .header("X-Plex-Product","Mytify").header("X-Plex-Platform","Windows").send().map_err(|_|anyhow!("Plex write unconfirmed"))?;
+        ensure!(response.status().is_success(),"Plex write HTTP {}",response.status().as_u16());Ok(())
+    }
+    // Return the observed binary rating, or None for a protected intermediate rating.
+    pub fn favorite(&self,id:&str,liked:bool)->Result<Option<f64>>{
+        let current=self.track(id)?.user_rating;
+        if current.is_some_and(|r|r>0.0&&r<10.0){return Ok(None);}
+        let wanted=if liked{10.0}else{0.0};
+        if current==Some(wanted)||(!liked&&current.is_none()){return Ok(Some(wanted));}
+        self.put_action("/:/rate",id,Some(if liked{"10"}else{"0"}))?;
+        Ok(Some(wanted))
+    }
+    pub fn scrobble(&self,id:&str)->Result<()>{self.put_action("/:/scrobble",id,None)}
     pub fn sections(&self)->Result<Vec<Section>>{
         let v=self.json(self.url("/library/sections"))?;
         let empty=Vec::new();

@@ -161,6 +161,7 @@ object NetworkSources {
                 runCatching {
                         if(c.sourceSettings(id)?.optString("protocol")=="plex"){
                             c.plex(id).sections()
+                            runCatching{c.flushPending(id)}
                             true
                         }else if(c.sourceSettings(id)?.optString("protocol")=="jellyfin"){
                             c.jellyfin(id).ping()

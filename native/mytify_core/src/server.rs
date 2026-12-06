@@ -279,7 +279,7 @@ fn start_job(app: &Arc<App>, scan: ScanRequest) -> Result<String> {
 fn flush_servers(app: &Arc<App>) {
     let catalog = app.catalog.clone();
     thread::spawn(move || {
-        for s in catalog.sources().unwrap_or_default().into_iter().filter(|s| matches!(s.kind.as_str(),"subsonic"|"jellyfin")) {
+        for s in catalog.sources().unwrap_or_default().into_iter().filter(|s| matches!(s.kind.as_str(),"subsonic"|"jellyfin"|"plex")) {
             let _ = catalog.flush_pending(&s.id);
         }
     });
