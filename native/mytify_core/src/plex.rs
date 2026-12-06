@@ -130,6 +130,59 @@ impl Plex{
         ensure!(total<=1_000_000&&rows.len()<=PAGE&&number(&v,"offset")==offset as u64&&number(&v,"size")==rows.len() as u64&&offset+rows.len()<=total as usize,"Incomplete Plex track page");
         Ok((rows.iter().filter_map(Track::parse).collect(),rows.len(),total as usize))
     }
+    fn playlist_rows(&self,path:&str,limit:usize)->Result<Vec<Value>>{
+        let mut rows=Vec::new();let mut expected=None;
+        loop{
+            let offset=rows.len();let mut u=self.url(path);
+            u.query_pairs_mut().append_pair("X-Plex-Container-Start",&offset.to_string()).append_pair("X-Plex-Container-Size",&PAGE.to_string());
+            let v=self.json(u)?;
+            let empty=Vec::new();let page=v["Metadata"].as_array().unwrap_or(&empty);
+            let total=v["totalSize"].as_u64().or_else(||v["totalSize"].as_str()?.parse().ok()).unwrap_or_else(||number(&v,"size"));
+            ensure!(total<=limit as u64&&expected.is_none_or(|t|t==total)&&number(&v,"offset")==offset as u64
+                &&number(&v,"size")==page.len() as u64&&page.len()<=PAGE&&offset+page.len()<=total as usize,"Incomplete Plex playlist page");
+            // Missing totalSize is acceptable only for a short first page.
+            ensure!(v.get("totalSize").is_some()||(offset==0&&page.len()<PAGE),"Unconfirmed Plex playlist page");
+            expected=Some(total);rows.extend(page.iter().cloned());
+            if rows.len()==total as usize{break;}
+            ensure!(!page.is_empty(),"Premature Plex playlist page end");
+        }
+        Ok(rows)
+    }
+    fn playlist_items(&self,id:&str)->Result<Vec<String>>{
+        ensure!(numeric(id),"Invalid Plex playlist ID");
+        self.playlist_rows(&format!("/playlists/{id}/items"),10000)?.iter().map(|row|{
+            let item=field(row,"ratingKey");
+            ensure!(field(row,"type")=="track"&&numeric(&item),"Unsupported Plex playlist item");Ok(item)
+        }).collect()
+    }
+    pub fn playlists(&self)->Result<Vec<crate::jellyfin::PlaylistSnapshot>>{
+        let mut seen=std::collections::HashSet::new();let mut out=Vec::new();
+        for row in self.playlist_rows("/playlists",1000)?{
+            if field(&row,"playlistType")!="audio"{continue;}
+            let id=field(&row,"ratingKey");
+            ensure!(numeric(&id)&&seen.insert(id.clone()),"Invalid Plex playlist ID");
+            let items=self.playlist_items(&id)?;
+            if row.get("leafCount").is_some(){ensure!(number(&row,"leafCount")==items.len() as u64,"Plex playlist changed during scan");}
+            out.push(crate::jellyfin::PlaylistSnapshot{id,name:field(&row,"title"),items});
+        }
+        Ok(out)
+    }
+    pub fn create_playlist(&self,name:&str,items:&[String])->Result<String>{
+        ensure!(!name.trim().is_empty()&&name.chars().count()<=100&&!items.is_empty()&&items.len()<=200&&items.iter().all(|i|numeric(i)),"Invalid Plex playlist (maximum 200 tracks)");
+        let machine=self.identity()?;
+        let uri=format!("server://{machine}/com.plexapp.plugins.library/library/metadata/{}",items.join(","));
+        let mut url=self.url("/playlists");url.query_pairs_mut().append_pair("type","audio").append_pair("title",name).append_pair("smart","0").append_pair("uri",&uri);
+        let response=self.client.post(url).header("X-Plex-Token",&self.token).header("X-Plex-Client-Identifier",&self.device)
+            .header("X-Plex-Product","Mytify").header("X-Plex-Platform","Windows").header(ACCEPT,"application/json").send()
+            .map_err(|_|anyhow!("Plex playlist creation unconfirmed; refresh before retrying"))?;
+        ensure!(response.status().is_success(),"Plex playlist creation unconfirmed; refresh before retrying");
+        let v:Value=serde_json::from_slice(&Self::bytes(response,1024*1024)?).map_err(|_|anyhow!("Plex playlist creation unconfirmed"))?;
+        let rows=v["MediaContainer"]["Metadata"].as_array().filter(|a|a.len()==1).ok_or_else(||anyhow!("Plex playlist creation unconfirmed"))?;
+        let id=field(&rows[0],"ratingKey");
+        ensure!(numeric(&id)&&field(&rows[0],"playlistType")=="audio","Plex playlist creation unconfirmed");
+        ensure!(self.playlist_items(&id)?==items,"Plex playlist contents unconfirmed; refresh before retrying");
+        Ok(id)
+    }
     pub fn artwork(&self,key:&str)->Result<Vec<u8>>{
         ensure!(art_key(key),"Invalid Plex artwork key");
         let r=self.get(self.url(key),"image/*",None)?;

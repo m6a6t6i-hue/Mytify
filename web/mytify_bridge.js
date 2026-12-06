@@ -168,6 +168,7 @@
       return JSON.stringify(await api("/api/player/" + route + (token ? "?queueToken=" + encodeURIComponent(token) : ""), route === "command" ? { method: "POST", body: JSON.parse(body) } : {}));
     },
     async metadata(action, argsJson) {
+      if (action === 'publishPlex') return JSON.stringify(await api('/api/playlist/plex',{method:'POST',body:JSON.parse(argsJson)}));
       const args = JSON.parse(argsJson);
       if (action === "search") return JSON.stringify(await api("/api/metadata/search?album=" + encodeURIComponent(args.album) + "&artist=" + encodeURIComponent(args.artist)));
       if (action === "release" || action === "cover" || action === "discogs") return JSON.stringify(await api("/api/metadata/" + action + "/" + encodeURIComponent(args)));

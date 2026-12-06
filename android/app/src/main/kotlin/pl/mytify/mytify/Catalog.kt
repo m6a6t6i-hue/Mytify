@@ -765,6 +765,17 @@ class Catalog(private val context: Context) :
         return id
     }
 
+    internal fun publishPlex(source:String,name:String,ids:List<String>):String{
+        require(ids.size in 1..200&&ids.distinct().size==ids.size){"Invalid Plex playlist"}
+        val known=readableDatabase.rawQuery("SELECT track,uri FROM locations WHERE source=? AND available=1",arrayOf(source)).use{c->
+            buildMap{while(c.moveToNext()){
+                val uri=Uri.parse(c.getString(1))
+                if(uri.scheme=="plex"&&uri.authority==source)uri.pathSegments.singleOrNull()?.let{put(c.getString(0),it)}
+            }}
+        }
+        val items=ids.map{known[it]?:error("Every track must belong to the selected Plex library")}
+        return plex(source).createPlaylist(name,items)
+    }
     internal fun publishJellyfin(source:String,name:String,ids:List<String>):String{
         require(ids.isNotEmpty()&&ids.size<=10000&&ids.distinct().size==ids.size){"Invalid playlist"}
         val known=readableDatabase.rawQuery("SELECT track,uri FROM locations WHERE source=? AND available=1",arrayOf(source)).use{c->
@@ -1011,6 +1022,7 @@ class Catalog(private val context: Context) :
             }finally{db.endTransaction()}
         }
 
+        if(complete)runCatching{importPlaylistMirror(id,client.playlists())}.onFailure{if(errors.length()<100)errors.put("$name: Plex playlist import incomplete")}
         progress(seen.size,seen.size,name)
     }
 
@@ -1164,8 +1176,8 @@ class Catalog(private val context: Context) :
 
     data class PlaylistSync(var imported: Int = 0, var updated: Int = 0, var sent: Int = 0, var conflicts: Int = 0)
 
-    private fun importJellyfinPlaylists(source:String,client:JellyfinClient):PlaylistSync{
-        val server=client.playlists()
+    private fun importJellyfinPlaylists(source:String,client:JellyfinClient):PlaylistSync=importPlaylistMirror(source,client.playlists())
+    private fun importPlaylistMirror(source:String,server:List<JellyfinClient.PlaylistSnapshot>):PlaylistSync{
         val known=readableDatabase.rawQuery("SELECT track FROM locations WHERE source=? AND available=1",arrayOf(source)).use{c->
             buildSet{while(c.moveToNext())add(c.getString(0))}
         }

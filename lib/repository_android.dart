@@ -164,6 +164,12 @@ class AndroidLibraryRepository extends LibraryRepository
   Future<List<Map<String,dynamic>>> folderLocations(String sourceId) async =>
       [for(final v in (await _call('folderLocations',sourceId)) as List) Map<String,dynamic>.from(v as Map)];
   @override
+  Future<String> publishPlex(String source,String name,List<String> ids) async{
+    final args={'source':source,'name':name,'ids':ids};
+    final result=await _call('publishPlex',jsonEncode(args));
+    return (result as Map)['id'] as String;
+  }
+  @override
   Future<String> publishJellyfin(String source,String name,List<String> ids) async{
     final args={'source':source,'name':name,'ids':ids};
     final result=await _call('publishJellyfin',jsonEncode(args));

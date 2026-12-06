@@ -319,13 +319,13 @@ class MainActivity : FlutterActivity() {
                                 .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true),
                     )
                 }
-                "publishJellyfin" -> {
+                "publishJellyfin", "publishPlex" -> {
                     val args=JSONObject(call.arguments as String)
                     background(r,sourceWorker){
                         val raw=args.getJSONArray("ids")
                         require(raw.length() in 1..10000)
                         val ids=(0 until raw.length()).map{raw.getString(it)}
-                        obj("id" to catalog.publishJellyfin(args.getString("source"),args.getString("name"),ids))
+                        obj("id" to if(call.method=="publishPlex")catalog.publishPlex(args.getString("source"),args.getString("name"),ids) else catalog.publishJellyfin(args.getString("source"),args.getString("name"),ids))
                     }
                 }
                 "networkProtocols" -> r.success(JSONArray(NetworkSources.protocols).toString())

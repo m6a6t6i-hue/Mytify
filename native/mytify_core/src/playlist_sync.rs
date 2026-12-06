@@ -21,6 +21,10 @@ fn fingerprint(name: &str, ids: &[String]) -> String {
 }
 
 pub fn sync(catalog: &Catalog, transfer: &Transfer, source: &str) -> Result<SyncReport> {
+    if catalog.network_settings(source)?.is_some_and(|c|c.protocol=="plex"){
+        let server=catalog.plex_client(source)?.playlists()?;
+        return import_mirror(catalog,transfer,source,server);
+    }
     if catalog.network_settings(source)?.is_some_and(|c|c.protocol=="jellyfin"){
         return import_jellyfin(catalog,transfer,source);
     }
@@ -124,6 +128,9 @@ pub fn sync(catalog: &Catalog, transfer: &Transfer, source: &str) -> Result<Sync
 fn import_jellyfin(catalog:&Catalog,transfer:&Transfer,source:&str)->Result<SyncReport>{
     let client=catalog.jellyfin_client(source)?;
     let server=client.playlists()?;
+    import_mirror(catalog,transfer,source,server)
+}
+fn import_mirror(catalog:&Catalog,transfer:&Transfer,source:&str,server:Vec<crate::jellyfin::PlaylistSnapshot>)->Result<SyncReport>{
     let db=catalog.db()?;
     let known:HashSet<String>={
         let mut stmt=db.prepare("SELECT track_id FROM locations WHERE source_id=?1 AND available=1")?;
@@ -197,4 +204,14 @@ pub fn publish_jellyfin(catalog:&Catalog,source:&str,name:&str,ids:&[String])->R
     let items=ids.iter().map(|id|known.get(id).cloned().ok_or_else(||anyhow::anyhow!("Every track must belong to the selected Jellyfin library"))).collect::<Result<Vec<_>>>()?;
     let client=catalog.jellyfin_client(source)?;
     client.create_playlist(name,&items)
+}
+
+pub fn publish_plex(catalog:&Catalog,source:&str,name:&str,ids:&[String])->Result<String>{
+    anyhow::ensure!(!ids.is_empty()&&ids.len()<=200&&ids.iter().collect::<HashSet<_>>().len()==ids.len(),"Invalid Plex playlist");
+    let known:HashMap<String,String>={
+        let db=catalog.db()?;let mut stmt=db.prepare("SELECT track_id,path FROM locations WHERE source_id=?1 AND available=1")?;
+        let rows=stmt.query_map([source],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;rows
+    };
+    let items=ids.iter().map(|id|known.get(id).cloned().ok_or_else(||anyhow::anyhow!("Every track must belong to the selected Plex library"))).collect::<Result<Vec<_>>>()?;
+    catalog.plex_client(source)?.create_playlist(name,&items)
 }

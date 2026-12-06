@@ -206,3 +206,6 @@ Legacy documented strong-PIN flow on Windows and Android, external Plex authoriz
 
 ## Connectivity 2.0 — Plex offline copies
 Windows and Android download queues now recognize Plex locations in estimates, add and fetch. Resolve ratingKey to current part metadata with pinned server identity; original bytes only through strict bounded range readers, expected-size checks and atomic promotion into the existing track's local download location. Existing pause/cancel/retry, storage checks and playlist offline retention apply. Partial Plex files restart at zero (no immutable server revision or digest to safely resume). Equal-length server-side replacement during a transfer is not cryptographically detectable. No build, tests or publication.
+
+## Connectivity 2.0 — Plex playlists
+Read-only audio playlist mirrors after successful catalog scan, preserving local edits, tombstones and conflict copies. Import deduplicates repeated track IDs to match local playlist model; incomplete playlists are not applied. Explicit Send copy to Plex uses validated same-source IDs, maximum 200 tracks, then verifies returned ordered track IDs. No automatic server overwrite/deletion, no ratings/history sync, no build or live testing.

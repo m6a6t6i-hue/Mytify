@@ -122,6 +122,58 @@ internal class PlexClient(address:String,private val token:String,private val de
         require(total in 0..1000000&&rows.length()<=PAGE&&v.optInt("offset",0)==offset&&v.getInt("size")==rows.length()&&offset+rows.length()<=total){"Incomplete Plex track page"}
         return Page((0 until rows.length()).mapNotNull{parse(rows.getJSONObject(it))},rows.length(),total)
     }
+    private fun playlistRows(path:String,limit:Int):List<JSONObject>{
+        val rows=mutableListOf<JSONObject>();var expected:Int?=null
+        while(true){
+            val offset=rows.size
+            val v=json(url(path).addQueryParameter("X-Plex-Container-Start",offset.toString())
+                .addQueryParameter("X-Plex-Container-Size",PAGE.toString()).build())
+            val page=v.optJSONArray("Metadata")?:org.json.JSONArray()
+            val total=v.optInt("totalSize",v.getInt("size"))
+            require(total in 0..limit&&(expected==null||expected==total)&&v.optInt("offset",0)==offset&&v.getInt("size")==page.length()
+                &&page.length()<=PAGE&&offset+page.length()<=total){"Incomplete Plex playlist page"}
+            require(v.has("totalSize")||(offset==0&&page.length()<PAGE)){"Unconfirmed Plex playlist page"}
+            expected=total
+            for(i in 0 until page.length())rows.add(page.getJSONObject(i))
+            if(rows.size==total)return rows
+            require(page.length()>0){"Premature Plex playlist page end"}
+        }
+    }
+    private fun playlistItems(id:String):List<String>{
+        require(numeric.matches(id))
+        return playlistRows("/playlists/"+id+"/items",10000).map{
+            val item=it.optString("ratingKey")
+            require(it.optString("type")=="track"&&numeric.matches(item)){"Unsupported Plex playlist item"}
+            item
+        }
+    }
+    fun playlists():List<JellyfinClient.PlaylistSnapshot>{
+        val seen=HashSet<String>()
+        return playlistRows("/playlists",1000).filter{it.optString("playlistType")=="audio"}.map{
+            val id=it.optString("ratingKey")
+            require(numeric.matches(id)&&seen.add(id)){"Invalid Plex playlist ID"}
+            val items=playlistItems(id)
+            require(!it.has("leafCount")||it.getInt("leafCount")==items.size){"Plex playlist changed during scan"}
+            JellyfinClient.PlaylistSnapshot(id,it.optString("title").take(2048),items)
+        }
+    }
+    fun createPlaylist(name:String,items:List<String>):String{
+        require(name.isNotBlank()&&name.length<=100&&items.size in 1..200&&items.all{numeric.matches(it)}){"Invalid Plex playlist (maximum 200 tracks)"}
+        val uri="server://"+identity()+"/com.plexapp.plugins.library/library/metadata/"+items.joinToString(",")
+        val address=url("/playlists").addQueryParameter("type","audio").addQueryParameter("title",name)
+            .addQueryParameter("smart","0").addQueryParameter("uri",uri).build()
+        val request=Request.Builder().url(address).header("X-Plex-Token",token).header("X-Plex-Client-Identifier",device)
+            .header("X-Plex-Product","Mytify").header("X-Plex-Platform","Android").header("Accept","application/json")
+            .post(okhttp3.FormBody.Builder().build()).build()
+        val response=try{client.newCall(request).execute()}catch(_:java.io.IOException){error("Plex playlist creation unconfirmed; refresh before retrying")}
+        val body=response.use{require(it.isSuccessful){"Plex playlist creation unconfirmed; refresh before retrying"};bytes(it,1024*1024)}
+        val rows=JSONObject(String(body,Charsets.UTF_8)).getJSONObject("MediaContainer").getJSONArray("Metadata")
+        require(rows.length()==1){"Plex playlist creation unconfirmed"}
+        val row=rows.getJSONObject(0);val id=row.optString("ratingKey")
+        require(numeric.matches(id)&&row.optString("playlistType")=="audio"){"Plex playlist creation unconfirmed"}
+        require(playlistItems(id)==items){"Plex playlist contents unconfirmed; refresh before retrying"}
+        return id
+    }
     fun artwork(key:String):ByteArray{
         require(artKey(key))
         val r=get(url(key).build(),"image/*")

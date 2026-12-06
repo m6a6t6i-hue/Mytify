@@ -248,7 +248,7 @@ fn start_job(app: &Arc<App>, scan: ScanRequest) -> Result<String> {
             })?;
             // Music servers: playlists follow the library.
             for s in app.catalog.sources()?.into_iter().filter(|s| {
-                matches!(s.kind.as_str(),"subsonic"|"jellyfin") && !report.cancelled && s.state == "online" && only.as_ref().is_none_or(|o| *o == s.id)
+                matches!(s.kind.as_str(),"subsonic"|"jellyfin"|"plex") && !report.cancelled && s.state == "online" && only.as_ref().is_none_or(|o| *o == s.id)
             }) {
                 if let Err(e) = crate::playlist_sync::sync(&app.catalog, &app.transfer, &s.id) {
                     report.errors.push(format!("{}: playlisty: {e}", s.name));
@@ -561,13 +561,13 @@ fn handle(app: Arc<App>, mut request: Request) -> Result<()> {
                 Err(e)=>send_error(request,400,e),
             };
         }
-        if path == "/api/playlist/jellyfin" && method == Method::Post {
+        if (path == "/api/playlist/jellyfin" || path == "/api/playlist/plex") && method == Method::Post {
             let result=(||->Result<Value>{
                 let v=read_json(&mut request)?;
                 let source=v["source"].as_str().ok_or_else(||anyhow!("Missing source"))?;
                 let name=v["name"].as_str().ok_or_else(||anyhow!("Missing playlist name"))?;
                 let ids:Vec<String>=serde_json::from_value(v["ids"].clone())?;
-                let id=crate::playlist_sync::publish_jellyfin(&app.catalog,source,name,&ids)?;
+                let id=if path.ends_with("/plex"){crate::playlist_sync::publish_plex(&app.catalog,source,name,&ids)?}else{crate::playlist_sync::publish_jellyfin(&app.catalog,source,name,&ids)?};
                 Ok(json!({"id":id}))
             })();
             return match result{Ok(v)=>send_json(request,200,v),Err(e)=>send_error(request,400,e)};

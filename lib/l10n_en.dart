@@ -1265,4 +1265,7 @@ const enStrings = <String, String>{
   'Otwórz logowanie Plex': 'Open Plex sign-in',
   'Połącz konto Plex': 'Connect Plex account',
   'Zacznij od nowa': 'Start over',
+  'Wyślij kopię do Plex': 'Send copy to Plex',
+  'Utworzono kopię playlisty w Plex': 'Playlist copy created in Plex',
+  'Plex: maksymalnie 200 utworów w jednej wysyłanej kopii.': 'Plex: up to 200 tracks per exported copy.',
 };
