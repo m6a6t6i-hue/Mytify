@@ -77,7 +77,7 @@ class PlaybackService : MediaLibraryService() {
     private val networkSaver =
         object : Runnable {
             override fun run() {
-                if(usbDirect.armed)usbDirect.observeRoute()
+                if(usbDirect.armed)usbDirect.pollStartup(session?.player?.playWhenReady==true)
                 airplay?.let { a ->
                     a.persist()
                     if (a.state() == 3) {

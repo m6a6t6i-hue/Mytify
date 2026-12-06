@@ -90,7 +90,13 @@ pub struct Feeder {
 }
 impl Feeder {
     pub fn take(&mut self) -> Option<Box<AudioBlock>> {
-        self.spare.take().or_else(|| self.free.pop().ok())
+        let mut block=self.spare.take().or_else(|| self.free.pop().ok())?;
+        block.len=0;
+        block.terminal=false;
+        block.drain=false;
+        block.replay_track=1.0;
+        block.replay_album=1.0;
+        Some(block)
     }
     pub fn send(&mut self, block: Box<AudioBlock>) {
         if let Err(rtrb::PushError::Full(block)) = self.ready.push(block) {

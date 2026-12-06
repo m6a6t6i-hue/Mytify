@@ -29,6 +29,8 @@ internal class UsbDirect(private val context:Context,private val fail:(String)->
     @Volatile private var encoding=0
     @Volatile private var output:AudioTrack?=null
     private val routeGate=UsbRouteGate()
+    private var waitingForRoute=false
+    @Volatile private var playbackRequested=false
     @Volatile var routeVerified=false
         private set
     val requestedBits get()=bits(encoding)
@@ -48,6 +50,7 @@ internal class UsbDirect(private val context:Context,private val fail:(String)->
     }
     @Synchronized fun clear() {
         val old=device
+        waitingForRoute=false;playbackRequested=false;routeGate.reset()
         device=null;configured=false;rate=0;encoding=0;output=null;routeVerified=false;state="off";repacked24=false
         if(old!=null && Build.VERSION.SDK_INT>=34)clearPreference(old)
     }
@@ -106,8 +109,8 @@ internal class UsbDirect(private val context:Context,private val fail:(String)->
         repacked24=false
         return config
     }
-    @Synchronized fun attach(track:AudioTrack?){output=track;routeVerified=false;routeGate.reset()}
-    @Synchronized fun detach(track:AudioTrack?){if(output===track){output=null;routeVerified=false;routeGate.reset()}}
+    @Synchronized fun attach(track:AudioTrack?){output=track;routeVerified=false;waitingForRoute=false;routeGate.reset()}
+    @Synchronized fun detach(track:AudioTrack?){if(output===track){output=null;routeVerified=false;waitingForRoute=false;routeGate.reset()}}
     /** Poll actual AudioTrack instead of equating requested routing with actual routing. */
     @Synchronized fun observeRoute():Boolean {
         if(!armed)return true
@@ -132,6 +135,15 @@ internal class UsbDirect(private val context:Context,private val fail:(String)->
         }
         return observeRoute()
     }
+    /** Poll playback intent as well as AudioTrack state: Media3 may wait for a
+     * first write before play(), so hardware PLAYSTATE alone cannot bound startup. */
+    @Synchronized fun pollStartup(requested:Boolean) {
+        playbackRequested=requested
+        if(!armed || !observeRoute() || !waitingForRoute)return
+        val result=routeGate.check(routeVerified,requested,android.os.SystemClock.elapsedRealtime())
+        if(result==UsbRouteGate.Result.TIMEOUT)reject("USB direct blocked: DAC route not confirmed before playback")
+        if(result==UsbRouteGate.Result.ALLOW)waitingForRoute=false
+    }
     /** Final-write gate. No music before OS reports the selected DAC.
      * Do not call AudioTrack.play() or inject frames behind Media3's clock.
      * If a platform requires writes before it reports a route, fail closed.
@@ -142,9 +154,10 @@ internal class UsbDirect(private val context:Context,private val fail:(String)->
             reject("USB direct blocked: output identity unavailable or changed")
             return false
         }
+        waitingForRoute=!routeVerified
         val result=routeGate.check(
             confirmed=routeVerified,
-            playing=track.playState==AudioTrack.PLAYSTATE_PLAYING,
+            playing=playbackRequested || track.playState==AudioTrack.PLAYSTATE_PLAYING,
             nowMs=android.os.SystemClock.elapsedRealtime()
         )
         if(result==UsbRouteGate.Result.TIMEOUT){

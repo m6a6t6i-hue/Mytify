@@ -168,6 +168,47 @@ fn wav32_keeps_every_low_bit_through_decode_and_exclusive_renderer(){
     assert_eq!(samples.map(|x|(x*2147483648.0) as i32),values);
 }
 #[test]
+fn recycled_audio_block_cannot_retain_boundary_flags(){
+    let sig=Arc::new(Signals::new(100.0));
+    let (mut feeder,_renderer)=pipe(8000,sig);
+    // Force the reusable spare path to retain a former marker.
+    let mut b=feeder.take().unwrap();
+    b.drain=true;b.terminal=true;b.len=512;b.replay_track=0.1;b.replay_album=0.2;
+    feeder.spare=Some(b);
+    let b=feeder.take().unwrap();
+    assert!(!b.drain && !b.terminal);assert_eq!(b.len,0);
+    assert_eq!(b.replay_track,1.0);assert_eq!(b.replay_album,1.0);
+}
+#[test]
+fn high_rate_twenty_band_dsp_has_no_callback_allocations(){
+    use mytify_core::audio::eq::{Band,Equalizer,FilterKind,Parametric};
+    let rate=192000;
+    let sig=Arc::new(Signals::new(100.0));
+    let (mut feeder,mut renderer)=pipe(rate,sig.clone());
+    let bands=(0..20).map(|i|Band{enabled:true,kind:FilterKind::Peak,hz:31.0*1.35f32.powi(i),db:if i%2==0{3.0}else{-3.0},q:1.0}).collect();
+    sig.eq.set(&Equalizer{enabled:true,gains:vec![],parametric:Some(Parametric{bands,preamp_db:-6.0})});
+    sig.crossfeed.store(3,Ordering::Release);
+    sig.ready.store(true,Ordering::Release);sig.paused.store(false,Ordering::Release);
+    let mut out=[0.0f64;BLOCK*2];
+    let mut elapsed=Duration::ZERO;
+    for n in 0..750{
+        let mut block=feeder.take().unwrap();block.epoch=1;block.track=0;block.start=(n*BLOCK) as u64;block.len=BLOCK;
+        for (i,frame) in block.samples.iter_mut().enumerate(){let x=0.1*(i as f64*0.03).sin();*frame=[x,-x];}
+        feeder.send(block);
+        let before=ALLOCS.load(Ordering::Relaxed);
+        WATCH.with(|v|v.set(true));
+        let start=Instant::now();
+        renderer.render_f64(&mut out,2);
+        elapsed+=start.elapsed();
+        WATCH.with(|v|v.set(false));
+        assert_eq!(ALLOCS.load(Ordering::Relaxed),before);
+        assert!(out.iter().all(|v|v.is_finite() && v.abs()<=1.0));
+    }
+    assert_eq!(sig.underrun_frames.load(Ordering::Relaxed),0);
+    assert_eq!(sig.rendered_frames.load(Ordering::Relaxed),750*BLOCK as u64);
+    println!("192 kHz / 20-band EQ + Crossfeed: {:.1}x realtime (callback CPU wall time, excludes decode/driver)",2.0/elapsed.as_secs_f64().max(1e-9));
+}
+#[test]
 fn invalid_audio_is_rejected() {
     assert!(AudioSource::open(&fixture("cover.png"), 48000, 0).is_err());
     assert!(AudioSource::open(&fixture("sample.wav"), 1, 0).is_err());
