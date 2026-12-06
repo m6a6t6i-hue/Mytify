@@ -428,7 +428,7 @@ class PlaybackService : MediaLibraryService() {
         val relay=CastRelay(this,catalog,host,device.servicePort,device.friendlyName)
         val remote=androidx.media3.cast.RemoteCastPlayer.Builder(this).setMediaItemConverter(relay).build()
         try{
-            check(remote.isSessionAvailable){"Cast session unavailable"}
+            check(remote.isCastSessionAvailable){"Cast session unavailable"}
             saved.items.forEach{relay.validate(it)}
             if(saved.items.isNotEmpty()){
                 remote.setMediaItems(saved.items,saved.index,saved.position)
