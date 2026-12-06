@@ -870,6 +870,7 @@ class Catalog(private val context: Context) :
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
         }
+        if(complete)runCatching{importJellyfinPlaylists(id,client)}.onFailure{if(errors.length()<100)errors.put("$name: Jellyfin playlist import incomplete")}
         progress(seen.size,total?:seen.size,name)
     }
 
@@ -1022,6 +1023,52 @@ class Catalog(private val context: Context) :
     }
 
     data class PlaylistSync(var imported: Int = 0, var updated: Int = 0, var sent: Int = 0, var conflicts: Int = 0)
+
+    private fun importJellyfinPlaylists(source:String,client:JellyfinClient):PlaylistSync{
+        val server=client.playlists()
+        val known=readableDatabase.rawQuery("SELECT track FROM locations WHERE source=? AND available=1",arrayOf(source)).use{c->
+            buildSet{while(c.moveToNext())add(c.getString(0))}
+        }
+        val result=PlaylistSync()
+        val db=writableDatabase
+        val store=PlaylistStore(this)
+        for(p in server){
+            val mapped=p.items.map{sha(("mytify-remote-v1\u0000"+source+"\u0000"+it).toByteArray())}
+            if(mapped.any{it !in known})continue
+            val ids=mapped.distinct()
+            val name=p.name.trim().take(100).ifBlank{"Playlista"}
+            val serverHash=fingerprint(p.name,p.items)
+            db.beginTransaction()
+            try{
+                val link=db.rawQuery("SELECT local,server_hash,local_hash FROM remote_playlists WHERE source=? AND remote=?",arrayOf(source,p.id)).use{c->
+                    if(c.moveToFirst())Triple(c.getString(0),c.getString(1),c.getString(2))else null
+                }
+                fun save(local:String,localHash:String){
+                    db.insertWithOnConflict("remote_playlists",null,cv("source" to source,"remote" to p.id,"local" to local,"server_hash" to serverHash,"local_hash" to localHash),SQLiteDatabase.CONFLICT_REPLACE)
+                }
+                if(link==null){
+                    val local=store.save(null,name,ids)
+                    save(local,fingerprint(name,ids));result.imported++
+                }else if(link.first.isNotEmpty()){
+                    val local=link.first
+                    val current=db.rawQuery("SELECT name FROM playlists WHERE id=?",arrayOf(local)).use{c->if(c.moveToFirst())c.getString(0)else null}
+                    if(current==null){save("","")}
+                    else if(link.second!=serverHash){
+                        if(fingerprint(current,store.ids(local))==link.third){
+                            store.save(local,name,ids)
+                            save(local,fingerprint(name,ids));result.updated++
+                        }else{
+                            val copyName=name.take(87)+" (z serwera)"
+                            val copy=store.save(null,copyName,ids)
+                            save(copy,fingerprint(copyName,ids));result.conflicts++
+                        }
+                    }
+                }
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+        return result
+    }
 
     private fun fingerprint(name: String, ids: List<String>) = sha((name + "\n" + ids.joinToString("\n")).toByteArray())
 

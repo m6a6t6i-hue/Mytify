@@ -334,6 +334,22 @@ impl Transfer {
         Ok(key)
     }
 
+    /// Compare and replace while holding the same lock as ordinary edits.
+    /// A concurrent user edit or deletion always wins.
+    pub(crate) fn update_playlist_if_unchanged(&self,key:&str,old_name:&str,old_ids:&[String],name:&str,ids:Vec<String>)->Result<bool>{
+        let mut s=self.saved.lock().unwrap();
+        let Some(p)=s.playlists.iter_mut().find(|p|p["id"]==key)else{return Ok(false);};
+        let current:Vec<String>=serde_json::from_value(p["ids"].clone()).unwrap_or_default();
+        if p["name"].as_str()!=Some(old_name)||current!=old_ids{return Ok(false);}
+        let previous=p.clone();
+        *p=json!({"id":key,"name":name,"ids":ids});
+        if let Err(e)=self.persist(&s){
+            if let Some(p)=s.playlists.iter_mut().find(|p|p["id"]==key){*p=previous;}
+            return Err(e);
+        }
+        Ok(true)
+    }
+
     pub fn stop(&self) {
         if let Some(l) = self.live.lock().unwrap().take() {
             l.stop.store(true, Ordering::Release)

@@ -154,6 +154,43 @@ internal class JellyfinClient(address:String,token:String,private val user:Strin
         require(items.length()<=PAGE&&total in 0..1000000&&v.getInt("StartIndex")==offset){"Invalid Jellyfin page"}
         return Page((0 until items.length()).mapNotNull{items.optJSONObject(it)?.let(::parse)},items.length(),total)
     }
+    data class PlaylistSnapshot(val id:String,val name:String,val items:List<String>)
+    private fun playlistPages(parts:List<String>,limit:Int,listing:Boolean):List<JSONObject>{
+        val rows=mutableListOf<JSONObject>()
+        var total:Int?=null
+        while(true){
+            val u=endpoint(*parts.toTypedArray()).addQueryParameter("userId",user)
+                .addQueryParameter("startIndex",rows.size.toString()).addQueryParameter("limit",PAGE.toString())
+                .addQueryParameter("enableImages","false").addQueryParameter("enableUserData","false")
+            if(listing)u.addQueryParameter("Recursive","true").addQueryParameter("IncludeItemTypes","Playlist")
+                .addQueryParameter("EnableTotalRecordCount","true").addQueryParameter("SortBy","SortName")
+            val v=JSONObject(String(bytes(get(u.build(),"application/json"),MAX_JSON),Charsets.UTF_8))
+            val n=v.getInt("TotalRecordCount")
+            val page=v.getJSONArray("Items")
+            require(n in 0..limit&&(total==null||total==n)&&v.getInt("StartIndex")==rows.size&&page.length()<=PAGE&&rows.size+page.length()<=n){"Incomplete Jellyfin playlist page"}
+            total=n
+            require(page.length()>0||rows.size==n){"Premature Jellyfin playlist page end"}
+            for(i in 0 until page.length())rows.add(page.getJSONObject(i))
+            if(rows.size==n)return rows
+        }
+    }
+    fun playlists():List<PlaylistSnapshot>{
+        val out=mutableListOf<PlaylistSnapshot>()
+        val seen=HashSet<String>()
+        var budget=100000
+        for(v in playlistPages(listOf("Items"),1000,true)){
+            val id=v.optString("Id")
+            require(validId(id)&&v.optString("Type")=="Playlist"&&seen.add(id)){"Invalid or duplicate Jellyfin playlist"}
+            val type=v.optString("MediaType")
+            if(type=="Video"||type=="Photo")continue
+            val items=playlistPages(listOf("Playlists",id,"Items"),minOf(10000,budget),false)
+            budget-=items.size
+            if(items.any{it.optString("Type")!="Audio"}||items.isEmpty()&&type!="Audio")continue
+            val ids=items.map{it.optString("Id").also{item->require(validId(item))}}
+            out.add(PlaylistSnapshot(id,v.optString("Name").take(2048),ids))
+        }
+        return out
+    }
     fun artwork(id:String):ByteArray{
         require(validId(id))
         val url=endpoint("Items",id,"Images","Primary").addQueryParameter("maxWidth","600").addQueryParameter("maxHeight","600").build()

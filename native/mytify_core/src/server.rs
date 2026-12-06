@@ -248,7 +248,7 @@ fn start_job(app: &Arc<App>, scan: ScanRequest) -> Result<String> {
             })?;
             // Music servers: playlists follow the library.
             for s in app.catalog.sources()?.into_iter().filter(|s| {
-                s.kind == "subsonic" && s.state == "online" && only.as_ref().is_none_or(|o| *o == s.id)
+                matches!(s.kind.as_str(),"subsonic"|"jellyfin") && !report.cancelled && s.state == "online" && only.as_ref().is_none_or(|o| *o == s.id)
             }) {
                 if let Err(e) = crate::playlist_sync::sync(&app.catalog, &app.transfer, &s.id) {
                     report.errors.push(format!("{}: playlisty: {e}", s.name));

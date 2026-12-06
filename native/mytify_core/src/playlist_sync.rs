@@ -21,6 +21,9 @@ fn fingerprint(name: &str, ids: &[String]) -> String {
 }
 
 pub fn sync(catalog: &Catalog, transfer: &Transfer, source: &str) -> Result<SyncReport> {
+    if catalog.network_settings(source)?.is_some_and(|c|c.protocol=="jellyfin"){
+        return import_jellyfin(catalog,transfer,source);
+    }
     let mut report = SyncReport::default();
     let client = catalog.subsonic_client(source)?;
     let server = client.playlists()?;
@@ -113,4 +116,70 @@ pub fn sync(catalog: &Catalog, transfer: &Transfer, source: &str) -> Result<Sync
         }
     }
     Ok(report)
+}
+
+
+/// Read-only mirror. No mutation of server playlists; local edits are retained.
+/// A deleted local mirror is tombstoned, not silently recreated.
+fn import_jellyfin(catalog:&Catalog,transfer:&Transfer,source:&str)->Result<SyncReport>{
+    let client=catalog.jellyfin_client(source)?;
+    let server=client.playlists()?;
+    let db=catalog.db()?;
+    let known:HashSet<String>={
+        let mut stmt=db.prepare("SELECT track_id FROM locations WHERE source_id=?1 AND available=1")?;
+        let rows=stmt.query_map([source],|r|r.get(0))?.collect::<rusqlite::Result<HashSet<String>>>()?;rows
+    };
+    let links:HashMap<String,(String,String,String)>={
+        let mut stmt=db.prepare("SELECT remote_id,local_id,server_hash,local_hash FROM remote_playlists WHERE source_id=?1")?;
+        let rows=stmt.query_map([source],|r|Ok((r.get(0)?,(r.get(1)?,r.get(2)?,r.get(3)?))))?.collect::<rusqlite::Result<_>>()?;rows
+    };
+    let mut report=SyncReport::default();
+    let save=|remote:&str,local:&str,server_hash:&str,local_hash:&str|->Result<()>{
+        db.execute("INSERT INTO remote_playlists(source_id,remote_id,local_id,server_hash,local_hash) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(source_id,remote_id) DO UPDATE SET local_id=excluded.local_id,server_hash=excluded.server_hash,local_hash=excluded.local_hash",params![source,remote,local,server_hash,local_hash])?;
+        Ok(())
+    };
+    for p in server{
+        let mut ids=Vec::new();let mut seen=HashSet::new();
+        let mapped:Vec<_>=p.items.iter().map(|id|remote_id(source,id)).collect();
+        // Wait for a complete music catalog instead of truncating a playlist.
+        if mapped.iter().any(|id|!known.contains(id)){continue;}
+        for id in mapped{if seen.insert(id.clone()){ids.push(id);}}
+        let server_hash=fingerprint(&p.name,&p.items);
+        let name=normalize_jellyfin_name(&p.name,false);
+        match links.get(&p.id){
+            None=>{
+                let local=transfer.put_playlist(None,&name,ids.clone())?;
+                save(&p.id,&local,&server_hash,&fingerprint(&name,&ids))?;
+                report.imported+=1;
+            }
+            Some((local,_,_)) if local.is_empty()=>{},
+            Some((local,old_server,old_local))=>{
+                let current=transfer.playlist_entries().into_iter().find(|(id,_,_)|id==local);
+                let Some((_,current_name,current_ids))=current else{
+                    save(&p.id,"",&server_hash,"")?;continue;
+                };
+                if &server_hash==old_server{continue;}
+                if &fingerprint(&current_name,&current_ids)==old_local{
+                    if transfer.update_playlist_if_unchanged(local,&current_name,&current_ids,&name,ids.clone())?{
+                        save(&p.id,local,&server_hash,&fingerprint(&name,&ids))?;report.updated+=1;
+                    }
+                    // If the user edited it concurrently, leave link unchanged for next refresh.
+                }else{
+                    let copy_name=normalize_jellyfin_name(&p.name,true);
+                    let copy=transfer.put_playlist(None,&copy_name,ids.clone())?;
+                    save(&p.id,&copy,&server_hash,&fingerprint(&copy_name,&ids))?;
+                    report.conflicts+=1;
+                }
+            }
+        }
+    }
+    // Keep mappings for absent server playlists too: transient permissions,
+    // a deleted remote playlist or mixed media must never delete local data.
+    Ok(report)
+}
+fn normalize_jellyfin_name(name:&str,conflict:bool)->String{
+    let clean=name.trim();
+    let clean=if clean.is_empty(){"Playlista"}else{clean};
+    if conflict{format!("{} (z serwera)",clean.chars().take(87).collect::<String>())}
+    else{clean.chars().take(100).collect()}
 }

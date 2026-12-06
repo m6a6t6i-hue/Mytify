@@ -61,6 +61,7 @@ pub(crate) fn clean_address(address:&str)->Result<Url>{
     let path=format!("{}/",base.path().trim_end_matches('/'));base.set_path(&path);
     Ok(base)
 }
+pub struct PlaylistSnapshot{pub id:String,pub name:String,pub items:Vec<String>}
 pub struct Jellyfin{client:Client,base:Url,auth:String,user:String}
 impl Jellyfin{
     /// Token is issued to a regular Jellyfin user, not an administrative API key.
@@ -109,6 +110,50 @@ impl Jellyfin{
         ensure!(rows.len()<=PAGE&&total<=1_000_000,"Invalid Jellyfin page");
         ensure!(value["StartIndex"].as_u64()==Some(offset as u64),"Unexpected Jellyfin page offset");
         Ok((rows.iter().filter_map(Track::parse).collect(),rows.len(),total as usize))
+    }
+    fn playlist_pages(&self,parts:&[&str],limit:usize,listing:bool)->Result<Vec<Value>>{
+        let mut rows=Vec::new();
+        let mut total=None;
+        loop{
+            let mut u=self.endpoint(parts)?;
+            u.query_pairs_mut().append_pair("userId",&self.user).append_pair("startIndex",&rows.len().to_string())
+                .append_pair("limit",&PAGE.to_string()).append_pair("enableImages","false").append_pair("enableUserData","false");
+            if listing{u.query_pairs_mut().append_pair("Recursive","true").append_pair("IncludeItemTypes","Playlist")
+                .append_pair("EnableTotalRecordCount","true").append_pair("SortBy","SortName");}
+            let v:Value=serde_json::from_slice(&Self::bytes(self.get(u,"application/json",None)?,MAX_JSON)?)
+                .map_err(|_|anyhow!("Invalid Jellyfin playlist response"))?;
+            let n=v["TotalRecordCount"].as_u64().ok_or_else(||anyhow!("Missing Jellyfin playlist count"))?;
+            let page=v["Items"].as_array().ok_or_else(||anyhow!("Missing Jellyfin playlist items"))?;
+            ensure!(n<=limit as u64&&total.is_none_or(|t|t==n)&&v["StartIndex"].as_u64()==Some(rows.len() as u64)
+                &&page.len()<=PAGE&&rows.len()+page.len()<=n as usize,"Incomplete Jellyfin playlist page");
+            total=Some(n);
+            ensure!(!page.is_empty()||rows.len()==n as usize,"Premature Jellyfin playlist page end");
+            rows.extend(page.iter().cloned());
+            if rows.len()==n as usize{return Ok(rows);}
+        }
+    }
+    /// Read all candidate playlist contents before changing local storage.
+    /// Never import a truncated or mixed-video playlist as a complete audio list.
+    pub fn playlists(&self)->Result<Vec<PlaylistSnapshot>>{
+        let listings=self.playlist_pages(&["Items"],1000,true)?;
+        let mut out=Vec::new();
+        let mut seen=std::collections::HashSet::new();
+        let mut budget=100_000usize;
+        for v in listings{
+            let id=text(&v,"Id");
+            ensure!(id_ok(&id)&&v["Type"].as_str()==Some("Playlist")&&seen.insert(id.clone()),"Invalid or duplicate Jellyfin playlist");
+            if v["MediaType"].as_str().is_some_and(|s|s=="Video"||s=="Photo"){continue;}
+            let items=self.playlist_pages(&["Playlists",&id,"Items"],10_000.min(budget),false)?;
+            budget-=items.len();
+            if items.iter().any(|i|i["Type"].as_str()!=Some("Audio")){continue;}
+            if items.is_empty()&&v["MediaType"].as_str()!=Some("Audio"){continue;}
+            let mut ids=Vec::new();
+            for item in items{
+                let item=text(&item,"Id");ensure!(id_ok(&item),"Invalid Jellyfin playlist track ID");ids.push(item);
+            }
+            out.push(PlaylistSnapshot{id,name:text(&v,"Name"),items:ids});
+        }
+        Ok(out)
     }
     pub fn authenticate(address:&str,username:&str,password:&str,device:&str)->Result<(String,String)>{
         let mut url=clean_address(address)?;
