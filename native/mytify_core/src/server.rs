@@ -896,6 +896,32 @@ fn handle(app: Arc<App>, mut request: Request) -> Result<()> {
                     Ok(c) => c,
                     Err(_) => return send_error(request, 400, "Nieprawidłowe ustawienia źródła."),
                 };
+            // Password login is handled before the generic token-only source path.
+            if config.protocol=="jellyfin" && args["config"]["authMode"].as_str()==Some("password") {
+                if path!="/api/sources/test"&&path!="/api/sources/save"{
+                    return send_error(request,400,"Unsupported Jellyfin operation");
+                }
+                if path=="/api/sources/save"&&app.busy.load(Ordering::Acquire){
+                    return send_error(request,409,"Zaczekaj na zakończenie skanowania.");
+                }
+                let result=(||->Result<Value>{
+                    let (resolved,fresh)=crate::sources::jellyfin_login_config(&app.catalog,id.as_deref(),&config)?;
+                    if path=="/api/sources/test"{
+                        let client=crate::sources::jellyfin(id.as_deref(),&resolved)?;
+                        let checked=client.ping();
+                        if fresh{let _=client.logout();}
+                        checked?;
+                        Ok(json!({"ok":true,"folders":[],"message":"Połączono z Jellyfin."}))
+                    }else{
+                        let saved=app.catalog.save_network_source(id.as_deref(),&resolved);
+                        if saved.is_err()&&fresh{
+                            if let Ok(client)=crate::sources::jellyfin(id.as_deref(),&resolved){let _=client.logout();}
+                        }
+                        saved.map(|id|json!({"id":id}))
+                    }
+                })();
+                return match result{Ok(v)=>send_json(request,200,v),Err(e)=>send_error(request,400,e)};
+            }
             // Network calls can take a while; this request has its own thread.
             let result = match path.as_str() {
                 "/api/sources/test" if config.protocol == "jellyfin" => {

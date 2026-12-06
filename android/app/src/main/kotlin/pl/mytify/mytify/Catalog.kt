@@ -733,7 +733,8 @@ class Catalog(private val context: Context) :
         return JellyfinSettings.parse(settings).client(Secrets.load(context,id)?:error("Missing Jellyfin token"),id)
     }
     private fun saveJellyfin(existing:String?,config:JSONObject):String{
-        val s=JellyfinSettings.parse(config)
+        val prepared=prepareJellyfin(context,this,existing,config)
+        val s=prepared.settings
         val id=existing?:sha(("jellyfin\u0000"+s.url+"|"+s.user).toByteArray())
         val db=writableDatabase
         val old=sourceSettings(id)
@@ -743,10 +744,14 @@ class Catalog(private val context: Context) :
             val before=JellyfinSettings.parse(old!!)
             require(before.url==s.url&&before.user==s.user){"Add a new Jellyfin source for a different server or account"}
         }
-        val token=if(config.has("password")&&!config.isNull("password"))config.getString("password")
-            else Secrets.load(context,id)?:error("Missing Jellyfin token")
-        s.client(token,id).ping()
-        if(config.has("password")&&!config.isNull("password"))Secrets.store(context,id,token)
+        val token=prepared.token
+        try{
+            prepared.client(id).ping()
+            if(prepared.fresh||config.has("password")&&!config.isNull("password"))Secrets.store(context,id,token)
+        }catch(e:Exception){
+            if(prepared.fresh)runCatching{prepared.client(id).logout()}
+            throw e
+        }
         db.beginTransaction()
         try{
             if(existing==null)db.insertOrThrow("sources",null,cv("id" to id,"uri" to "jellyfin://"+id,"name" to s.name,"kind" to "jellyfin","state" to "partial","scanned" to 0))

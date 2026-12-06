@@ -1,5 +1,7 @@
 // English UI texts keyed by the Polish source text (generated from tools/en_strings.tsv).
 const enStrings = <String, String>{
+'Zaloguj się na swoje konto Jellyfin przez HTTPS.':'Sign in to your Jellyfin account over HTTPS.',
+'Login (opcjonalne ponowne logowanie)':'Username (optional re-login)',
 'Jellyfin przez HTTPS. Wymaga identyfikatora użytkownika i tokenu sesji (nie klucza administracyjnego).':'Jellyfin over HTTPS. Requires a user ID and session token (not an administrative API key).',
 'Identyfikator użytkownika':'User ID',
 'Token (bez zmian)':'Token (unchanged)',

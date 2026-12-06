@@ -1,5 +1,7 @@
 package pl.mytify.mytify
 
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -15,6 +17,35 @@ internal class JellyfinClient(address:String,token:String,private val user:Strin
         private const val MAX_JSON=8*1024*1024
         private val idPattern=Regex("[A-Za-z0-9_-]{1,128}")
         internal fun validId(s:String)=idPattern.matches(s)
+        internal fun authenticate(address:String,username:String,password:String,device:String):Pair<String,String>{
+            require(username.trim().isNotEmpty()&&username.length<=512&&password.length<=4096&&validId(device)){"Invalid Jellyfin login"}
+            val u=address.toHttpUrlOrNull()?:error("Invalid Jellyfin address")
+            require(u.scheme=="https"&&u.username.isEmpty()&&u.password.isEmpty()&&u.query==null&&u.fragment==null)
+            val url=u.newBuilder().addPathSegment("Users").addPathSegment("AuthenticateByName").build()
+            val auth="MediaBrowser Client=\"Mytify\", Device=\"Android\", DeviceId=\"$device\", Version=\"0.30\""
+            val client=OkHttpClient.Builder().connectTimeout(8,TimeUnit.SECONDS).callTimeout(25,TimeUnit.SECONDS)
+                .followRedirects(false).followSslRedirects(false).build()
+            val body=obj("Username" to username,"Pw" to password).toString().toRequestBody("application/json".toMediaType())
+            val request=Request.Builder().url(url).header("Authorization",auth).header("Accept","application/json").post(body).build()
+            val response=try{client.newCall(request).execute()}catch(_:java.io.IOException){error("Jellyfin connection failed")}
+            val v=response.use{r->
+                require(r.isSuccessful){"Jellyfin login failed (HTTP "+r.code+")"}
+                val input=r.body?.byteStream()?:error("Empty Jellyfin login response")
+                val out=java.io.ByteArrayOutputStream()
+                val buffer=ByteArray(8192)
+                while(true){
+                    val n=input.read(buffer)
+                    if(n<0)break
+                    check(n>0&&out.size()+n<=1024*1024){"Invalid Jellyfin login response"}
+                    out.write(buffer,0,n)
+                }
+                JSONObject(String(out.toByteArray(),Charsets.UTF_8))
+            }
+            val user=v.optJSONObject("User")?.optString("Id").orEmpty()
+            val token=v.optString("AccessToken")
+            require(validId(user)&&validId(token)){"Invalid Jellyfin login response"}
+            return user to token
+        }
         internal fun parse(v:JSONObject):Song?{
             val id=v.optString("Id")
             if(!validId(id)||v.optString("Type")!="Audio")return null
@@ -93,6 +124,11 @@ internal class JellyfinClient(address:String,token:String,private val user:Strin
             check(out.size()<=limit){"Jellyfin response too large"}
         }
         out.toByteArray()
+    }
+    fun logout(){
+        val request=Request.Builder().url(endpoint("Sessions","Logout").build()).header("Authorization",auth)
+            .post(ByteArray(0).toRequestBody(null)).build()
+        client.newCall(request).execute().use{require(it.isSuccessful){"Jellyfin logout failed"}}
     }
     fun ping(){
         val v=JSONObject(String(bytes(get(endpoint("Users","Me").build(),"application/json"),1024*1024),Charsets.UTF_8))
@@ -198,17 +234,55 @@ internal object JellyfinRanges{
 }
 
 
-internal data class JellyfinSettings(val name:String,val url:String,val user:String){
-    fun json()=obj("protocol" to "jellyfin","name" to name,"url" to url,"user" to user)
+internal data class JellyfinSettings(val name:String,val url:String,val user:String,val device:String=""){
+    fun json()=obj("protocol" to "jellyfin","name" to name,"url" to url,"user" to user,"domain" to device)
     companion object{
-        fun parse(j:JSONObject):JellyfinSettings{
-            val u=j.optString("url").trim().toHttpUrlOrNull() ?: error("Invalid Jellyfin address")
+        fun cleanAddress(address:String):String{
+            val u=address.trim().toHttpUrlOrNull() ?: error("Invalid Jellyfin address")
             require(u.scheme=="https"&&u.username.isEmpty()&&u.password.isEmpty()&&u.query==null&&u.fragment==null){"Jellyfin requires HTTPS without credentials in URL"}
+            return u.newBuilder().encodedPath(u.encodedPath.trimEnd('/')+"/").build().toString()
+        }
+        fun parse(j:JSONObject):JellyfinSettings{
+            val root=cleanAddress(j.optString("url"))
             val user=j.optString("user").trim()
             require(JellyfinClient.validId(user)){"Invalid Jellyfin user ID"}
-            val root=u.newBuilder().encodedPath(u.encodedPath.trimEnd('/')+"/").build().toString()
-            return JellyfinSettings(j.optString("name").trim().take(80).ifEmpty{"Jellyfin"},root,user)
+            val device=j.optString("domain").takeIf{JellyfinClient.validId(it)}.orEmpty()
+            return JellyfinSettings(j.optString("name").trim().take(80).ifEmpty{"Jellyfin"},root,user,device)
         }
     }
-    fun client(token:String,id:String)=JellyfinClient(url,token,user,sha(("mytify-jellyfin-android\u0000"+id).toByteArray()))
+    fun client(token:String,id:String)=JellyfinClient(url,token,user,device.ifEmpty{sha(("mytify-jellyfin-android\u0000"+id).toByteArray())})
+}
+
+
+// No password leaves this native preparation path as persisted settings.
+internal class JellyfinPrepared(val settings:JellyfinSettings,val token:String,val fresh:Boolean){
+    fun client(id:String)=settings.client(token,id)
+}
+internal fun prepareJellyfin(context:android.content.Context,catalog:Catalog,id:String?,config:JSONObject):JellyfinPrepared{
+    val address=JellyfinSettings.cleanAddress(config.optString("url"))
+    val old=id?.let{
+        val j=catalog.sourceSettings(it)?:error("Missing Jellyfin settings")
+        require(j.optString("protocol")=="jellyfin")
+        JellyfinSettings.parse(j).also{v->require(v.url==address){"Add a new Jellyfin source for a different server"}}
+    }
+    val has=config.has("password")&&!config.isNull("password")
+    if(config.optString("authMode")!="password"){
+        val settings=JellyfinSettings.parse(config)
+        val token=if(has)config.getString("password") else id?.let{Secrets.load(context,it)}?:error("Missing Jellyfin token")
+        return JellyfinPrepared(settings,token,false)
+    }
+    val name=config.optString("name").trim().take(80).ifEmpty{"Jellyfin"}
+    val username=config.optString("user").trim()
+    if(username.isEmpty()&&!has){
+        val saved=old?:error("Enter Jellyfin username and password")
+        return JellyfinPrepared(saved.copy(name=name),Secrets.load(context,id!!)?:error("Missing Jellyfin token"),false)
+    }
+    require(has&&username.isNotEmpty()){"Enter Jellyfin username and password"}
+    val device=java.util.UUID.randomUUID().toString()
+    val (user,token)=JellyfinClient.authenticate(address,username,config.getString("password"),device)
+    if(old!=null&&!old.user.replace("-","").equals(user.replace("-",""),true)){
+        runCatching{JellyfinClient(address,token,user,device).logout()}
+        error("Add a new Jellyfin source for a different account")
+    }
+    return JellyfinPrepared(JellyfinSettings(name,address,old?.user?:user,device),token,true)
 }

@@ -110,8 +110,8 @@ class _NetworkSourceFormState extends State<NetworkSourceForm> {
             host.text = s['host'] as String? ?? '';
             share.text = s['share'] as String? ?? '';
             folder.text = s['folder'] as String? ?? '';
-            user.text = s['user'] as String? ?? '';
-            domain.text = s['domain'] as String? ?? '';
+            user.text = jellyfin?'':(s['user'] as String? ?? '');
+            domain.text = jellyfin?'':(s['domain'] as String? ?? '');
             more = domain.text.isNotEmpty;
             qualityWifi = s['qualityWifi'] as String? ?? 'original';
             qualityMobile = s['qualityMobile'] as String? ?? 'original';
@@ -135,6 +135,7 @@ class _NetworkSourceFormState extends State<NetworkSourceForm> {
 
   Map<String, dynamic> config() => {
     'protocol': widget.protocol,
+    if(jellyfin)'authMode':'password',
     'name': name.text.trim(),
     if (dav) 'url': url.text.trim(),
     if (mobileQuality) 'qualityWifi': qualityWifi,
@@ -145,7 +146,7 @@ class _NetworkSourceFormState extends State<NetworkSourceForm> {
     'user': user.text.trim(),
     'domain': domain.text.trim(),
     // Empty while editing keeps the stored password.
-    if (password.text.isNotEmpty || id == null) 'password': password.text,
+    if (password.text.isNotEmpty || id == null || jellyfin&&user.text.trim().isNotEmpty) 'password': password.text,
   };
 
   Future<void> test() async {
@@ -175,9 +176,10 @@ class _NetworkSourceFormState extends State<NetworkSourceForm> {
     setState(() {saving = true; status = _Status.connecting; statusText = tr('Łączenie…');});
     try {
       // Save only what works: the same login and folder check as the test button.
-      await app.repository.testSource(config(), id: id);
+      // Jellyfin saves through a single authenticated session in native code.
+      if(!jellyfin)await app.repository.testSource(config(), id: id);
       final saved = await app.repository.saveSource(config(), id: id);
-      final moved = id == null ||
+      final moved = id == null || jellyfin ||
           (dav && original['url'] != url.text.trim()) ||
           original['host'] != host.text.trim() ||
           original['share'] != share.text.trim() ||
@@ -244,7 +246,7 @@ class _NetworkSourceFormState extends State<NetworkSourceForm> {
           ),
           const SizedBox(height: 4),
           Text(
-            jellyfin ? tr('Jellyfin przez HTTPS. Wymaga identyfikatora użytkownika i tokenu sesji (nie klucza administracyjnego).') : server
+            jellyfin ? tr('Zaloguj się na swoje konto Jellyfin przez HTTPS.') : server
                 ? tr('OpenSubsonic, np. Navidrome.')
                 : dav
                 ? tr('Folder przez HTTPS, np. NAS z WebDAV.')
@@ -273,10 +275,10 @@ class _NetworkSourceFormState extends State<NetworkSourceForm> {
               hint: tr('cały udział'),
               suffix: IconButton(tooltip: tr('Wybierz folder'), icon: const Icon(Icons.folder_open_outlined), onPressed: busy ? null : pickFolder),
             ),
-            field(user, jellyfin?tr('Identyfikator użytkownika'):tr('Użytkownik')),
+            field(user, jellyfin&&editing?tr('Login (opcjonalne ponowne logowanie)'):tr('Użytkownik')),
             field(
               password,
-              jellyfin?(editing&&hasPassword?tr('Token (bez zmian)'):tr('Token sesji')):(editing && hasPassword ? tr('Hasło (bez zmian)') : tr('Hasło')),
+              editing && hasPassword ? tr('Hasło (bez zmian)') : tr('Hasło'),
               secret: true,
               suffix: IconButton(
                 tooltip: hidden ? tr('Pokaż hasło') : tr('Ukryj hasło'),

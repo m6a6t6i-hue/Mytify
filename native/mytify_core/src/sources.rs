@@ -461,6 +461,7 @@ pub fn clean_jellyfin(config:&NetworkConfig)->Result<NetworkConfig>{
     }
     Ok(NetworkConfig{protocol:"jellyfin".into(),url:url.to_string(),user,
         name:if config.name.trim().is_empty(){"Jellyfin".into()}else{config.name.trim().chars().take(80).collect()},
+        domain:if crate::jellyfin::id_ok(&config.domain){config.domain.clone()}else{String::new()},
         password:config.password.clone(),..Default::default()})
 }
 pub fn jellyfin(id:Option<&str>,config:&NetworkConfig)->Result<std::sync::Arc<crate::jellyfin::Jellyfin>>{
@@ -472,6 +473,40 @@ pub fn jellyfin(id:Option<&str>,config:&NetworkConfig)->Result<std::sync::Arc<cr
     };
     // A stable source-scoped identifier, not the credential.
     use sha2::{Digest,Sha256};
-    let device=crate::catalog::hex(Sha256::digest(format!("mytify-jellyfin\0{}",id.unwrap_or(&config.user)).as_bytes()));
+    let device=if config.domain.is_empty(){crate::catalog::hex(Sha256::digest(format!("mytify-jellyfin\0{}",id.unwrap_or(&config.user)).as_bytes()))}else{config.domain.clone()};
     Ok(std::sync::Arc::new(crate::jellyfin::Jellyfin::new(&config.url,&token,&config.user,&device)?))
+}
+
+
+/// Convert interactive password credentials into an ordinary user-token config.
+/// The existing domain field is reserved for the non-secret Jellyfin device ID.
+/// Never persist or serialize the raw account password.
+pub fn jellyfin_login_config(catalog:&crate::catalog::Catalog,id:Option<&str>,input:&NetworkConfig)->Result<(NetworkConfig,bool)>{
+    let url=crate::jellyfin::clean_address(&input.url)?.to_string();
+    let old=match id{
+        Some(id)=>{
+            let v=catalog.network_settings(id)?.ok_or_else(||anyhow::anyhow!("Missing Jellyfin settings"))?;
+            anyhow::ensure!(v.protocol=="jellyfin"&&v.url==url,"Add a new Jellyfin source for a different server");
+            Some(v)
+        }
+        None=>None,
+    };
+    if input.user.trim().is_empty()&&input.password.is_none(){
+        let mut saved=old.ok_or_else(||anyhow::anyhow!("Enter Jellyfin username and password"))?;
+        saved.name=input.name.clone();
+        return Ok((clean_jellyfin(&saved)?,false));
+    }
+    let device=crate::catalog::hex(crate::catalog::getrandom_bytes()?);
+    let pw=input.password.as_deref().ok_or_else(||anyhow::anyhow!("Enter Jellyfin password"))?;
+    let (mut user,token)=crate::jellyfin::Jellyfin::authenticate(&url,input.user.trim(),pw,&device)?;
+    if let Some(old)=old{
+        if !old.user.replace("-","").eq_ignore_ascii_case(&user.replace("-","")){
+            if let Ok(c)=crate::jellyfin::Jellyfin::new(&url,&token,&user,&device){let _=c.logout();}
+            bail!("Add a new Jellyfin source for a different account");
+        }
+        user=old.user;
+    }
+    let config=clean_jellyfin(&NetworkConfig{protocol:"jellyfin".into(),url,user,
+        name:input.name.clone(),domain:device,password:Some(token),..Default::default()})?;
+    Ok((config,true))
 }

@@ -40,9 +40,10 @@ object NetworkSources {
     /** Logs in and lists the chosen folder. Nothing is saved. */
     fun test(context: Context, id: String?, config: JSONObject): JSONObject {
         if(config.optString("protocol")=="jellyfin"){
-            val s=JellyfinSettings.parse(config)
-            val key=id?:sha(("jellyfin\u0000"+s.url+"|"+s.user).toByteArray())
-            s.client(password(context,id,config),key).ping()
+            val prepared=prepareJellyfin(context,catalog(context),id,config)
+            val key=id?:sha(("jellyfin\u0000"+prepared.settings.url+"|"+prepared.settings.user).toByteArray())
+            val client=prepared.client(key)
+            try{client.ping()}finally{if(prepared.fresh)runCatching{client.logout()}}
             return obj("ok" to true,"folders" to JSONArray(),"message" to "Połączono z Jellyfin.")
         }
         if (config.optString("protocol") == "subsonic") {

@@ -110,6 +110,31 @@ impl Jellyfin{
         ensure!(value["StartIndex"].as_u64()==Some(offset as u64),"Unexpected Jellyfin page offset");
         Ok((rows.iter().filter_map(Track::parse).collect(),rows.len(),total as usize))
     }
+    pub fn authenticate(address:&str,username:&str,password:&str,device:&str)->Result<(String,String)>{
+        let mut url=clean_address(address)?;
+        ensure!(!username.trim().is_empty()&&username.len()<=512&&password.len()<=4096&&id_ok(device),"Invalid Jellyfin login");
+        {
+            let mut segments=url.path_segments_mut().map_err(|_|anyhow!("Invalid Jellyfin server root"))?;
+            segments.pop_if_empty().push("Users").push("AuthenticateByName");
+        }
+        let auth=format!("MediaBrowser Client=\"Mytify\", Device=\"Windows\", DeviceId=\"{device}\", Version=\"0.30\"");
+        let client=Client::builder().connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(25))
+            .redirect(redirect::Policy::none()).build()?;
+        let response=client.post(url).header(AUTHORIZATION,auth).header(ACCEPT,"application/json")
+            .json(&serde_json::json!({"Username":username,"Pw":password})).send()
+            .map_err(|_|anyhow!("Jellyfin connection failed"))?;
+        ensure!(response.status().is_success(),"Jellyfin login failed (HTTP {})",response.status().as_u16());
+        let value:Value=serde_json::from_slice(&Self::bytes(response,1024*1024)?).map_err(|_|anyhow!("Invalid Jellyfin login response"))?;
+        let user=value["User"]["Id"].as_str().filter(|s|id_ok(s)).ok_or_else(||anyhow!("Missing Jellyfin user ID"))?;
+        let token=value["AccessToken"].as_str().filter(|s|id_ok(s)).ok_or_else(||anyhow!("Missing Jellyfin session token"))?;
+        Ok((user.to_owned(),token.to_owned()))
+    }
+    pub fn logout(&self)->Result<()>{
+        let response=self.client.post(self.endpoint(&["Sessions","Logout"])?).header(AUTHORIZATION,&self.auth)
+            .send().map_err(|_|anyhow!("Jellyfin logout failed"))?;
+        ensure!(response.status().is_success(),"Jellyfin logout failed");
+        Ok(())
+    }
     pub fn ping(&self)->Result<()>{
         let url=self.endpoint(&["Users","Me"])?;
         let bytes=Self::bytes(self.get(url,"application/json",None)?,1024*1024)?;
