@@ -33,21 +33,21 @@ class RadioStreamTest {
             val source = StationDataSource.Factory(RuntimeEnvironment.getApplication()).createDataSource()
             val spec = DataSpec.Builder().setUri(Uri.parse("http://127.0.0.1:${server.localPort}/live")).setHttpRequestHeaders(headers).build()
             val out = StringBuilder()
+            var end: String? = null
             try {
                 assertEquals(C.LENGTH_UNSET.toLong(), source.open(spec))
                 val buffer = ByteArray(16)
-                while (true) {
+                while (end == null) {
                     val n = source.read(buffer, 0, buffer.size)
-                    if (n == C.RESULT_END_OF_INPUT) return out.append("|end").toString()
-                    out.append(String(buffer, 0, n))
+                    if (n == C.RESULT_END_OF_INPUT) end = "|end" else out.append(String(buffer, 0, n))
                 }
-                @Suppress("UNREACHABLE_CODE") ""
             } catch (_: IOException) {
-                out.append("|reconnect").toString()
+                end = "|reconnect"
             } finally {
                 source.close()
                 thread.join(2000)
             }
+            out.append(end).toString()
         }
 
     @Test fun closedStationReconnectsInsteadOfEnding() = assertEquals("abc|reconnect", readToEnd(mapOf("Icy-MetaData" to "1")))

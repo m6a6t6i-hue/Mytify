@@ -17,6 +17,7 @@ import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import java.io.IOException
@@ -28,9 +29,23 @@ private fun radio(item: MediaItem) = item.mediaId.startsWith("radio:")
  * against a weak signal. Stations wait for more than files do, above all after a break.
  */
 @UnstableApi
-internal class StationLoadControl private constructor(private val files: DefaultLoadControl) : LoadControl by files {
-    constructor() : this(DefaultLoadControl.Builder().setBufferDurationsMs(30_000, 50_000, 1_000, 3_000).build())
-
+internal class StationLoadControl :
+    DefaultLoadControl(
+        DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
+        /* minBufferMs= */ 30_000,
+        /* minBufferForLocalPlaybackMs= */ 30_000,
+        /* maxBufferMs= */ 50_000,
+        /* maxBufferForLocalPlaybackMs= */ 50_000,
+        /* bufferForPlaybackMs= */ 1_000,
+        /* bufferForPlaybackForLocalPlaybackMs= */ 1_000,
+        /* bufferForPlaybackAfterRebufferMs= */ 3_000,
+        /* bufferForPlaybackAfterRebufferForLocalPlaybackMs= */ 3_000,
+        DEFAULT_TARGET_BUFFER_BYTES,
+        DEFAULT_PRIORITIZE_TIME_OVER_SIZE_THRESHOLDS,
+        DEFAULT_PRIORITIZE_TIME_OVER_SIZE_THRESHOLDS_FOR_LOCAL_PLAYBACK,
+        DEFAULT_BACK_BUFFER_DURATION_MS,
+        DEFAULT_RETAIN_BACK_BUFFER_FROM_KEYFRAME,
+    ) {
     private val period = Timeline.Period()
     private val window = Timeline.Window()
 
@@ -38,7 +53,7 @@ internal class StationLoadControl private constructor(private val files: Default
         val t = parameters.timeline
         val index = t.getIndexOfPeriod(parameters.mediaPeriodId.periodUid)
         if (index == C.INDEX_UNSET || !radio(t.getWindow(t.getPeriod(index, period).windowIndex, window).mediaItem))
-            return files.shouldStartPlayback(parameters)
+            return super.shouldStartPlayback(parameters)
         return parameters.bufferedDurationUs >= needed(parameters.rebuffering, parameters.targetLiveOffsetUs)
     }
 
