@@ -285,6 +285,11 @@ class WebLibraryRepository extends LibraryRepository
   @override
   bool get hasAudioLevels => true;
   @override
+  Future<Map<String,dynamic>?> audioWaveform() async{
+    final v=await _audioApi('waveform',null);
+    return v is Map?Map<String,dynamic>.from(v):null;
+  }
+  @override
   Future<List<double>?> audioLevels() async =>
       levelsFrom(await _audioApi('levels', null));
   @override

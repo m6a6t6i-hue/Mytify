@@ -17,6 +17,8 @@ import 'l10n.dart';
 import 'ui_prefs.dart';
 import 'spectrum_scene.dart';
 import 'spectrum_painter.dart';
+import 'waveform_scene.dart';
+import 'moving_artwork.dart';
 
 /// Full screen scenes. Order matches uMode in shaders/visualizer.frag.
 /// Scenes in cycling order; the number is the shader's uMode. Ids never change meaning.
@@ -35,6 +37,7 @@ const visualizerModes = <(int, String)>[
   (11, 'Widmo kołowe'),
   (12, 'Spektrogram'),
   (13, 'Tryb słuchania'),
+  (14, 'Oscyloskop'),
 ];
 
 /// Stroboskop only after an explicit opt-in, and never with reduced motion.
@@ -135,6 +138,8 @@ class _VisualizerScreenState extends State<VisualizerScreen> with SingleTickerPr
   StreamSubscription<Object?>? _player;
   final features = AudioFeatures();
   final spectrum=SpectrumScene();
+  late final waveform=WaveformFeed(app.repository.audioWaveform);
+  late bool movingCover=app.prefs.get<bool>('viz.movingCover',false);
   String? _lastTrack;
   bool _reducedMotion=false;
   final palette = ScenePalette();
@@ -229,8 +234,9 @@ class _VisualizerScreenState extends State<VisualizerScreen> with SingleTickerPr
     _updatePalette();
     final s=app.player.state;
     final playing=s.playing && !s.buffering;
-    if(_lastTrack!=s.currentId){_lastTrack=s.currentId;spectrum.clear();noDataFor=0;}
-    final want = playing && resumed && scene!=13 && !_reduced;
+    if(_lastTrack!=s.currentId){_lastTrack=s.currentId;spectrum.clear();waveform.restart();noDataFor=0;}
+    waveform.setActive(playing&&resumed&&scene==14&&!_reduced);
+    final want = playing && resumed && scene!=13 && scene!=14 && !_reduced;
     if (want && feed == null) {
       feed = LevelFeed.current?..attach();
     } else if (!want && feed != null) {
@@ -297,6 +303,7 @@ class _VisualizerScreenState extends State<VisualizerScreen> with SingleTickerPr
     app.visualizerOpen = false;
     hide?.cancel();
     feed?.detach();
+    waveform.dispose();
     unawaited(_player?.cancel());
     WidgetsBinding.instance.removeObserver(this);
     ticker.dispose();
@@ -379,6 +386,7 @@ class _VisualizerScreenState extends State<VisualizerScreen> with SingleTickerPr
               children: [
                 RepaintBoundary(
                   child: scene==13?_listeningArt(t):
+                    scene==14?CustomPaint(painter:WaveformPainter(waveform,const Color(0xff1db954))):
                     scene>=10?CustomPaint(painter:SpectrumPainter(data:spectrum,clock:time,scene:scene,colors:()=>palette.shown)):
                     CustomPaint(painter:_ScenePainter(shader: shader, time: time, features: features, scene: _reduced&&scene==8?0:scene, palette: palette)),
                 ),
@@ -405,7 +413,11 @@ class _VisualizerScreenState extends State<VisualizerScreen> with SingleTickerPr
                                 ),
                                 IconAction(Icons.chevron_right_rounded, tr('Następna wizualizacja (→)'), () => _scene(1), color: secondaryText),
                                 const SizedBox(width: Sp.s),
-                                IconAction(
+                                if(scene==13)IconAction(Icons.motion_photos_on_outlined,tr('Animacja okładki'),(){
+                                  setState(()=>movingCover=!movingCover);
+                                  app.prefs.set('viz.movingCover',movingCover);
+                                },active:movingCover,color:movingCover?accent:secondaryText)
+                                else IconAction(
                                   Icons.palette_outlined,
                                   coverColors ? tr('Kolory okładki: włączone') : tr('Kolory okładki: wyłączone'),
                                   _toggleCoverColors,
@@ -417,7 +429,7 @@ class _VisualizerScreenState extends State<VisualizerScreen> with SingleTickerPr
                               ],
                             ),
                             const Spacer(),
-                            if (scene!=13 && !_reduced && s.playing && noDataFor > 1.5)
+                            if (scene!=13 && scene!=14 && !_reduced && s.playing && noDataFor > 1.5)
                               Padding(
                                 padding: EdgeInsets.only(bottom: Sp.m),
                                 child: Text(
@@ -426,6 +438,9 @@ class _VisualizerScreenState extends State<VisualizerScreen> with SingleTickerPr
                                 ),
                               ),
                             if(scene>=10&&scene<=12)Text(tr('Pasma częstotliwości · widok względny'),style:const TextStyle(color:Colors.white70,fontSize:11)),
+                            if(scene==14)ValueListenableBuilder<WaveformFrame?>(valueListenable:waveform,builder:(_,frame,__)=>Text(
+                              frame==null?tr('Brak próbek PCM'):tr('Mono PCM · {0} ms · przed regulacją głośności',[(frame.frames*1000/frame.sampleRate).toStringAsFixed(1)]),
+                              style:const TextStyle(color:Colors.white70,fontSize:11))),
                             _bottom(t, s.playing),
                           ],
                         ),
@@ -447,7 +462,7 @@ class _VisualizerScreenState extends State<VisualizerScreen> with SingleTickerPr
       alignment:const Alignment(0,-.20),
       child:AnimatedSwitcher(duration:_reduced?Duration.zero:const Duration(milliseconds:350),
         child:Column(key:ValueKey(t?.id),mainAxisSize:MainAxisSize.min,children:[
-          Artwork(t?.cover,size:side,radius:4),
+          MovingArtwork(cover:t?.cover,size:side,moving:movingCover&&resumed&&!_reduced&&app.player.state.playing&&!app.player.state.buffering),
           const SizedBox(height:Sp.m),
           SizedBox(width:math.max(side,box.maxWidth*.65),child:Text(t?.title??tr('Wybierz utwór'),
             maxLines:2,overflow:TextOverflow.ellipsis,textAlign:TextAlign.center,

@@ -1,5 +1,9 @@
 // English UI texts keyed by the Polish source text (generated from tools/en_strings.tsv).
 const enStrings = <String, String>{
+  'Oscyloskop': 'Oscilloscope',
+  'Animacja okładki': 'Artwork motion',
+  'Brak próbek PCM': 'No PCM samples',
+  'Mono PCM · {0} ms · przed regulacją głośności': 'Mono PCM · {0} ms · before volume control',
   'Widmo': 'Spectrum',
   'Widmo kołowe': 'Radial spectrum',
   'Spektrogram': 'Spectrogram',

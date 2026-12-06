@@ -473,6 +473,9 @@ class MainActivity : FlutterActivity() {
                     PlaybackService.instance?.snapshotCurrent(call.argument<String>("queueToken"))
                         ?: error("Usługa odtwarzania jest niedostępna")
                 }
+                "audioWaveform" -> {
+                    r.success((PlaybackService.instance?.waveform() ?: JSONObject.NULL).toString())
+                }
                 "audioLevels" -> {
                     val bands = PlaybackService.instance?.levelBands()
                     r.success(JSONObject().put("bands", bands?.let { JSONArray(it.toList()) } ?: JSONObject.NULL).toString())

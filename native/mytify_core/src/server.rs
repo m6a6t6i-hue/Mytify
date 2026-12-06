@@ -371,6 +371,9 @@ fn handle(app: Arc<App>, mut request: Request) -> Result<()> {
         if path == "/api/player/idle" && method == Method::Get {
             return send_json(request, 200, json!({ "idleMs": system_idle_ms() }));
         }
+        if path == "/api/player/waveform" && method == Method::Get {
+            return send_json(request,200,app.player.waveform().unwrap_or(Value::Null));
+        }
         if path == "/api/player/levels" && method == Method::Get {
             return send_json(request, 200, json!({ "bands": app.player.levels() }));
         }

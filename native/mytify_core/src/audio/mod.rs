@@ -282,6 +282,15 @@ impl Player {
     /// `None` when nothing real is available: paused, buffering, a network receiver
     /// (DLNA decodes itself, AirPlay plays with seconds of delay) or a stalled device.
     pub fn levels(&self) -> Option<Vec<f32>> {
+        spectrum::bands(&self.signals,self.scope_rate()?)
+    }
+    /// Real mono PCM envelope, after local DSP and before output volume.
+    pub fn waveform(&self)->Option<serde_json::Value>{
+        let rate=self.scope_rate()?;
+        let points=spectrum::waveform(&self.signals)?;
+        Some(serde_json::json!({"sampleRate":rate,"frames":spectrum::WINDOW,"points":points}))
+    }
+    fn scope_rate(&self)->Option<u32>{
         if self.signals.paused.load(Ordering::Acquire) || !self.signals.ready.load(Ordering::Acquire) {
             return None;
         }
@@ -301,7 +310,7 @@ impl Player {
                 return None;
             }
         }
-        spectrum::bands(&self.signals, rate)
+        Some(rate)
     }
     pub fn flush_settings(&self) -> Result<()> {
         self.signals.paused.store(true, Ordering::Release);

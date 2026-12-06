@@ -354,6 +354,7 @@ abstract class LibraryRepository {
   /// Band levels in dBFS (low to high) of what the output is playing right now,
   /// or null when the platform has no real signal to show.
   Future<List<double>?> audioLevels() async => null;
+  Future<Map<String,dynamic>?> audioWaveform() async => null;
   bool get hasAudioLevels => false;
 
   /// The desktop window can switch to the mini player and full screen.

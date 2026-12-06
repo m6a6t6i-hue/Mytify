@@ -152,6 +152,11 @@ class NativeLibraryRepository extends LibraryRepository
   @override
   bool get hasAudioLevels => true;
   @override
+  Future<Map<String,dynamic>?> audioWaveform() async{
+    final v=await _api('/api/player/waveform');
+    return v is Map?Map<String,dynamic>.from(v):null;
+  }
+  @override
   Future<List<double>?> audioLevels() async =>
       levelsFrom(await _api('/api/player/levels'));
   @override

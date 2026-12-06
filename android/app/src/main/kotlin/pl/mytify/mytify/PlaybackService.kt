@@ -48,6 +48,8 @@ class PlaybackService : MediaLibraryService() {
         private set
 
     /** Band levels of what this phone plays now, or null when there is nothing real to show. */
+    fun waveform(): JSONObject? =
+        if (networkTarget != null || airplay != null) null else levels?.waveform()
     fun levelBands(): DoubleArray? =
         if (networkTarget != null || airplay != null) null else levels?.bands()
 
