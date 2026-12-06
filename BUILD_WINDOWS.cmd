@@ -6,15 +6,30 @@ set BOT=true
 set FLUTTER_SUPPRESS_ANALYTICS=true
 set DART_SUPPRESS_ANALYTICS=true
 where flutter >nul 2>&1
-if errorlevel 1 goto tools
+if errorlevel 1 (
+  echo Missing build tool: flutter
+  goto tools
+)
 where cargo >nul 2>&1
-if errorlevel 1 goto tools
+if errorlevel 1 (
+  echo Missing build tool: cargo
+  goto tools
+)
 where rc.exe >nul 2>&1
-if errorlevel 1 goto tools
+if errorlevel 1 (
+  echo Missing build tool: rc.exe
+  goto tools
+)
 where cmake >nul 2>&1
-if errorlevel 1 goto tools
+if errorlevel 1 (
+  echo Missing build tool: cmake
+  goto tools
+)
 where npm >nul 2>&1
-if errorlevel 1 goto tools
+if errorlevel 1 (
+  echo Missing build tool: npm
+  goto tools
+)
 pushd tools\web_bridge
 call npm ci --ignore-scripts
 if errorlevel 1 goto bridgefailed
@@ -48,14 +63,14 @@ copy /Y native\network\build-win\Release\mytify_airplay.dll native\mytify_core\t
 if errorlevel 1 goto failed
 echo Gotowe: native\mytify_core\target\release\mytify.exe
 echo Build MSVC linkuje WebView2 Loader statycznie; potrzebny WebView2 Runtime.
-pause
+if not "%GITHUB_ACTIONS%"=="true" pause
 exit /b 0
 :tools
 echo Potrzebne: Flutter 3.50.1, Rust stable MSVC, CMake 3.31+, Node.js z npm,
 echo Visual Studio Build Tools z C++ i Windows SDK.
 echo Uruchom ten plik z x64 Native Tools Command Prompt for Visual Studio.
 echo Instrukcja: README.md
-pause
+if not "%GITHUB_ACTIONS%"=="true" pause
 exit /b 1
 :bridgefailed
 popd
@@ -64,5 +79,5 @@ goto failed
 popd
 :failed
 echo Budowanie nie powiodlo sie. Zachowaj komunikat bledu.
-pause
+if not "%GITHUB_ACTIONS%"=="true" pause
 exit /b 1

@@ -192,8 +192,11 @@ class PlayerBar extends StatelessWidget {
     child: LayoutBuilder(
       builder: (context, box) {
         final w = box.maxWidth;
-        final side = (w * .28).clamp(180.0, 360.0);
-        final compact = w < 980;
+        final side = (w * .28).clamp(144.0, 360.0);
+        // Reserve actual width for the controls, including the new lyrics button.
+        final rightButtons = (app.canFloat ? 8 : 7) * 36.0;
+        final compact = w < 980 || w - side - rightButtons - 96 < 280;
+        final rightSide = compact ? (app.canFloat ? 5 : 4) * 36.0 : rightButtons + 96;
         final t = app.current;
         return Row(
           children: [
@@ -267,7 +270,7 @@ class PlayerBar extends StatelessWidget {
               ),
             ),
             SizedBox(
-              width: side,
+              width: rightSide,
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [

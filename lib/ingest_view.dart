@@ -558,7 +558,7 @@ class _IngestViewState extends State<IngestView> {
           padding: const EdgeInsets.only(bottom: Sp.xs),
           child: Row(
             children: [
-              Checkbox(value: s.picked[i], onChanged: idle ? (v) => s.pick(i, v ?? false) : null),
+              Checkbox(key: ValueKey('cd-track-pick-$i'), value: s.picked[i], onChanged: idle ? (v) => s.pick(i, v ?? false) : null),
               SizedBox(width: 28, child: Text('${tracks[i]['number'] ?? i + 1}', textAlign: TextAlign.right, style: Ctl.label)),
               const SizedBox(width: Sp.m),
               Expanded(flex: 3, child: TextField(controller: s.cdForm.tracks[i].title, enabled: idle, style: Ctl.fieldText, decoration: Ctl.field())),

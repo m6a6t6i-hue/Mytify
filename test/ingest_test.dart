@@ -234,8 +234,8 @@ void main() {
     await t.enterText(find.byType(TextField).at(1), 'Mój album');
     await t.enterText(find.byType(TextField).at(2), 'Wykonawca');
     await t.enterText(find.byType(TextField).at(3), 'Pierwszy');
-    // Untick the second track (after "Różni wykonawcy" and "select all").
-    await t.tap(find.byType(Checkbox).at(3));
+    // Select by track identity: additional import options must not shift this test.
+    await t.tap(find.byKey(const ValueKey('cd-track-pick-1')));
     await t.pumpAndSettle();
     // Switching tabs keeps the read disc and the form.
     await t.tap(find.text('Winyl / kaseta'));
