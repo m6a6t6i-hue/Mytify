@@ -1,5 +1,17 @@
 // English UI texts keyed by the Polish source text (generated from tools/en_strings.tsv).
 const enStrings = <String, String>{
+  'Statystyki słuchania': 'Listening stats',
+  'Mniej niż minuta': 'Less than a minute',
+  '{0} min': '{0} min',
+  '{0} dni': '{0} days',
+  'Zarejestrowany czas słuchania': 'Recorded listening time',
+  'Aktywność': 'Activity',
+  'Statystyki pojawią się po rozpoczęciu słuchania muzyki.': 'Stats will appear after you start listening.',
+  'Najczęściej słuchani artyści': 'Top artists',
+  'Najczęściej słuchane albumy': 'Top albums',
+  'Najczęściej słuchane utwory': 'Top tracks',
+  'Czas usuniętych utworów: {0}': 'Time listening to removed tracks: {0}',
+  'Dane tylko na tym urządzeniu, z ostatnich 365 dni. Czas jest mierzony od tej wersji, gdy aplikacja odbiera postęp odtwarzania. Starsza historia i odsłuch bez aktywnego interfejsu mogą nie być uwzględnione.': 'Data stays on this device for the last 365 days. Time is measured from this version while playback progress is observed. Older history and listening without an active UI may not be included.',
   'Przygotowywanie playlisty…': 'Preparing playlist…',
   'Nie udało się zaimportować playlisty M3U': 'Could not import M3U playlist',
   'Import M3U / M3U8': 'Import M3U / M3U8',

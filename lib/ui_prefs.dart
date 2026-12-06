@@ -4,13 +4,16 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'library_index.dart';
+import 'listening_stats.dart';
 
 /// View settings and local listening history. Missing storage never blocks the UI.
 class UiPrefs {
   SharedPreferences? _store;
   Map<String, dynamic> _values = {};
   PlayHistory history = PlayHistory();
-  Timer? _saveTimer, _historyTimer;
+  Timer? _saveTimer, _historyTimer, _statsTimer;
+  ListeningStats stats=ListeningStats();
+  bool statsReady=false;
 
   Future<void> load() async {
     try {
@@ -26,6 +29,10 @@ class UiPrefs {
     } catch (_) {
       /* first run, tests or unavailable storage: defaults */
     }
+    try{
+      stats=ListeningStats.fromJson(Map<String,dynamic>.from(jsonDecode(_store?.getString('mytify.stats.v1')??'{}') as Map));
+    }catch(_){/* corrupt stats do not affect library settings or history */}
+    statsReady=true;
   }
 
   T get<T>(String key, T fallback) {
@@ -54,6 +61,15 @@ class UiPrefs {
     });
   }
 
+  void saveStats(){
+    if(!statsReady||_statsTimer!=null)return;
+    _statsTimer=Timer(const Duration(seconds:15),(){
+      _statsTimer=null;
+      stats.prune(DateTime.now());
+      unawaited(_write('mytify.stats.v1',jsonEncode(stats.toJson())));
+    });
+  }
+
   Future<void> _write(String key, String value) async {
     try {
       await _store?.setString(key, value);
@@ -65,6 +81,8 @@ class UiPrefs {
   void dispose() {
     _saveTimer?.cancel();
     _historyTimer?.cancel();
+    _statsTimer?.cancel();
+    if(statsReady)unawaited(_write('mytify.stats.v1',jsonEncode(stats.toJson())));
   }
 
   bool pinned(String id) => list('pins').contains(id);

@@ -247,7 +247,7 @@ class _DesktopShellState extends State<DesktopShell> {
                               ),
                               child: KeyedSubtree(
                                 key: ValueKey(app.navSerial),
-                                child: const {'home', 'library', 'album', 'artist', 'playlist', 'smart-playlist', 'liked', 'recent', 'recent-albums', 'played-albums', 'search'}.contains(route.page)
+                                child: const {'home', 'library', 'album', 'artist', 'playlist', 'smart-playlist', 'listening-stats', 'liked', 'recent', 'recent-albums', 'played-albums', 'search'}.contains(route.page)
                                     ? SmoothWheelScope(child: pageFor(app, route))
                                     : pageFor(app, route),
                               ),
@@ -565,6 +565,7 @@ class Sidebar extends StatelessWidget {
                   _item(Icons.favorite_border_rounded, Icons.favorite_rounded, tr('Polubione'), const Nav('liked')),
                   _item(Icons.schedule_rounded, Icons.schedule_rounded, tr('Ostatnio dodane'), const Nav('recent')),
                   _item(Icons.auto_awesome_outlined, Icons.auto_awesome, tr('Inteligentne playlisty'), const Nav('library','smart'),active:_active('library','smart')||_active('smart-playlist')),
+                  _item(Icons.bar_chart_outlined,Icons.bar_chart_rounded,tr('Statystyki słuchania'),const Nav('listening-stats')),
                   if (app.playlistRepo != null)
                     _label(
                       tr('Playlisty'),

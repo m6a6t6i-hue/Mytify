@@ -15,6 +15,7 @@ import 'test_env.dart' if (dart.library.io) 'test_env_io.dart';
 import 'intro.dart';
 import 'startup_signal.dart';
 import 'library_index.dart';
+import 'listening_stats.dart';
 import 'metadata_ui.dart';
 import 'model.dart';
 import 'player_ui.dart';
@@ -391,7 +392,8 @@ class LibraryScreenState extends State<LibraryScreen> {
   String? _histId;
   int _histMs = 0;
   bool _histCounted = false;
-  DateTime _histStamp = DateTime.now();
+  final _listeningClock=ListeningClock();
+  final _listeningStopwatch=Stopwatch()..start();
 
   Nav get route => desktopMode ? _route : _stacks[tab].last;
   bool get canGoBack => desktopMode ? _back.isNotEmpty : _stacks[tab].length > 1;
@@ -600,6 +602,12 @@ class LibraryScreenState extends State<LibraryScreen> {
     final historyRevision=prefs.history.revision;
     // Stations are not tracks: they do not enter the listening history.
     final id = isRadio(s.currentId) ? null : s.currentId;
+    final active=s.playing && !s.buffering && s.available && !s.completed;
+    final delta=_listeningClock.observe(id,s.position.inMilliseconds,active,_listeningStopwatch.elapsedMilliseconds);
+    if(prefs.statsReady&&id!=null&&delta>0){
+      prefs.stats.record(id,delta,now);
+      prefs.saveStats();
+    }
     if (id != _histId) {
       _histId = id;
       _histMs = 0;
@@ -608,20 +616,19 @@ class LibraryScreenState extends State<LibraryScreen> {
         prefs.history.started(id);
         prefs.saveHistory();
       }
-    } else if (s.playing) {
-      final delta = now.difference(_histStamp).inMilliseconds;
-      if (delta > 0 && delta < 5000) _histMs += delta;
+    } else if (active) {
+      _histMs += delta;
       final total = s.duration.inMilliseconds;
       final needed = math.min(30000, math.max(5000, total ~/ 2));
       if (!_histCounted && id != null && _histMs >= needed) {
         _histCounted = true;
         prefs.history.counted(id);
+        if(prefs.statsReady){prefs.stats.counted(id,now);prefs.saveStats();}
         unawaited(repository.played(id).catchError((Object _) {}));
         if (prefs.history.recent.firstOrNull != id) prefs.history.started(id);
         prefs.saveHistory();
       }
     }
-    _histStamp = now;
     if(historyRevision!=prefs.history.revision && mounted &&
         (route.page=='smart-playlist'||route.page=='library'&&route.arg=='smart')){
       setState(() {});

@@ -27,6 +27,7 @@ import 'player_ui.dart';
 import 'playlists.dart';
 import 'm3u_ui.dart';
 import 'smart_playlists_ui.dart';
+import 'listening_stats_ui.dart';
 import 'track_table.dart';
 import 'widgets.dart';
 import 'l10n.dart';
@@ -48,6 +49,7 @@ Widget pageFor(LibraryScreenState app, Nav nav) {
     'artist' => ArtistPage(app: app, artistKey: nav.arg!),
     'playlist' || 'liked' || 'recent' => CollectionPage(app: app, nav: nav),
     'smart-playlist' => SmartPlaylistPage(app:app,id:nav.arg!),
+    'listening-stats' => ListeningStatsPage(app:app),
     'recent-albums' || 'played-albums' => RecentAlbumsPage(app: app, played: nav.page == 'played-albums'),
     'settings' when nav.arg == 'sources' => SourcesPage(app: app),
     'settings' when nav.arg == 'import' && app.desktopMode && app.canDigitize => IngestView(state: app.ingest),
@@ -73,6 +75,7 @@ String pageTitle(LibraryScreenState app, Nav nav) => switch (nav.page) {
   'artist' => app.index.artistByKey[nav.arg]?.name ?? tr('Artysta'),
   'playlist' => app.playlistById(nav.arg)?.name ?? tr('Playlista'),
   'smart-playlist' => app.smartPlaylists.byId(nav.arg)?.name ?? tr('Inteligentna playlista'),
+  'listening-stats' => tr('Statystyki słuchania'),
   'liked' => tr('Polubione'),
   'recent' || 'recent-albums' => tr('Ostatnio dodane'),
   'played-albums' => tr('Ostatnio słuchane'),
@@ -1066,6 +1069,9 @@ class _LibraryPageState extends State<LibraryPage> {
               ],
             ),
           ),
+          Align(alignment:Alignment.centerLeft,child:TextButton.icon(
+            onPressed:()=>app.go(const Nav('listening-stats')),
+            icon:const Icon(Icons.bar_chart_rounded,size:18),label:Text(tr('Statystyki słuchania')))),
           if(f=='playlists' && app.playlistRepo!=null)
             Align(alignment:Alignment.centerLeft,child:TextButton.icon(
               onPressed:()=>unawaited(importM3u(app,context)),
