@@ -494,10 +494,31 @@ fn handle(app: Arc<App>, mut request: Request) -> Result<()> {
                     crate::network::queue_air(1, pin.into());
                     return Ok(());
                 }
+                if action=="castTrust"{
+                    let id=v["id"].as_str().ok_or_else(||anyhow!("Missing Cast ID"))?;
+                    let pin=v["fingerprint"].as_str().ok_or_else(||anyhow!("Missing Cast fingerprint"))?;
+                    anyhow::ensure!(!app.network.active(),"Disconnect the current receiver before pairing");
+                    return crate::network::trust_cast(id,pin);
+                }
                 if action == "device" {
                     let id = v["id"].as_str().unwrap_or("");
-                    if let Some(t) = crate::network::target(id).filter(|t| t.kind == "dlna") {
+                    if let Some(t) = crate::network::target(id).filter(|t| matches!(t.kind.as_str(),"dlna"|"cast")) {
                         let state = app.network.state(serde_json::to_value(app.player.state())?);
+                        let was_remote=app.network.active();
+                        if t.kind=="cast"{
+                            anyhow::ensure!(!was_remote,"Disconnect the current network receiver before selecting Cast");
+                            // Validate trust and prepare paused first, preserving local playback
+                            // if the new connection fails.
+                            let mut paused=state.clone();paused["playing"]=json!(false);
+                            app.network.select(t,&paused)?;
+                            if let Err(e)=app.player.command(crate::audio::Action::Pause){app.network.deselect();return Err(e);}
+                            if state["playing"]==true&&!state["queueIds"].as_array().is_none_or(|a|a.is_empty()){
+                                if let Err(e)=app.network.command(&json!({"action":"play"})){
+                                    app.network.deselect();let _=app.player.command(crate::audio::Action::Play);return Err(e);
+                                }
+                            }
+                            return Ok(());
+                        }
                         app.player.command(crate::audio::Action::Pause)?;
                         app.network.deselect();
                         return app.network.select(t, &state);

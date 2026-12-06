@@ -141,7 +141,15 @@ class OutputDevices extends ChangeNotifier {
       // A profile transition is explicit. Pause before switching, so no old
       // headphone correction is played through the newly selected device.
       if (eq != null && before.playing) await app.player.command({'action':'pause'});
-      await app.player.selectDevice(id);
+      try {
+        await app.player.selectDevice(id);
+      } catch(e) {
+        if(isPhoneOutput||kindOf(id)!=DeviceKind.cast||!e.toString().contains('CAST_CERT_REQUIRED')) rethrow;
+        final fingerprint=await showDialog<String>(context:app.context,builder:(_)=>const _CastTrustDialog());
+        if(fingerprint==null)return;
+        await app.player.command({'action':'castTrust','id':id,'fingerprint':fingerprint});
+        await app.player.selectDevice(id);
+      }
       if(kindOf(id)==DeviceKind.cast){
         for(var i=0;i<100 && app.player.state.selectedDevice!=id;i++){
           await Future<void>.delayed(const Duration(milliseconds:250));
@@ -539,4 +547,26 @@ class _DeviceTile extends StatelessWidget {
       ),
     );
   }
+}
+
+class _CastTrustDialog extends StatefulWidget {
+  const _CastTrustDialog();
+  @override
+  State<_CastTrustDialog> createState()=>_CastTrustDialogState();
+}
+class _CastTrustDialogState extends State<_CastTrustDialog>{
+  final controller=TextEditingController();
+  bool get valid=>RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(controller.text.trim().replaceAll(':',''));
+  @override
+  void dispose(){controller.dispose();super.dispose();}
+  @override
+  Widget build(BuildContext context)=>AlertDialog(
+    title:const Text('Google Cast · experimental'),
+    content:Column(mainAxisSize:MainAxisSize.min,children:[
+      Text(tr('Podaj niezależnie zweryfikowany odcisk SHA-256 certyfikatu odbiornika. Nie akceptujemy automatycznie certyfikatów znalezionych w sieci.')),
+      TextField(controller:controller,decoration:const InputDecoration(labelText:'SHA-256'),onChanged:(_)=>setState((){}))
+    ]),
+    actions:[TextButton(onPressed:()=>Navigator.pop(context),child:Text(tr('Anuluj'))),
+      FilledButton(onPressed:valid?()=>Navigator.pop(context,controller.text.trim()):null,child:Text(tr('Połącz')))]
+  );
 }

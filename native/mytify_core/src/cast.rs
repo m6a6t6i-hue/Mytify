@@ -9,7 +9,7 @@ use rustls::{ClientConfig,ClientConnection,StreamOwned,SignatureScheme,Digitally
 use rustls::client::danger::{ServerCertVerifier,ServerCertVerified,HandshakeSignatureValid};
 use rustls::pki_types::{CertificateDer,ServerName,UnixTime};
 
-const MAX_FRAME:usize=256*1024;
+const MAX_FRAME:usize=64*1024;
 const CONNECTION:&str="urn:x-cast:com.google.cast.tp.connection";
 const HEARTBEAT:&str="urn:x-cast:com.google.cast.tp.heartbeat";
 const RECEIVER:&str="urn:x-cast:com.google.cast.receiver";
@@ -151,6 +151,14 @@ impl Channel{
         }
         bail!("Cast response limit")
     }
+    pub fn set_volume(&mut self,level:f64)->Result<Value>{
+        ensure!(level.is_finite()&&(0.0..=1.0).contains(&level),"Invalid Cast volume");
+        self.request("receiver-0",RECEIVER,json!({"type":"SET_VOLUME","volume":{"level":level}}))
+    }
+    pub fn close_app(&mut self,app:&AppSession)->Result<()>{
+        self.request("receiver-0",RECEIVER,json!({"type":"STOP","sessionId":app.session}))?;
+        Ok(())
+    }
     pub fn receiver_status(&mut self)->Result<Value>{self.request("receiver-0",RECEIVER,json!({"type":"GET_STATUS"}))}
     pub fn launch(&mut self)->Result<AppSession>{
         let v=self.request("receiver-0",RECEIVER,json!({"type":"LAUNCH","appId":APP}))?;
@@ -188,4 +196,60 @@ mod tests{
         let mut b=encode("s","r",MEDIA,&json!({"type":"GET_STATUS"})).unwrap();b.extend_from_slice(&[8,0]);assert!(decode(&b).is_err());
         assert!(decode(&vec![0;MAX_FRAME+1]).is_err());
     }
+}
+
+pub fn parse_pin(value:&str)->Result<[u8;32]>{
+    let s=value.trim().replace(':',"");
+    ensure!(s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit()),"Invalid Cast SHA-256 fingerprint");
+    let mut pin=[0u8;32];for(i,b)in pin.iter_mut().enumerate(){*b=u8::from_str_radix(&s[i*2..i*2+2],16)?;}Ok(pin)
+}
+/// The trust pin must come from an independently verified device certificate.
+/// Verify proof of possession before saving; do not launch anything at pairing time.
+pub fn trust(receiver:&Receiver,value:&str)->Result<()>{
+    let pin=parse_pin(value)?;
+    let mut channel=Channel::connect(receiver,pin)?;
+    channel.receiver_status()?;
+    crate::secrets::store(&format!("cast-cert:{}",receiver.id),"", &crate::catalog::hex(pin))
+}
+pub struct Link{channel:Channel,app:AppSession,media:Option<u64>}
+#[derive(Debug,Default)]
+pub struct Status{pub playing:bool,pub buffering:bool,pub finished:bool,pub position_ms:Option<u64>,pub volume:Option<f64>}
+impl Link{
+    pub fn open(receiver:&Receiver)->Result<Self>{
+        let pin=crate::secrets::load(&format!("cast-cert:{}",receiver.id))?.ok_or_else(||anyhow!("CAST_CERT_REQUIRED"))?;
+        let mut channel=Channel::connect(receiver,parse_pin(&pin)?)?;
+        let app=channel.launch()?;
+        Ok(Self{channel,app,media:None})
+    }
+    fn observe(&mut self,v:&Value)->Result<Status>{
+        ensure!(v["type"]=="MEDIA_STATUS","Unexpected Cast media response");
+        let Some(row)=v["status"].as_array().and_then(|a|a.first())else{return Ok(Status::default());};
+        let id=row["mediaSessionId"].as_u64().ok_or_else(||anyhow!("Missing Cast media session"))?;
+        if let Some(expected)=self.media{ensure!(expected==id,"Cast session taken over");}
+        self.media=Some(id);
+        let state=row["playerState"].as_str().unwrap_or("");
+        ensure!(!matches!(row["idleReason"].as_str(),Some("ERROR"|"INTERRUPTED")),"Cast playback interrupted");
+        Ok(Status{playing:state=="PLAYING",buffering:state=="BUFFERING",finished:state=="IDLE"&&row["idleReason"]=="FINISHED",
+            position_ms:row["currentTime"].as_f64().filter(|v|v.is_finite()&&*v>=0.0&&*v<=864000.0).map(|v|(v*1000.0)as u64),volume:None})
+    }
+    pub fn load(&mut self,url:&str,mime:&str,title:&str,artist:&str,album:&str,pos:u64,play:bool)->Result<Status>{
+        self.media=None;
+        let v=self.channel.load(&self.app,url,mime,title,artist,album,pos,play)?;
+        let s=self.observe(&v)?;ensure!(self.media.is_some(),"Cast load not confirmed");Ok(s)
+    }
+    pub fn command(&mut self,action:&str,pos:Option<u64>)->Result<()>{
+        if action=="STOP"&&self.media.is_none(){return Ok(());}
+        let media=self.media.ok_or_else(||anyhow!("No Cast media session"))?;
+        let v=self.channel.media_command(&self.app,media,action,pos)?;
+        if action=="STOP"{self.media=None;}else{self.observe(&v)?;}Ok(())
+    }
+    pub fn poll(&mut self)->Result<Status>{
+        let v=self.channel.media_status(&self.app)?;
+        let mut s=self.observe(&v)?;
+        let r=self.channel.receiver_status()?;
+        s.volume=r["status"]["volume"]["level"].as_f64().filter(|v|v.is_finite()&&(0.0..=1.0).contains(v)).map(|v|v*100.0);
+        Ok(s)
+    }
+    pub fn volume(&mut self,value:f64)->Result<()>{self.channel.set_volume(value/100.0)?;Ok(())}
+    pub fn close(&mut self){let _=self.command("STOP",None);let _=self.channel.close_app(&self.app);}
 }
