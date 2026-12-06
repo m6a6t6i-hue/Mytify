@@ -182,13 +182,11 @@ fn run(endpoint: &str, format: Format, mut renderer: Renderer, stop: &AtomicBool
                     let direct = renderer.render_exclusive(samples);
                     let ptr = render.GetBuffer(count)?;
                     let out = std::slice::from_raw_parts_mut(ptr, samples.len() * bytes);
-                    for (dst, sample) in out.chunks_exact_mut(bytes).zip(samples.iter()) {
-                        let value = pcm::quantize(*sample, u32::from(format.bits),
-                            if format.bits == 16 && !(direct && pcm::exactly_representable(*sample, 16)) { Some(&mut dither) } else { None });
-                        let packed = (value << (format.container - format.bits)).to_le_bytes();
-                        dst.copy_from_slice(&packed[..bytes]);
-                    }
+                    let exact=pcm::pack_exclusive(samples,out,u32::from(format.bits),u32::from(format.container),direct,&mut dither);
                     render.ReleaseBuffer(count, 0)?;
+                    if renderer.signals.epoch.load(Ordering::Acquire)==epoch {
+                        renderer.signals.direct_pcm_exact.store(exact,Ordering::Release);
+                    }
                 }
                 thread::sleep(Duration::from_millis(5));
             }

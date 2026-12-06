@@ -48,6 +48,7 @@ pub struct Signals {
     pub device_failed: AtomicBool,
     /// True only after an exclusive callback emitted frames with unity gain and no EQ.
     pub direct_pcm: AtomicBool,
+    pub direct_pcm_exact: AtomicBool,
     pub replay_gain_mode: AtomicU32,
     /// Epoch-tagged render boundary and hardware acknowledgement; 0 means none.
     pub drain_requested: AtomicU64,
@@ -72,6 +73,7 @@ impl Signals {
             rendered_frames: AtomicU64::new(0),
             device_failed: AtomicBool::new(false),
             direct_pcm: AtomicBool::new(false),
+            direct_pcm_exact: AtomicBool::new(false),
             replay_gain_mode: AtomicU32::new(0),
             drain_requested: AtomicU64::new(0),
             drained: AtomicU64::new(0),
@@ -180,6 +182,7 @@ impl Renderer {
     /// Returns true only for an exclusive block rendered without gain, EQ or clipping.
     /// Never changes the user's requested volume to make the direct path possible.
     pub fn render_exclusive(&mut self, output: &mut [f64]) -> bool {
+        self.signals.direct_pcm_exact.store(false,Ordering::Release);
         self.render_inner(output, 2, true, |v| v)
     }
 

@@ -43,6 +43,24 @@ pub(super) fn exactly_representable(sample: f64, bits: u32) -> bool {
     scaled >= -scale && scaled < scale && scaled.fract() == 0.0
 }
 
+/// Pack the actual WASAPI output block and report whether every sample was
+/// representable at the negotiated valid bit depth. Not hardware verification.
+#[cfg(any(windows,test))]
+pub(super) fn pack_exclusive(samples:&[f64],out:&mut [u8],bits:u32,container:u32,direct:bool,dither:&mut Tpdf)->bool{
+    debug_assert!((16..=32).contains(&bits) && matches!(container,16|24|32) && bits<=container);
+    let bytes=(container/8) as usize;
+    debug_assert_eq!(out.len(),samples.len()*bytes);
+    let mut exact=direct && !samples.is_empty();
+    for (dst,&sample) in out.chunks_exact_mut(bytes).zip(samples){
+        let representable=direct && exactly_representable(sample,bits);
+        exact &= representable;
+        let value=quantize(sample,bits,if bits==16 && !representable {Some(&mut *dither)}else{None});
+        let packed=(value << (container-bits)).to_le_bytes();
+        dst.copy_from_slice(&packed[..bytes]);
+    }
+    exact
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,6 +108,28 @@ mod tests {
         assert!(!exactly_representable(1.0 / 8388608.0, 16));
         assert!(exactly_representable(1.0 / 8388608.0, 24));
         assert!(!exactly_representable(f64::NAN, 24));
+    }
+
+    #[test]
+    fn exclusive_packing_reports_real_precision(){
+        let mut d=Tpdf::new(1);
+        let x=[i32::MIN+1,i32::MAX,-1,1];
+        let samples=x.map(|v|v as f64/2147483648.0);
+        let mut out=[0u8;16];
+        assert!(pack_exclusive(&samples,&mut out,32,32,true,&mut d));
+        for (b,v) in out.chunks_exact(4).zip(x){assert_eq!(b,&v.to_le_bytes());}
+        assert!(!pack_exclusive(&samples,&mut out,24,32,true,&mut d));
+        assert!(out.chunks_exact(4).all(|b|b[0]==0));
+        let pcm24=[-1.0,1.0/8388608.0];
+        let mut packed=[0u8;6];
+        assert!(pack_exclusive(&pcm24,&mut packed,24,24,true,&mut d));
+        assert_eq!(packed,[0,0,128,1,0,0]);
+        let mut pcm16=[0u8;4];
+        assert!(pack_exclusive(&[-1.0,32767.0/32768.0],&mut pcm16,16,16,true,&mut d));
+        assert_eq!(pcm16,[0,128,255,127]);
+        assert!(!pack_exclusive(&[0.0,0.0],&mut pcm16,16,16,false,&mut d));
+        assert_eq!(pcm16,[0;4]);
+        assert!(!pack_exclusive(&[1.0,f64::NAN],&mut pcm16,16,16,true,&mut d));
     }
 
     #[test]

@@ -372,6 +372,10 @@ class _AudioSettingsViewState extends State<AudioSettingsView> {
           ],
           if (s.selectedDevice.startsWith('exclusive:')) ...[
             InfoRow(tr('Przetwarzanie PCM'), s.directPcm ? tr('Bez DSP i regulacji głośności') : tr('Bypass nieaktywny')),
+            if (s.directPcm && s.directPcmExact)
+              InfoRow(tr('Pakowanie próbek'), tr('Dokładne w ostatnim buforze')),
+            if (s.directPcm && !s.directPcmExact)
+              InfoRow(tr('Pakowanie próbek'), tr('Dokładność ostatniego bufora niepotwierdzona')),
             InfoRow(tr('Bit-perfect'), tr('Niezweryfikowane sprzętowo')),
           ],
           if (android && kind == DeviceKind.local && srcRate > 0)

@@ -24,7 +24,7 @@ class AudioSnapshot {
 
   /// {enabled, gains[10]} when this platform has the equalizer.
   final Map<String, dynamic>? equalizer;
-  final bool directPcm;
+  final bool directPcm, directPcmExact;
   final String? replayGain;
   final int? crossfeed;
   final bool? loudnessBusy;
@@ -62,6 +62,7 @@ class AudioSnapshot {
     this.output,
     this.equalizer,
     this.directPcm = false,
+    this.directPcmExact = false,
     this.replayGain,
     this.crossfeed,
     this.loudnessBusy,
@@ -97,6 +98,7 @@ class AudioSnapshot {
     output: j['output'] as Map<String, dynamic>?,
     equalizer: j['equalizer'] as Map<String, dynamic>?,
     directPcm: j['directPcm'] == true,
+    directPcmExact: j['directPcmExact'] == true,
     replayGain: j['replayGain'] as String?,
     crossfeed: (j['crossfeed'] as num?)?.toInt(),
     loudnessBusy: j['loudnessBusy'] as bool?,
