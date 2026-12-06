@@ -183,6 +183,108 @@ internal fun preparePlex(context:android.content.Context,catalog:Catalog,existin
     val client=provisional.client(token,id)
     val identity=client.identity()
     require(old==null||old.machine==identity){"Plex server identity changed"}
+    require(config.optString("domain").let{it.isEmpty()||it==identity}){"Plex server identity changed"}
     client.sections()
     return PlexPrepared(provisional.copy(machine=identity),token,id)
+}
+
+/** One short-lived login session; account and server tokens never cross the Flutter bridge. */
+internal object PlexCloud{
+    private data class Server(val id:String,val name:String,val token:String,val urls:List<String>)
+    private data class Session(val key:String,val device:String,val pin:String,val code:String,var expires:Long,
+        var lastPoll:Long=0,var servers:List<Server>?=null)
+    private var active:Session?=null
+    private val valid=Regex("[A-Za-z0-9_.-]{1,8192}")
+    private val client=OkHttpClient.Builder().connectTimeout(8,TimeUnit.SECONDS).callTimeout(20,TimeUnit.SECONDS)
+        .followRedirects(false).followSslRedirects(false).build()
+    private fun now()=android.os.SystemClock.elapsedRealtime()
+    private fun call(host:String,path:String,device:String,token:String?=null,post:Boolean=false):String{
+        val b=Request.Builder().url("https://"+host+path).header("Accept","application/json")
+            .header("X-Plex-Product","Mytify").header("X-Plex-Platform","Android").header("X-Plex-Client-Identifier",device)
+        if(token!=null)b.header("X-Plex-Token",token)
+        if(post)b.post(okhttp3.FormBody.Builder().build())
+        val response=try{client.newCall(b.build()).execute()}catch(_:java.io.IOException){error("Plex account connection failed")}
+        return response.use{
+            require(it.isSuccessful){"Plex account HTTP "+it.code}
+            val input=it.body?.byteStream()?:error("Empty Plex account response")
+            val out=java.io.ByteArrayOutputStream()
+            val buffer=ByteArray(16384)
+            while(true){val n=input.read(buffer);if(n<0)break;require(n>0&&out.size()+n<=4*1024*1024){"Invalid Plex response"};out.write(buffer,0,n)}
+            String(out.toByteArray(),Charsets.UTF_8)
+        }
+    }
+    private fun servers(text:String):List<Server>{
+        val rows=org.json.JSONArray(text)
+        require(rows.length()<=1000)
+        val out=mutableListOf<Server>()
+        for(i in 0 until rows.length()){
+            val row=rows.getJSONObject(i)
+            if("server" !in row.optString("provides").split(',').map{it.trim()})continue
+            val id=row.optString("clientIdentifier")
+            val token=row.optString("accessToken").takeUnless{row.isNull("accessToken")}.orEmpty()
+            if(!Regex("[A-Za-z0-9_.-]{1,128}").matches(id)||!valid.matches(token)||out.any{it.id==id})continue
+            val connections=row.optJSONArray("connections")?:continue
+            val candidates=(0 until minOf(32,connections.length())).mapNotNull{j->
+                val c=connections.optJSONObject(j)?:return@mapNotNull null
+                if(c.optBoolean("relay"))return@mapNotNull null
+                val u=runCatching{PlexSettings.address(c.optString("uri"))}.getOrNull()?:return@mapNotNull null
+                (!c.optBoolean("local")) to u
+            }.sortedBy{if(it.first)1 else 0}.map{it.second}.distinct().take(4)
+            if(candidates.isNotEmpty())out.add(Server(id,row.optString("name").take(80),token,candidates))
+        }
+        return out
+    }
+    @Synchronized fun action(context:android.content.Context,catalog:Catalog,args:JSONObject):JSONObject{
+        if(active?.let{now()>=it.expires}==true)active=null
+        val action=args.optString("action")
+        if(action=="start"){
+            active=null
+            val key="mytify-plex-cloud-device-v1"
+            val device=Secrets.load(context,key)?:java.util.UUID.randomUUID().toString().also{Secrets.store(context,key,it)}
+            val p=JSONObject(call("plex.tv","/api/v2/pins?strong=true",device,post=true))
+            val pin=p.optString("id");val code=p.optString("code")
+            require(Regex("[0-9]{1,20}").matches(pin)&&Regex("[A-Za-z0-9_.-]{1,128}").matches(code)){"Invalid Plex PIN"}
+            val seconds=p.optLong("expiresIn",300).coerceIn(1,600)
+            val session=java.util.UUID.randomUUID().toString()
+            val query="clientID="+android.net.Uri.encode(device)+"&code="+android.net.Uri.encode(code)+"&context%5Bdevice%5D%5Bproduct%5D=Mytify"
+            active=Session(session,device,pin,code,now()+seconds*1000)
+            return obj("session" to session,"url" to "https://app.plex.tv/auth#?$query","expiresIn" to seconds)
+        }
+        val key=args.optString("session")
+        if(action=="cancel"){
+            if(active?.key==key)active=null
+            return obj("ok" to true)
+        }
+        val s=active?.takeIf{it.key==key}?:error("Plex sign-in expired")
+        if(action=="poll"){
+            if(s.servers==null){
+                if(now()-s.lastPoll<1000)return obj("pending" to true)
+                s.lastPoll=now()
+                val p=JSONObject(call("plex.tv","/api/v2/pins/"+s.pin,s.device))
+                require(p.optString("id")==s.pin&&p.optString("code")==s.code){"Unexpected Plex PIN"}
+                val token=p.optString("authToken").takeUnless{p.isNull("authToken")}.orEmpty()
+                if(token.isEmpty())return obj("pending" to true)
+                require(valid.matches(token)){"Unsupported Plex token"}
+                s.servers=servers(call("clients.plex.tv","/api/v2/resources?includeHttps=1&includeRelay=0&includeIPv6=1",s.device,token))
+                s.expires=now()+300000
+            }
+            return obj("pending" to false,"servers" to org.json.JSONArray(s.servers!!.map{obj("id" to it.id,"name" to it.name)}))
+        }
+        if(action=="connect"){
+            val server=s.servers?.firstOrNull{it.id==args.optString("server")}?:error("Select a Plex server")
+            for(url in server.urls){
+                val config=obj("protocol" to "plex","name" to server.name,"url" to url,"domain" to server.id,"password" to server.token)
+                val ready=runCatching{
+                    val p=preparePlex(context,catalog,null,config)
+                    p.settings.client(p.token,p.id).sections().isNotEmpty()
+                }.getOrDefault(false)
+                if(!ready)continue
+                val id=catalog.saveNetwork(null,config)
+                active=null
+                return obj("id" to id)
+            }
+            error("No reachable HTTPS Plex music library")
+        }
+        error("Unknown Plex sign-in operation")
+    }
 }

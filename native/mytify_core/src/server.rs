@@ -888,6 +888,15 @@ fn handle(app: Arc<App>, mut request: Request) -> Result<()> {
                 };
             }
         }
+        if path == "/api/sources/plex-auth" && method == Method::Post {
+            let args=read_json(&mut request)?;
+            if args["action"].as_str()==Some("connect")&&app.busy.load(Ordering::Acquire){
+                return send_error(request,409,"Zaczekaj na zakończenie skanowania.");
+            }
+            return match crate::plex::cloud_action(&app.catalog,&args){
+                Ok(v)=>send_json(request,200,v),Err(e)=>send_error(request,400,e)
+            };
+        }
         if path == "/api/sources/probe" && method == Method::Post {
             // Before playing from a NAS: reach the shares now instead of waiting for the background check.
             app.catalog.probe_network_sources()?;

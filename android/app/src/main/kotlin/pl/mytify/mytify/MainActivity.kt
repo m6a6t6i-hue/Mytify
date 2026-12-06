@@ -365,6 +365,13 @@ class MainActivity : FlutterActivity() {
                         NetworkSources.probe(applicationContext)
                         obj("ok" to true)
                     }
+                "plexAuth" -> {
+                    val args=JSONObject(call.arguments as String)
+                    background(r,sourceWorker){
+                        if(args.optString("action")=="connect")check(!scanBusy()){"Zaczekaj na zakończenie skanowania."}
+                        PlexCloud.action(applicationContext,catalog,args).also{if(args.optString("action")=="connect")changed()}
+                    }
+                }
                 "testSource", "browseSource", "saveSource" -> {
                     val args = JSONObject(call.arguments as String)
                     // A new source comes with "id": null, which optString turns into the text "null".

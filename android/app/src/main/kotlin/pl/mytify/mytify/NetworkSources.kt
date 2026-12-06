@@ -13,7 +13,7 @@ import org.json.JSONObject
  */
 object NetworkSources {
     /** Only protocols that really work in this build. The UI offers nothing else. */
-    val protocols = listOf("smb", "webdav", "subsonic", "jellyfin")
+    val protocols = listOf("smb", "webdav", "subsonic", "jellyfin", "plex")
 
     @Volatile internal var shared: Catalog? = null
 

@@ -8,6 +8,7 @@ import 'design.dart';
 import 'main.dart';
 import 'model.dart';
 import 'l10n.dart';
+import 'links.dart';
 
 /// Readable text of a failed operation: no class names or stack traces.
 String readableError(Object e) {
@@ -30,6 +31,7 @@ extension on String {
 List<({String protocol, String label, IconData icon})> networkKinds(List<String> protocols) => [
   if (protocols.contains('smb')) (protocol: 'smb', label: tr('Folder sieciowy SMB'), icon: Icons.lan_outlined),
   if (protocols.contains('webdav')) (protocol: 'webdav', label: tr('WebDAV (HTTPS)'), icon: Icons.cloud_outlined),
+  if (protocols.contains('plex')) (protocol:'plex',label:'Plex',icon:Icons.dns_outlined),
   if (protocols.contains('jellyfin'))
     (protocol:'jellyfin',label:'Jellyfin',icon:Icons.dns_outlined),
   if (protocols.contains('subsonic'))
@@ -38,7 +40,7 @@ List<({String protocol, String label, IconData icon})> networkKinds(List<String>
 
 Future<void> showNetworkSourceForm(LibraryScreenState app, {LibrarySource? source, String protocol = 'smb'}) async {
   final context = app.context;
-  final form = NetworkSourceForm(app: app, source: source, protocol: source?.protocol ?? protocol);
+  final Widget form = source == null && protocol == 'plex' ? _PlexLoginForm(app: app) : NetworkSourceForm(app: app, source: source, protocol: source?.protocol ?? protocol);
   if (app.desktopMode) {
     await showDialog<void>(
       context: context,
@@ -87,11 +89,12 @@ class _NetworkSourceFormState extends State<NetworkSourceForm> {
 
   LibraryScreenState get app => widget.app;
   bool get jellyfin=>widget.protocol=='jellyfin';
-  bool get server => widget.protocol == 'subsonic'||jellyfin;
+  bool get plex=>widget.protocol=='plex';
+  bool get server => widget.protocol == 'subsonic'||jellyfin||plex;
   bool get dav => widget.protocol == 'webdav' || server;
 
   /// Conversion is offered only where a mobile network exists, and is off by default.
-  bool get mobileQuality => server && !jellyfin && !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  bool get mobileQuality => server && !jellyfin && !plex && !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
   String qualityWifi = 'original', qualityMobile = 'original';
   String? get id => widget.source?.id;
 
@@ -111,7 +114,7 @@ class _NetworkSourceFormState extends State<NetworkSourceForm> {
             share.text = s['share'] as String? ?? '';
             folder.text = s['folder'] as String? ?? '';
             user.text = jellyfin?'':(s['user'] as String? ?? '');
-            domain.text = jellyfin?'':(s['domain'] as String? ?? '');
+            domain.text = jellyfin||plex?'':(s['domain'] as String? ?? '');
             more = domain.text.isNotEmpty;
             qualityWifi = s['qualityWifi'] as String? ?? 'original';
             qualityMobile = s['qualityMobile'] as String? ?? 'original';
@@ -237,7 +240,7 @@ class _NetworkSourceFormState extends State<NetworkSourceForm> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            jellyfin ? 'Jellyfin' : server
+            plex ? 'Plex' : jellyfin ? 'Jellyfin' : server
                 ? (editing ? tr('Edytuj serwer muzyczny') : tr('Serwer muzyczny'))
                 : dav
                 ? (editing ? tr('Edytuj WebDAV') : tr('WebDAV'))
@@ -246,7 +249,7 @@ class _NetworkSourceFormState extends State<NetworkSourceForm> {
           ),
           const SizedBox(height: 4),
           Text(
-            jellyfin ? tr('Zaloguj się na swoje konto Jellyfin przez HTTPS.') : server
+            plex ? tr('Połączono z kontem Plex. Aby zmienić konto, dodaj nowe źródło.') : jellyfin ? tr('Zaloguj się na swoje konto Jellyfin przez HTTPS.') : server
                 ? tr('OpenSubsonic, np. Navidrome.')
                 : dav
                 ? tr('Folder przez HTTPS, np. NAS z WebDAV.')
@@ -257,7 +260,8 @@ class _NetworkSourceFormState extends State<NetworkSourceForm> {
           if (loading)
             const Padding(padding: EdgeInsets.all(Sp.xl), child: Center(child: CircularProgressIndicator()))
           else ...[
-            if (dav)
+            if (plex) ...[Text(url.text, style: Txt.meta), const SizedBox(height: Sp.m)]
+            else if (dav)
               field(
                 url,
                 tr('Adres serwera'),
@@ -275,8 +279,8 @@ class _NetworkSourceFormState extends State<NetworkSourceForm> {
               hint: tr('cały udział'),
               suffix: IconButton(tooltip: tr('Wybierz folder'), icon: const Icon(Icons.folder_open_outlined), onPressed: busy ? null : pickFolder),
             ),
-            field(user, jellyfin&&editing?tr('Login (opcjonalne ponowne logowanie)'):tr('Użytkownik')),
-            field(
+            if (!plex) field(user, jellyfin&&editing?tr('Login (opcjonalne ponowne logowanie)'):tr('Użytkownik')),
+            if (!plex) field(
               password,
               editing && hasPassword ? tr('Hasło (bez zmian)') : tr('Hasło'),
               secret: true,
@@ -290,12 +294,12 @@ class _NetworkSourceFormState extends State<NetworkSourceForm> {
               quality(tr('Jakość przez Wi-Fi'), qualityWifi, (v) => setState(() => qualityWifi = v)),
               quality(tr('Jakość w sieci komórkowej'), qualityMobile, (v) => setState(() => qualityMobile = v)),
             ],
-            if (server && !jellyfin && url.text.trim().startsWith('http://'))
+            if (server && !jellyfin && !plex && url.text.trim().startsWith('http://'))
               Padding(
                 padding: EdgeInsets.only(bottom: Sp.m),
                 child: Text(tr('Połączenie bez HTTPS nie jest szyfrowane. Używaj go tylko w sieci domowej.'), style: Txt.meta),
               ),
-            if (more) ...[
+            if (more || plex) ...[
               if (!dav) field(domain, tr('Domena (jeśli wymagana)')),
               field(name, tr('Nazwa w bibliotece'), hint: tr('domyślnie nazwa folderu')),
             ] else
@@ -415,4 +419,114 @@ class _FolderPickerState extends State<_FolderPicker> {
       ],
     );
   }
+}
+
+class _PlexLoginForm extends StatefulWidget {
+  final LibraryScreenState app;
+  const _PlexLoginForm({required this.app});
+  @override
+  State<_PlexLoginForm> createState()=>_PlexLoginFormState();
+}
+class _PlexLoginFormState extends State<_PlexLoginForm> {
+  String? session, loginUrl;
+  List<Map<String,dynamic>>? servers;
+  bool busy=false, waiting=false, connecting=false;
+  String? error;
+  int generation=0;
+  Future<Map<String,dynamic>> call(String action,{String? server})=>widget.app.repository.plexAuth({
+    'action':action,if(session!=null)'session':session,if(server!=null)'server':server,
+  });
+  @override
+  void dispose(){
+    generation++;
+    final key=session;
+    if(key!=null)unawaited(widget.app.repository.plexAuth({'action':'cancel','session':key}).then<void>((_){}).catchError((Object _){}));
+    super.dispose();
+  }
+  Future<void> start() async {
+    final run=++generation;
+    setState((){busy=true;waiting=false;error=null;servers=null;loginUrl=null;session=null;});
+    try{
+      final r=await call('start');
+      final key=r['session'] as String;
+      if(!mounted||generation!=run){
+        unawaited(widget.app.repository.plexAuth({'action':'cancel','session':key}).then<void>((_){}).catchError((Object _){}));
+        return;
+      }
+      final link=r['url'] as String;
+      final uri=Uri.parse(link);
+      if(uri.scheme!='https'||uri.host!='app.plex.tv'||uri.path!='/auth')throw StateError('Invalid Plex login URL');
+      setState((){session=key;loginUrl=link;busy=false;});
+    }catch(e){if(mounted&&generation==run)setState((){busy=false;error=readableError(e);});}
+  }
+  Future<void> authorize() async{
+    final link=loginUrl;
+    if(link==null)return;
+    final run=++generation;
+    setState((){waiting=true;error=null;});
+    try{
+      await openLink(link,browser:true);
+      while(mounted&&generation==run){
+        await Future<void>.delayed(const Duration(seconds:2));
+        if(!mounted||generation!=run)return;
+        final r=await call('poll');
+        if(!mounted||generation!=run)return;
+        if(r['pending']==true)continue;
+        setState((){
+          servers=[for(final v in r['servers'] as List) Map<String,dynamic>.from(v as Map)];
+          waiting=false;
+        });
+        return;
+      }
+    }catch(e){if(mounted&&generation==run)setState((){waiting=false;error=readableError(e);});}
+  }
+  Future<void> connect(String server) async{
+    setState((){connecting=true;error=null;});
+    try{
+      final r=await call('connect',server:server);
+      final saved=r['id'] as String;
+      if(!mounted)return;
+      session=null;
+      final app=widget.app;
+      Navigator.of(context).pop();
+      await app.loadLibrary();
+      unawaited(app.scanSources(saved));
+    }catch(e){if(mounted)setState((){connecting=false;error=readableError(e);});}
+  }
+  @override
+  Widget build(BuildContext context)=>SingleChildScrollView(
+    padding:EdgeInsets.fromLTRB(Sp.xl,Sp.l,Sp.xl,Sp.xl+MediaQuery.viewPaddingOf(context).bottom),
+    child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      Text('Plex',style:Txt.title),
+      const SizedBox(height:Sp.s),
+      Text(tr('Wybierz bibliotekę muzyczną ze swojego konta Plex.'),style:Txt.sub),
+      const SizedBox(height:Sp.l),
+      if(busy||connecting||waiting) ...[
+        const LinearProgressIndicator(),
+        const SizedBox(height:Sp.m),
+        Text(tr(waiting?'Czekam na autoryzację w Plex…':connecting?'Sprawdzam połączenie z serwerem…':'Łączenie…'),style:Txt.meta),
+      ],
+      if(servers!=null) ...[
+        Text(tr('Wybierz serwer'),style:Txt.sub),
+        if(servers!.isEmpty) Padding(padding:const EdgeInsets.symmetric(vertical:Sp.m),child:Text(tr('Nie znaleziono serwerów Plex z połączeniem HTTPS.'))),
+        for(final server in servers!) ListTile(
+          leading:const Icon(Icons.dns_outlined),
+          title:Text((server['name'] as String).ifEmptyThen('Plex')),
+          trailing:const Icon(Icons.chevron_right),
+          enabled:!connecting,
+          onTap:connecting?null:()=>connect(server['id'] as String),
+        ),
+      ] else if(loginUrl!=null&&!waiting)
+        FilledButton(onPressed:busy?null:authorize,child:Text(tr('Otwórz logowanie Plex')))
+      else if(!waiting)
+        FilledButton(onPressed:busy?null:start,child:Text(tr('Połącz konto Plex'))),
+      if(error!=null) Padding(padding:const EdgeInsets.only(top:Sp.m),child:Text(error!,style:Txt.meta.copyWith(color:dangerText))),
+      const SizedBox(height:Sp.m),
+      Wrap(alignment:WrapAlignment.end,spacing:Sp.s,children:[
+        if(!busy&&!connecting&&(loginUrl!=null||error!=null))
+          TextButton(onPressed:start,child:Text(tr('Zacznij od nowa'))),
+        TextButton(onPressed:connecting?null:()=>Navigator.of(context).pop(),child:Text(tr('Anuluj'))),
+      ]),
+    ]),
+  );
 }

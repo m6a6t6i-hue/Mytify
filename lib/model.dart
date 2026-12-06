@@ -380,6 +380,7 @@ abstract class LibraryRepository {
 
   /// Network protocols that really work here ("smb" ...). Empty means local music only.
   Future<List<String>> networkProtocols() async => const [];
+  Future<Map<String,dynamic>> plexAuth(Map<String,dynamic> args) async => throw UnsupportedError("Plex");
 
   /// Logs in and lists the chosen folder; nothing is saved. Throws a readable message.
   /// Music servers have no folders and describe themselves in [message].

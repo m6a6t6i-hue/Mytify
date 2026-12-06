@@ -82,6 +82,8 @@ class NativeLibraryRepository extends LibraryRepository
     final value=await _api('/api/lyrics/lookup',method:'POST',body:{'title':track.title,'artist':track.artist,'album':track.album,'durationMs':track.durationMs});
     return value is Map?Map<String,dynamic>.from(value):null;
   }
+  @override
+  Future<Map<String,dynamic>> plexAuth(Map<String,dynamic> args) async => Map<String,dynamic>.from(await _api('/api/sources/plex-auth',method:'POST',body:args) as Map);
   final HttpClient _client = HttpClient();
   final String? executablePath, dataDirectory;
   Process? _process;

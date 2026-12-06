@@ -24,6 +24,8 @@ class AndroidLibraryRepository extends LibraryRepository
         CompactAudioRepository, IncrementalLibraryRepository {
   @override
   Future<void> probeSources() async => _call('probeSources');
+  @override
+  Future<Map<String,dynamic>> plexAuth(Map<String,dynamic> args) async => _map(await _call('plexAuth',jsonEncode(args)));
   /// artist.jpg from the artists' folders on the NAS, read during the scan.
   @override
   Future<Map<String, String>> artistPhotos() async => {

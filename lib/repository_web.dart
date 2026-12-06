@@ -135,6 +135,8 @@ class WebLibraryRepository extends LibraryRepository
   @override
   Future<List<String>> networkProtocols() async => [for (final p in await _net('protocols', '') as List) p as String];
   @override
+  Future<Map<String,dynamic>> plexAuth(Map<String,dynamic> args) async => Map<String,dynamic>.from(await _net('plex-auth',args) as Map);
+  @override
   Future<({List<String> folders, String? message})> testSource(Map<String, dynamic> config, {String? id}) async {
     final r = await _net('test', {'id': id, 'config': config}) as Map;
     return (folders: [for (final f in r['folders'] as List? ?? const []) f as String], message: r['message'] as String?);

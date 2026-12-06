@@ -147,7 +147,7 @@
       }
       if (action === "probe") return JSON.stringify(await api("/api/sources/probe", { method: "POST", body: {} }));
       if (action === "played") return JSON.stringify(await api("/api/played/" + encodeURIComponent(body), { method: "POST", body: {} }));
-      if (!["test", "browse", "save"].includes(action)) throw new Error("Nieznana operacja \u017Ar\xF3d\u0142a.");
+      if (!["test", "browse", "save", "plex-auth"].includes(action)) throw new Error("Nieznana operacja \u017Ar\xF3d\u0142a.");
       return JSON.stringify(await api("/api/sources/" + action, { method: "POST", body: JSON.parse(body) }));
     },
     async ingest(body) {

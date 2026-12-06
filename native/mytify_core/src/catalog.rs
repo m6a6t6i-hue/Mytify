@@ -496,8 +496,9 @@ impl Catalog {
         if kind=="plex"{
             if let Some(old)=self.network_settings(&id)?{
                 anyhow::ensure!(old.url==config.url,"Add a new Plex source for a different server");
+                anyhow::ensure!(config.domain.is_empty()||config.domain==old.domain,"Plex server identity changed");
                 config.domain=old.domain;
-            }else{config.domain.clear();}
+            }
             let client=crate::sources::plex(if adding{None}else{Some(&id)},&config)?;
             client.sections()?;
             config.domain=client.identity()?;

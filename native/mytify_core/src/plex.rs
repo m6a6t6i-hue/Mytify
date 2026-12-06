@@ -175,3 +175,107 @@ mod tests{
         v["Media"][0]["Part"][0]["key"]=serde_json::json!("https://evil.invalid/audio");assert!(Track::parse(&v).is_none());
     }
 }
+
+ // PIN sign-in uses the documented legacy access-token flow. Account tokens
+ // are never returned to the frontend or written to disk.
+struct CloudServer { name:String, machine:String, token:String, origins:Vec<String> }
+struct CloudSession { key:String, device:String, pin:String, code:String, expires:std::time::Instant,
+    last_poll:Option<std::time::Instant>, servers:Option<Vec<CloudServer>> }
+static CLOUD:std::sync::Mutex<Option<CloudSession>>=std::sync::Mutex::new(None);
+fn cloud(method:reqwest::Method,host:&str,path:&str,device:&str,token:Option<&str>)->Result<Value>{
+    let client=Client::builder().connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(20)).redirect(redirect::Policy::none()).build()?;
+    let mut req=client.request(method,format!("https://{host}{path}")).header(ACCEPT,"application/json")
+        .header("X-Plex-Product","Mytify").header("X-Plex-Platform","Windows").header("X-Plex-Client-Identifier",device);
+    if let Some(t)=token{req=req.header("X-Plex-Token",t);}
+    let r=req.send().map_err(|_|anyhow!("Plex account connection failed"))?;
+    ensure!(r.status().is_success(),"Plex account HTTP {}",r.status().as_u16());
+    serde_json::from_slice(&Plex::bytes(r,4*1024*1024)?).map_err(|_|anyhow!("Invalid Plex account response"))
+}
+fn cloud_device()->Result<String>{
+    let key="mytify-plex-cloud-device-v1";
+    if let Some(v)=crate::secrets::load(key)?{if opaque(&v,128){return Ok(v);}}
+    let v=crate::catalog::hex(crate::catalog::getrandom_bytes()?);
+    crate::secrets::store(key,"Mytify",&v)?;Ok(v)
+}
+fn cloud_servers(v:&Value)->Result<Vec<CloudServer>>{
+    let rows=v.as_array().ok_or_else(||anyhow!("Invalid Plex resources"))?;
+    ensure!(rows.len()<=1000,"Too many Plex resources");
+    let mut out=Vec::new();
+    for row in rows{
+        if !field(row,"provides").split(',').any(|p|p.trim()=="server"){continue;}
+        let machine=field(row,"clientIdentifier");
+        let token=row["accessToken"].as_str().unwrap_or_default();
+        if !opaque(&machine,128)||!opaque(token,8192)||out.iter().any(|s:&CloudServer|s.machine==machine){continue;}
+        let mut origins=Vec::new();
+        if let Some(connections)=row["connections"].as_array(){
+            for c in connections.iter().take(32){
+                if c["relay"].as_bool()==Some(true){continue;}
+                let Some(raw)=c["uri"].as_str() else{continue};
+                let Ok(u)=Url::parse(raw) else{continue};
+                if u.scheme()!="https"||u.host_str().is_none()||!u.username().is_empty()||u.password().is_some()||u.query().is_some()||u.fragment().is_some()||u.path()!="/"{continue;}
+                origins.push((c["local"].as_bool()!=Some(true),u.to_string()));
+            }
+        }
+        origins.sort_by_key(|v|v.0);
+        let mut urls=Vec::new();
+        for (_,u) in origins{if !urls.contains(&u)&&urls.len()<4{urls.push(u);}}
+        if !urls.is_empty(){out.push(CloudServer{name:field(row,"name"),machine,token:token.to_owned(),origins:urls});}
+    }
+    Ok(out)
+}
+pub fn cloud_action(catalog:&crate::catalog::Catalog,args:&Value)->Result<Value>{
+    use serde_json::json;
+    let mut lock=CLOUD.lock().map_err(|_|anyhow!("Plex sign-in unavailable"))?;
+    if lock.as_ref().is_some_and(|s|std::time::Instant::now()>=s.expires){*lock=None;}
+    let action=args["action"].as_str().unwrap_or_default();
+    if action=="start"{
+        *lock=None;
+        let device=cloud_device()?;
+        let pin=cloud(reqwest::Method::POST,"plex.tv","/api/v2/pins?strong=true",&device,None)?;
+        let id=field(&pin,"id");let code=field(&pin,"code");
+        ensure!(numeric(&id)&&opaque(&code,128),"Invalid Plex PIN");
+        let key=crate::catalog::hex(crate::catalog::getrandom_bytes()?);
+        let seconds=number(&pin,"expiresIn");let seconds=if seconds==0{300}else{seconds.min(600)};
+        let mut serializer=url::form_urlencoded::Serializer::new(String::new());
+        serializer.append_pair("clientID",&device).append_pair("code",&code).append_pair("context[device][product]","Mytify");
+        let query=serializer.finish();
+        let login=format!("https://app.plex.tv/auth#?{query}");
+        *lock=Some(CloudSession{key:key.clone(),device,pin:id,code,expires:std::time::Instant::now()+Duration::from_secs(seconds),last_poll:None,servers:None});
+        return Ok(json!({"session":key,"url":login,"expiresIn":seconds}));
+    }
+    let key=args["session"].as_str().unwrap_or_default();
+    if action=="cancel"{
+        if lock.as_ref().is_some_and(|s|s.key==key){*lock=None;}
+        return Ok(json!({"ok":true}));
+    }
+    let s=lock.as_mut().filter(|s|s.key==key).ok_or_else(||anyhow!("Plex sign-in expired"))?;
+    if action=="poll"{
+        if s.servers.is_none(){
+            if s.last_poll.is_some_and(|t|t.elapsed()<Duration::from_secs(1)){return Ok(json!({"pending":true}));}
+            s.last_poll=Some(std::time::Instant::now());
+            let pin=cloud(reqwest::Method::GET,"plex.tv",&format!("/api/v2/pins/{}",s.pin),&s.device,None)?;
+            ensure!(field(&pin,"id")==s.pin&&field(&pin,"code")==s.code,"Unexpected Plex PIN");
+            let token=pin["authToken"].as_str().unwrap_or_default();
+            if token.is_empty(){return Ok(json!({"pending":true}));}
+            ensure!(opaque(token,8192),"Unsupported Plex token");
+            let resources=cloud(reqwest::Method::GET,"clients.plex.tv","/api/v2/resources?includeHttps=1&includeRelay=0&includeIPv6=1",&s.device,Some(token))?;
+            s.servers=Some(cloud_servers(&resources)?);
+            s.expires=std::time::Instant::now()+Duration::from_secs(300);
+        }
+        let servers=s.servers.as_ref().unwrap();
+        return Ok(json!({"pending":false,"servers":servers.iter().map(|v|json!({"id":v.machine,"name":v.name})).collect::<Vec<_>>()}));
+    }
+    if action=="connect"{
+        let selected=args["server"].as_str().unwrap_or_default();
+        let server=s.servers.as_ref().and_then(|v|v.iter().find(|r|r.machine==selected)).ok_or_else(||anyhow!("Select a Plex server"))?;
+        for origin in &server.origins{
+            let config=crate::sources::NetworkConfig{protocol:"plex".into(),url:origin.clone(),name:server.name.clone(),domain:server.machine.clone(),password:Some(server.token.clone()),..Default::default()};
+            let ready=crate::sources::plex(None,&config).and_then(|p|p.sections()).is_ok_and(|v|!v.is_empty());
+            if !ready{continue;}
+            let id=catalog.save_network_source(None,&config)?;
+            *lock=None;return Ok(json!({"id":id}));
+        }
+        return Err(anyhow!("No reachable HTTPS Plex music library"));
+    }
+    Err(anyhow!("Unknown Plex sign-in operation"))
+}
