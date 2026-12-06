@@ -129,7 +129,7 @@ pub struct Catalog {
     db: Mutex<Connection>,
 }
 
-const TRACK_SELECT: &str = "SELECT t.id,t.title,t.artist,t.album,t.album_artist,t.file_name,t.format,t.size,t.duration_ms,t.track_number,t.disc_number,t.sample_rate,t.bit_depth,t.added_at,t.cover,t.liked,MAX(CASE WHEN l.available=1 AND s.state IN ('online','partial','scanning') THEN 1 ELSE 0 END),COUNT(l.path_key),MIN(CASE WHEN s.kind='managed' THEN 1 ELSE 0 END),MAX(CASE WHEN s.kind='downloads' AND l.available=1 THEN 1 ELSE 0 END),MAX(CASE WHEN s.kind IN ('smb','webdav','subsonic') THEN 1 ELSE 0 END),t.year FROM tracks t JOIN locations l ON l.track_id=t.id JOIN sources s ON s.id=l.source_id";
+const TRACK_SELECT: &str = "SELECT t.id,t.title,t.artist,t.album,t.album_artist,t.file_name,t.format,t.size,t.duration_ms,t.track_number,t.disc_number,t.sample_rate,t.bit_depth,t.added_at,t.cover,t.liked,MAX(CASE WHEN l.available=1 AND s.state IN ('online','partial','scanning') THEN 1 ELSE 0 END),COUNT(l.path_key),MIN(CASE WHEN s.kind='managed' THEN 1 ELSE 0 END),MAX(CASE WHEN s.kind='downloads' AND l.available=1 THEN 1 ELSE 0 END),MAX(CASE WHEN s.kind IN ('smb','webdav','subsonic','jellyfin') THEN 1 ELSE 0 END),t.year FROM tracks t JOIN locations l ON l.track_id=t.id JOIN sources s ON s.id=l.source_id";
 
 fn track_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
     Ok(Track {
@@ -369,7 +369,7 @@ impl Catalog {
         // No aggregate over all locations merely to check local roots.
         let roots = {
             let db = self.db()?;
-            let mut stmt = db.prepare("SELECT id,path,state FROM sources WHERE kind NOT IN ('files','smb','webdav','subsonic')")?;
+            let mut stmt = db.prepare("SELECT id,path,state FROM sources WHERE kind NOT IN ('files','smb','webdav','subsonic','jellyfin')")?;
             let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
@@ -469,6 +469,7 @@ impl Catalog {
                 (root.to_string_lossy().into_owned(), path_key(&root))
             }
             "subsonic" => (config.url.clone(), format!("{}|{}", config.url.to_lowercase(), config.user)),
+            "jellyfin" => (config.url.clone(), format!("{}|{}", config.url, config.user)),
             _ => {
                 let root = crate::sources::webdav_root(&config, "")?;
                 (root.to_string(), root.to_string().to_lowercase())
@@ -490,6 +491,12 @@ impl Catalog {
             Some(_) if adding => bail!("Ten folder sieciowy jest już dodany."),
             None if !adding => bail!("Nie znaleziono źródła."),
             _ => {}
+        }
+        if kind=="jellyfin"{
+            if let Some(old)=self.network_settings(&id)?{
+                anyhow::ensure!(old.url==config.url&&old.user==config.user,"Add a new Jellyfin source for a different server or account");
+            }
+            crate::sources::jellyfin(if adding{None}else{Some(&id)},&config)?.ping()?;
         }
         if let Some(password) = &config.password {
             crate::secrets::store(&id, &crate::sources::login_name(&config), password)?;
@@ -523,7 +530,7 @@ impl Catalog {
         self.db()
             .and_then(|db| {
                 Ok(db.query_row(
-                    "SELECT COALESCE(SUM(CASE WHEN s.kind IN ('smb','webdav','subsonic') THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN s.kind NOT IN ('smb','webdav','subsonic') AND l.available=1 THEN 1 ELSE 0 END),0) FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?",
+                    "SELECT COALESCE(SUM(CASE WHEN s.kind IN ('smb','webdav','subsonic','jellyfin') THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN s.kind NOT IN ('smb','webdav','subsonic','jellyfin') AND l.available=1 THEN 1 ELSE 0 END),0) FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?",
                     [id],
                     |r| Ok(r.get::<_, i64>(0)? > 0 && r.get::<_, i64>(1)? == 0),
                 )?)
@@ -532,7 +539,7 @@ impl Catalog {
     }
     /// Background reachability check, so the library shows the real state of a NAS.
     pub fn probe_network_sources(&self) -> Result<()> {
-        for source in self.sources()?.into_iter().filter(|s| matches!(s.kind.as_str(), "smb" | "webdav" | "subsonic")) {
+        for source in self.sources()?.into_iter().filter(|s| matches!(s.kind.as_str(), "smb" | "webdav" | "subsonic" | "jellyfin")) {
             let reachable = self.reconnect(&source.id).is_ok()
                 && (source.kind != "smb" || self
                     .db()?
@@ -845,7 +852,7 @@ impl Catalog {
         for row in rows{
             let (id,path,name,available)=row?;
             let mut folders=Vec::new();
-            if !matches!(kind.as_str(),"files"|"subsonic"|"webdav"){
+            if !matches!(kind.as_str(),"files"|"subsonic"|"webdav"|"jellyfin"){
                 if let Ok(rel)=Path::new(&path).strip_prefix(Path::new(&root)){
                     if let Some(parent)=rel.parent(){
                         folders=parent.components().filter_map(|c|match c{
@@ -854,7 +861,7 @@ impl Catalog {
                     }
                 }
             }
-            let physical=if matches!(kind.as_str(),"webdav"|"subsonic"){None}else{Some(path)};
+            let physical=if matches!(kind.as_str(),"webdav"|"subsonic"|"jellyfin"){None}else{Some(path)};
             out.push(serde_json::json!({"id":id,"folders":folders,"name":name,"available":available,"physicalPath":physical}));
         }
         Ok(serde_json::Value::Array(out))
@@ -863,7 +870,7 @@ impl Catalog {
         // Local copies first, network shares last; available locations before stale ones.
         let paths: Vec<(String, String, String)> = {
             let db = self.db()?;
-            let mut stmt = db.prepare("SELECT l.path,s.id,s.kind FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?1 AND s.kind NOT IN ('webdav','subsonic') ORDER BY CASE WHEN s.kind='smb' THEN 1 ELSE 0 END,l.available DESC")?;
+            let mut stmt = db.prepare("SELECT l.path,s.id,s.kind FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?1 AND s.kind NOT IN ('webdav','subsonic','jellyfin') ORDER BY CASE WHEN s.kind='smb' THEN 1 ELSE 0 END,l.available DESC")?;
             let values = stmt
                 .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -901,7 +908,7 @@ impl Catalog {
     pub fn local_lyrics(&self,id:&str)->Result<serde_json::Value>{
         let paths:Vec<String>={
             let db=self.db()?;
-            let mut stmt=db.prepare("SELECT l.path FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?1 AND l.available=1 AND s.kind NOT IN ('webdav','subsonic') AND s.state<>'offline' ORDER BY CASE WHEN s.kind='smb' THEN 1 ELSE 0 END,l.path")?;
+            let mut stmt=db.prepare("SELECT l.path FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?1 AND l.available=1 AND s.kind NOT IN ('webdav','subsonic','jellyfin') AND s.state<>'offline' ORDER BY CASE WHEN s.kind='smb' THEN 1 ELSE 0 END,l.path")?;
             let rows=stmt.query_map([id],|r|r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
             rows
         };
@@ -1008,6 +1015,10 @@ impl Catalog {
                 continue;
             }
             let generation = format!("{}-{}", now_ms(), hex(getrandom_bytes()?));
+            if source.kind == "jellyfin" {
+                self.scan_jellyfin(&source,&generation,cancel,&mut progress,&mut report)?;
+                continue;
+            }
             if source.kind == "subsonic" {
                 self.scan_subsonic(&source, &generation, cancel, &mut progress, &mut report)?;
                 continue;

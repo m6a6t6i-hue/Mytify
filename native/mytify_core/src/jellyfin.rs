@@ -21,7 +21,7 @@ fn text(v:&Value,key:&str)->String{v[key].as_str().unwrap_or("").trim().chars().
 fn names(v:&Value,key:&str)->String{
     v[key].as_array().map(|a|a.iter().filter_map(Value::as_str).take(16).collect::<Vec<_>>().join(", ")).unwrap_or_default()
 }
-fn id_ok(s:&str)->bool{!s.is_empty()&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_')}
+pub(crate) fn id_ok(s:&str)->bool{!s.is_empty()&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_')}
 impl Track {
     pub fn parse(v:&Value)->Option<Self>{
         let id=text(v,"Id");
@@ -55,15 +55,19 @@ impl Track {
             favorite:v["UserData"]["IsFavorite"].as_bool().unwrap_or(false),artwork})
     }
 }
+pub(crate) fn clean_address(address:&str)->Result<Url>{
+    let mut base=Url::parse(address.trim()).map_err(|_|anyhow!("Invalid Jellyfin address"))?;
+    ensure!(base.scheme()=="https"&&base.host_str().is_some()&&base.username().is_empty()&&base.password().is_none()&&base.query().is_none()&&base.fragment().is_none(),"Jellyfin requires an HTTPS server URL without credentials");
+    let path=format!("{}/",base.path().trim_end_matches('/'));base.set_path(&path);
+    Ok(base)
+}
 pub struct Jellyfin{client:Client,base:Url,auth:String,user:String}
 impl Jellyfin{
     /// Token is issued to a regular Jellyfin user, not an administrative API key.
     /// Require TLS; explicit local HTTP policy is a future UI decision.
     pub fn new(address:&str,token:&str,user:&str,device:&str)->Result<Self>{
-        let mut base=Url::parse(address.trim()).map_err(|_|anyhow!("Invalid Jellyfin address"))?;
-        ensure!(base.scheme()=="https"&&base.host_str().is_some()&&base.username().is_empty()&&base.password().is_none()&&base.query().is_none()&&base.fragment().is_none(),"Jellyfin requires an HTTPS server URL without credentials");
+        let base=clean_address(address)?;
         ensure!(id_ok(user)&&id_ok(device)&&id_ok(token),"Invalid Jellyfin credentials");
-        let path=format!("{}/",base.path().trim_end_matches('/'));base.set_path(&path);
         let auth=format!("MediaBrowser Client=\"Mytify\", Device=\"Windows\", DeviceId=\"{device}\", Version=\"0.30\", Token=\"{token}\"");
         let client=Client::builder().connect_timeout(Duration::from_secs(8)).timeout(Duration::from_secs(25))
             .redirect(redirect::Policy::none()).build()?;
@@ -105,6 +109,13 @@ impl Jellyfin{
         ensure!(rows.len()<=PAGE&&total<=1_000_000,"Invalid Jellyfin page");
         ensure!(value["StartIndex"].as_u64()==Some(offset as u64),"Unexpected Jellyfin page offset");
         Ok((rows.iter().filter_map(Track::parse).collect(),rows.len(),total as usize))
+    }
+    pub fn ping(&self)->Result<()>{
+        let url=self.endpoint(&["Users",&self.user])?;
+        let bytes=Self::bytes(self.get(url,"application/json",None)?,1024*1024)?;
+        let value:Value=serde_json::from_slice(&bytes).map_err(|_|anyhow!("Invalid Jellyfin user response"))?;
+        ensure!(value["Id"].as_str()==Some(self.user.as_str()),"Jellyfin user does not match");
+        Ok(())
     }
     pub fn artwork(&self,id:&str)->Result<Vec<u8>>{
         ensure!(id_ok(id),"Invalid Jellyfin item ID");

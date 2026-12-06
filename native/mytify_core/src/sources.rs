@@ -46,6 +46,7 @@ pub fn capabilities(kind: &str) -> Vec<&'static str> {
         "files" | "managed" => vec!["tags", "artwork", "stream", "seek", "refresh"],
         // The server keeps its own index: no folders, but favourites, playlists and plays.
         "subsonic" => vec!["search", "tags", "artwork", "stream", "seek", "refresh", "syncLikes", "syncPlaylists", "scrobble"],
+        "jellyfin" => vec!["search","tags","artwork","stream","seek","refresh"],
         _ => vec!["stream", "seek"],
     }
 }
@@ -243,6 +244,7 @@ pub fn clean(config: &NetworkConfig) -> Result<NetworkConfig> {
         "smb" => clean_smb(config),
         "webdav" => clean_webdav(config),
         "subsonic" => clean_subsonic(config),
+        "jellyfin" => clean_jellyfin(config),
         _ => bail!("Ten rodzaj źródła nie jest dostępny w tej wersji."),
     }
 }
@@ -331,6 +333,7 @@ pub fn connect(source_id: Option<&str>, config: &NetworkConfig) -> Result<()> {
             dav.list(dav.base()).map(|_| ())
         }
         "subsonic" => subsonic(source_id, config)?.ping().map(|_| ()),
+        "jellyfin" => jellyfin(source_id,config)?.ping(),
         _ => bail!("Ten rodzaj źródła nie jest dostępny w tej wersji."),
     }
 }
@@ -444,4 +447,31 @@ mod tests {
         c.domain = "DOM".into();
         assert_eq!(login_name(&c), r"DOM\mat");
     }
+}
+
+
+/// Experimental user-token connection. The account ID is public metadata;
+/// the token uses the same system credential store as other sources.
+pub fn clean_jellyfin(config:&NetworkConfig)->Result<NetworkConfig>{
+    let url=crate::jellyfin::clean_address(&config.url)?;
+    let user=config.user.trim().to_owned();
+    anyhow::ensure!(crate::jellyfin::id_ok(&user),"Invalid Jellyfin user ID");
+    if let Some(token)=&config.password{
+        anyhow::ensure!(crate::jellyfin::id_ok(token),"Invalid Jellyfin user token");
+    }
+    Ok(NetworkConfig{protocol:"jellyfin".into(),url:url.to_string(),user,
+        name:if config.name.trim().is_empty(){"Jellyfin".into()}else{config.name.trim().chars().take(80).collect()},
+        password:config.password.clone(),..Default::default()})
+}
+pub fn jellyfin(id:Option<&str>,config:&NetworkConfig)->Result<std::sync::Arc<crate::jellyfin::Jellyfin>>{
+    let config=clean_jellyfin(config)?;
+    let token=match (config.password,id){
+        (Some(t),_)=>t,
+        (None,Some(id))=>crate::secrets::load(id)?.ok_or_else(||anyhow::anyhow!("Missing Jellyfin token"))?,
+        _=>bail!("Missing Jellyfin token"),
+    };
+    // A stable source-scoped identifier, not the credential.
+    use sha2::{Digest,Sha256};
+    let device=crate::catalog::hex(Sha256::digest(format!("mytify-jellyfin\0{}",id.unwrap_or(&config.user)).as_bytes()));
+    Ok(std::sync::Arc::new(crate::jellyfin::Jellyfin::new(&config.url,&token,&config.user,&device)?))
 }

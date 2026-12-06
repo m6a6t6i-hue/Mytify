@@ -305,6 +305,11 @@ impl Catalog {
             rows
         };
         let mut last = None;
+        match self.jellyfin_input(id){
+            Ok(Some(input))=>return Ok(input),
+            Ok(None)=>{},
+            Err(e)=>last=Some(e),
+        }
         match self.subsonic_input(id) {
             Ok(Some(input)) => return Ok(input),
             Ok(None) => {}
@@ -341,7 +346,7 @@ impl Catalog {
             return Ok(());
         }
         let remote: bool = self.db()?.query_row(
-            "SELECT EXISTS(SELECT 1 FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?1 AND s.kind IN ('webdav','subsonic'))",
+            "SELECT EXISTS(SELECT 1 FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?1 AND s.kind IN ('webdav','subsonic','jellyfin'))",
             [id],
             |r| r.get(0),
         )?;
@@ -606,5 +611,114 @@ impl Catalog {
             len: size.max(0) as u64,
             name,
         }))
+    }
+}
+
+
+impl Catalog{
+    fn jellyfin_client(&self,id:&str)->Result<Arc<crate::jellyfin::Jellyfin>>{
+        let config=self.network_settings(id)?.ok_or_else(||anyhow!("Missing Jellyfin settings"))?;
+        anyhow::ensure!(config.protocol=="jellyfin","Wrong source protocol");
+        crate::sources::jellyfin(Some(id),&config)
+    }
+    fn jellyfin_input(&self,id:&str)->Result<Option<AudioInput>>{
+        let row:Option<(String,String,i64,String)>=self.db()?.query_row(
+            "SELECT l.source_id,l.path,l.size,l.display_name FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?1 AND s.kind='jellyfin' AND l.available=1 ORDER BY l.source_id LIMIT 1",
+            [id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
+        let Some((source,item,size,name))=row else{return Ok(None);};
+        let reader=self.jellyfin_client(&source)?.stream(&item,size.max(0) as u64)?;
+        let len=reader.len();
+        Ok(Some(AudioInput{reader:Box::new(reader),len,name}))
+    }
+    pub(crate) fn scan_jellyfin(&self,source:&crate::catalog::Source,generation:&str,cancel:&AtomicBool,
+        progress:&mut dyn FnMut(Progress),report:&mut Report)->Result<()>{
+        progress(Progress{done:0,total:0,name:source.name.clone()});
+        let client=match self.jellyfin_client(&source.id).and_then(|c|c.ping().map(|_|c)){
+            Ok(c)=>c,
+            Err(e)=>{
+                self.db()?.execute("UPDATE sources SET state='offline' WHERE id=?", [&source.id])?;
+                report.offline_sources+=1;report.error(format!("{}: {e}",source.name));return Ok(());
+            }
+        };
+        self.db()?.execute("UPDATE sources SET state='scanning' WHERE id=?", [&source.id])?;
+        let mut seen=std::collections::HashSet::new();
+        let mut covers=std::collections::HashMap::<String,Option<String>>::new();
+        let mut offset=0usize;
+        let mut expected_total=None;
+        let result=(||->Result<()>{
+            loop{
+                if cancel.load(Ordering::Relaxed){report.cancelled=true;break;}
+                let (tracks,raw,total)=client.page(offset)?;
+                anyhow::ensure!(expected_total.is_none_or(|t|t==total),"Jellyfin catalog changed during scan");
+                expected_total=Some(total);
+                anyhow::ensure!(tracks.len()==raw&&offset+raw<=total,"Incomplete Jellyfin page");
+                if raw==0{
+                    anyhow::ensure!(offset==total,"Premature Jellyfin page end");break;
+                }
+                for song in tracks{
+                    if cancel.load(Ordering::Relaxed){report.cancelled=true;break;}
+                    anyhow::ensure!(seen.insert(song.id.clone()),"Repeated Jellyfin item");
+                    let cover=song.artwork.as_ref().and_then(|art|{
+                        if let Some(c)=covers.get(art){return c.clone();}
+                        let c=self.jellyfin_cover(&source.id,&client,art);
+                        covers.insert(art.clone(),c.clone());c
+                    });
+                    self.upsert_jellyfin(&source.id,&song,cover,generation,report)?;
+                    progress(Progress{done:seen.len(),total,name:song.title.clone()});
+                }
+                if report.cancelled{break;}
+                offset+=raw;
+                if offset==total{break;}
+            }
+            if cancel.load(Ordering::Relaxed){report.cancelled=true;}
+            if !report.cancelled{
+                report.missing+=self.db()?.execute("UPDATE locations SET available=0 WHERE source_id=?1 AND seen<>?2 AND available=1",
+                    params![source.id,generation])? as u32;
+            }
+            Ok(())
+        })();
+        let complete=result.is_ok()&&!report.cancelled;
+        if let Err(e)=result{report.error(format!("{}: {e}",source.name));}
+        self.db()?.execute("UPDATE sources SET state=?1,last_scan=?2 WHERE id=?3",
+            params![if complete{"online"}else{"partial"},now_ms(),source.id])?;
+        progress(Progress{done:seen.len(),total:expected_total.unwrap_or(seen.len()),name:source.name.clone()});
+        Ok(())
+    }
+    fn jellyfin_cover(&self,source:&str,client:&crate::jellyfin::Jellyfin,art:&str)->Option<String>{
+        let known:Option<String>=self.db().ok()?.query_row(
+            "SELECT cover FROM remote_art WHERE source_id=?1 AND art_id=?2",params![source,art],|r|r.get(0)).optional().ok().flatten();
+        if let Some(ref hash)=known{
+            if !hash.is_empty()&&self.root.join("artwork").join(hash).is_file(){return known;}
+        }
+        let bytes=client.artwork(art).ok()?;
+        let hash=hex(Sha256::digest(&bytes));
+        let target=self.root.join("artwork").join(&hash);
+        if !target.exists(){
+            let tmp=target.with_extension("partial");
+            fs::write(&tmp,&bytes).ok()?;fs::rename(tmp,&target).ok()?;
+        }
+        self.db().ok()?.execute("INSERT OR REPLACE INTO remote_art(source_id,art_id,cover) VALUES(?1,?2,?3)",params![source,art,hash]).ok()?;
+        Some(hash)
+    }
+    fn upsert_jellyfin(&self,source:&str,song:&crate::jellyfin::Track,cover:Option<String>,generation:&str,report:&mut Report)->Result<()>{
+        let id=remote_id(source,&song.id);
+        let suffix=match song.format.as_str(){"FLAC"=>"flac","ALAC"=>"m4a","MP3"=>"mp3","AAC"=>"aac","OPUS"=>"opus","OGG"=>"ogg","WAV"=>"wav","AIFF"=>"aiff",_=>"audio"};
+        let name=format!("{}.{}",if song.title.is_empty(){&song.id}else{&song.title},suffix);
+        let size=i64::try_from(song.size)?;
+        let duration=i64::try_from(song.duration_ms)?;
+        let version=format!("{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",size,duration,song.format,song.title,song.artist,song.album,song.album_artist,song.year,song.track,song.disc,song.favorite);
+        let mut db=self.db()?;
+        let tx=db.transaction()?;
+        let prior:Option<String>=tx.query_row("SELECT modified FROM locations WHERE source_id=?1 AND path_key=?2",params![source,song.id],|r|r.get(0)).optional()?;
+        // Favorites are imported once. There is deliberately no Jellyfin
+        // writeback until conflict handling is implemented.
+        tx.execute("INSERT INTO tracks(id,title,artist,album,album_artist,file_name,format,size,duration_ms,track_number,disc_number,sample_rate,bit_depth,cover,added_at,liked,year) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17) ON CONFLICT(id) DO UPDATE SET title=excluded.title,artist=excluded.artist,album=excluded.album,album_artist=excluded.album_artist,file_name=excluded.file_name,format=excluded.format,size=excluded.size,duration_ms=excluded.duration_ms,track_number=excluded.track_number,disc_number=excluded.disc_number,sample_rate=excluded.sample_rate,bit_depth=excluded.bit_depth,cover=COALESCE(excluded.cover,tracks.cover),year=excluded.year",
+            params![id,song.title,song.artist,song.album,song.album_artist,name,song.format,size,duration,song.track,song.disc,song.sample_rate,song.bit_depth,cover,now_ms(),song.favorite,song.year])?;
+        crate::metadata::reindex(&tx,&id)?;
+        tx.execute("INSERT INTO locations(source_id,path_key,path,track_id,size,modified,seen,available,display_name) VALUES(?1,?2,?2,?3,?4,?5,?6,1,?7) ON CONFLICT(source_id,path_key) DO UPDATE SET track_id=excluded.track_id,size=excluded.size,modified=excluded.modified,seen=excluded.seen,available=1,display_name=excluded.display_name",
+            params![source,song.id,id,size,version,generation,name])?;
+        tx.commit()?;
+        match prior{None=>report.added+=1,Some(v) if v==version=>report.unchanged+=1,Some(_)=>report.updated+=1}
+        Ok(())
     }
 }
