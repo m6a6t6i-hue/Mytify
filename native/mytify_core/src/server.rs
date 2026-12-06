@@ -558,6 +558,10 @@ fn handle(app: Arc<App>, mut request: Request) -> Result<()> {
                 Err(e)=>send_error(request,400,e),
             };
         }
+        if path == "/api/playlist/file" && method == Method::Post {
+            let result=read_json(&mut request).and_then(|v|playlist_file(&v));
+            return match result{Ok(v)=>send_json(request,200,v),Err(e)=>send_error(request,400,e)};
+        }
         if path == "/api/lyrics/file" && method == Method::Post {
             let result=read_json(&mut request).and_then(|v|lyric_file(&v));
             return match result{
@@ -1278,6 +1282,41 @@ fn lyric_file(v:&Value)->Result<Value>{
                 Ok(json!(true))
             }
             _=>bail!("Nieznana operacja tekstu"),
+        }
+    }
+}
+
+
+fn playlist_file(v:&Value)->Result<Value>{
+    #[cfg(not(windows))]
+    {let _=v;bail!("Systemowy wybór plików jest dostępny na Windows");}
+    #[cfg(windows)]
+    {
+        use std::io::Write;
+        match v["action"].as_str(){
+            Some("open")=>{
+                let Some(path)=rfd::FileDialog::new().add_filter("M3U / M3U8",&["m3u","m3u8"]).pick_file() else{return Ok(Value::Null);};
+                anyhow::ensure!(path.is_file(),"Nieprawidłowy plik");
+                let mut bytes=Vec::new();
+                File::open(&path)?.take(524289).read_to_end(&mut bytes)?;
+                anyhow::ensure!(bytes.len()<=524288,"Playlista jest za duża");
+                let text=crate::catalog::decode_lyric_text(&bytes).ok_or_else(||anyhow!("Wymagany plik UTF-8 lub UTF-16"))?;
+                Ok(json!({"text":text,"name":path.file_stem().unwrap_or_default().to_string_lossy(),"base":path.parent().map(|p|p.to_string_lossy().into_owned()).unwrap_or_default()}))
+            }
+            Some("save")=>{
+                let text=v["text"].as_str().unwrap_or("");
+                let ext=v["extension"].as_str().unwrap_or("");
+                anyhow::ensure!(matches!(ext,"m3u"|"m3u8") && !text.trim().is_empty() && text.len()<=524288 && !text.contains('\0'),"Nieprawidłowa playlista");
+                let title:String=v["title"].as_str().unwrap_or("playlist").chars().filter(|c|!c.is_control() && !r#"\/:*?"<>|"#.contains(*c)).take(80).collect();
+                let title=title.trim_matches([' ','.']);
+                let name=format!("{}.{}",if title.is_empty(){"playlist"}else{title},ext);
+                let Some(path)=rfd::FileDialog::new().add_filter("M3U / M3U8",&[ext]).set_file_name(name).save_file() else{return Ok(json!(false));};
+                let mut file=fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+                file.write_all(text.as_bytes())?;
+                file.sync_all()?;
+                Ok(json!(true))
+            }
+            _=>bail!("Nieznana operacja playlisty"),
         }
     }
 }

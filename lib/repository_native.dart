@@ -55,6 +55,13 @@ class NativeLibraryRepository extends LibraryRepository
   Future<List<Map<String,dynamic>>> folderLocations(String sourceId) async =>
       [for(final v in (await _api('/api/folder-locations?source='+Uri.encodeQueryComponent(sourceId))) as List) Map<String,dynamic>.from(v as Map)];
   @override
+  Future<Map<String,dynamic>?> pickM3u() async {
+    final v=await _api('/api/playlist/file',method:'POST',body:{'action':'open'});
+    return v is Map?Map<String,dynamic>.from(v as Map):null;
+  }
+  @override
+  Future<bool> saveM3u(String name,String extension,String text) async => await _api('/api/playlist/file',method:'POST',body:{'action':'save','title':name,'extension':extension,'text':text})==true;
+  @override
   Future<String?> pickLyrics() async => (await _api('/api/lyrics/file',method:'POST',body:{'action':'open'})) as String?;
   @override
   Future<bool> exportLyrics(String title,String extension,String text) async =>

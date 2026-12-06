@@ -334,7 +334,20 @@ class Catalog(private val context: Context) :
                     }
                     else->emptyList()
                 }.filter{it.isNotEmpty() && it!="." && it!=".." }
-                out.put(obj("id" to c.getString(0),"folders" to JSONArray(folders),"name" to c.getString(2),"available" to (c.getInt(3)!=0)))
+                val physical=when{
+                    uri.scheme=="file"->uri.path
+                    uri.scheme=="content" && uri.authority=="com.android.externalstorage.documents"->runCatching{
+                        val id=DC.getDocumentId(uri)
+                        val volume=id.substringBefore(':')
+                        val rest=id.substringAfter(':',"")
+                        if(rest.isEmpty() || rest.split('/').any{it=="."||it==".."})null
+                        else if(volume=="primary")android.os.Environment.getExternalStorageDirectory().path+"/"+rest
+                        else if(volume.matches(Regex("[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}")) )"/storage/"+volume+"/"+rest
+                        else null
+                    }.getOrNull()
+                    else->null
+                }
+                out.put(obj("id" to c.getString(0),"folders" to JSONArray(folders),"name" to c.getString(2),"available" to (c.getInt(3)!=0),"physicalPath" to physical))
             }
         }
         return out

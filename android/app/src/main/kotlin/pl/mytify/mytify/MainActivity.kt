@@ -421,6 +421,25 @@ class MainActivity : FlutterActivity() {
                     startActivity(intent)
                     r.success(null)
                 }
+                "pickM3u" -> {
+                    check(picker==null && !scanBusy())
+                    pickerKind="m3uOpen"
+                    openPicker(r,Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"))
+                }
+                "saveM3u" -> {
+                    check(picker==null && !scanBusy())
+                    val args=JSONObject(call.arguments as String)
+                    val ext=args.optString("extension")
+                    val text=args.optString("text")
+                    require(ext in listOf("m3u","m3u8") && text.isNotBlank() && text.toByteArray(Charsets.UTF_8).size<=524288 && '\u0000' !in text)
+                    val title=args.optString("title").filter{!it.isISOControl() && it !in "\\/:*?\"<>|"}.take(80).trim(' ','.').ifEmpty{"playlist"}
+                    pickerKind="m3uSave"
+                    lyricExport=text
+                    try{
+                        openPicker(r,Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType("audio/x-mpegurl").putExtra(Intent.EXTRA_TITLE,title+"."+ext).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION))
+                    }catch(e:Exception){lyricExport=null;throw e}
+                }
                 "pickLyrics" -> {
                     check(picker==null && !scanBusy())
                     pickerKind="lyricsOpen"
@@ -837,8 +856,8 @@ class MainActivity : FlutterActivity() {
         if (resultCode != RESULT_OK || data == null) {
             lyricExport=null
             complete(r, when(pickerKind){
-                "cover","lyricsOpen" -> JSONObject.NULL
-                "lyricsSave" -> false
+                "cover","lyricsOpen","m3uOpen" -> JSONObject.NULL
+                "lyricsSave","m3uSave" -> false
                 else -> obj("cancelled" to true)
             })
             return
@@ -853,6 +872,27 @@ class MainActivity : FlutterActivity() {
             return
         }
         val kind = pickerKind
+        if(kind=="m3uOpen"){
+            background(r){
+                val uri=uris.first()
+                val text=contentResolver.openInputStream(uri)?.use{LocalLyrics.text(readLimited(it,524288))}
+                    ?: error("Nieprawidłowa playlista UTF-8/UTF-16")
+                val name=contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use{c->
+                    if(c.moveToFirst())c.getString(0).substringBeforeLast('.') else "Playlist"
+                } ?: "Playlist"
+                val base=if(uri.authority=="com.android.externalstorage.documents")runCatching{
+                    val id=android.provider.DocumentsContract.getDocumentId(uri)
+                    val volume=id.substringBefore(':')
+                    val rest=id.substringAfter(':',"")
+                    val root=if(volume=="primary")android.os.Environment.getExternalStorageDirectory().path
+                    else if(volume.matches(Regex("[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}")))"/storage/"+volume else ""
+                    if(root.isEmpty()||rest.isEmpty()||rest.split('/').any{it=="."||it==".."})""
+                    else root+"/"+rest.substringBeforeLast('/',"")
+                }.getOrDefault("") else ""
+                obj("text" to text,"name" to name,"base" to base)
+            }
+            return
+        }
         if(kind=="lyricsOpen"){
             background(r){
                 val text=contentResolver.openInputStream(uris.first())?.use{LocalLyrics.text(readLimited(it,262144))}
@@ -861,7 +901,7 @@ class MainActivity : FlutterActivity() {
             }
             return
         }
-        if(kind=="lyricsSave"){
+        if(kind=="lyricsSave" || kind=="m3uSave"){
             val text=lyricExport
             lyricExport=null
             if(text==null){r.error("picker","Brak tekstu",null);return}
@@ -921,7 +961,7 @@ class MainActivity : FlutterActivity() {
         libraryNotify = null
         transferScanner?.error("cancelled", "Skanowanie przerwane", null)
         transferScanner = null
-        if(pickerKind=="lyricsOpen" || pickerKind=="lyricsSave"){
+        if(pickerKind in listOf("lyricsOpen","lyricsSave","m3uOpen","m3uSave")){
             picker?.error("cancelled","Wybór pliku przerwany",null)
             picker=null
             lyricExport=null

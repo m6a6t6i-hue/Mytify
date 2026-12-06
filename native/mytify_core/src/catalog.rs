@@ -854,7 +854,8 @@ impl Catalog {
                     }
                 }
             }
-            out.push(serde_json::json!({"id":id,"folders":folders,"name":name,"available":available}));
+            let physical=if matches!(kind.as_str(),"webdav"|"subsonic"){None}else{Some(path)};
+            out.push(serde_json::json!({"id":id,"folders":folders,"name":name,"available":available,"physicalPath":physical}));
         }
         Ok(serde_json::Value::Array(out))
     }

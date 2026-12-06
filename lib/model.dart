@@ -316,6 +316,8 @@ abstract class LibraryRepository {
   /// Local lyrics only; no network discovery or download.
   Future<Map<String,dynamic>?> localLyrics(String id) async => null;
   Future<String?> pickLyrics() async => null;
+  Future<Map<String,dynamic>?> pickM3u() async => null;
+  Future<bool> saveM3u(String name,String extension,String text) async => false;
   /// Catalogued locations for one source, without rescanning the device.
   Future<List<Map<String,dynamic>>> folderLocations(String sourceId) async => const [];
   Future<bool> exportLyrics(String title,String extension,String text) async => false;
