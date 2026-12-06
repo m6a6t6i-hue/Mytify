@@ -19,6 +19,7 @@ import 'metadata_ui.dart';
 import 'model.dart';
 import 'player_ui.dart';
 import 'playlists.dart';
+import 'smart_playlists.dart';
 import 'queue.dart';
 import 'radio.dart';
 import 'repository.dart';
@@ -237,6 +238,7 @@ class LibraryScreenState extends State<LibraryScreen> {
   late final player = NativeAudioPlayer(repository);
   final queue = PlaybackQueue();
   final prefs = UiPrefs();
+  late final smartPlaylists=SmartPlaylistStore(prefs);
   final searchText = TextEditingController();
   final searchFocus = FocusNode(debugLabel: 'search');
   final pageStorage = PageStorageBucket();
@@ -594,6 +596,7 @@ class LibraryScreenState extends State<LibraryScreen> {
 
   void _account(AudioSnapshot s) {
     final now = DateTime.now();
+    final historyRevision=prefs.history.revision;
     // Stations are not tracks: they do not enter the listening history.
     final id = isRadio(s.currentId) ? null : s.currentId;
     if (id != _histId) {
@@ -618,6 +621,10 @@ class LibraryScreenState extends State<LibraryScreen> {
       }
     }
     _histStamp = now;
+    if(historyRevision!=prefs.history.revision && mounted &&
+        (route.page=='smart-playlist'||route.page=='library'&&route.arg=='smart')){
+      setState(() {});
+    }
   }
 
   Future<void> audioOperation(Future<void> Function() operation) async {
@@ -1255,6 +1262,8 @@ class LibraryScreenState extends State<LibraryScreen> {
       visibleList.where((t) => selected.contains(t.id)).toList();
 
   Future<void> deleteSelection() async {
+    // Membership is computed; Delete must never remove library files from this view.
+    if(route.page=='smart-playlist')return;
     final list = selectedTracks;
     if (list.isEmpty) return;
     final p = visiblePlaylist;

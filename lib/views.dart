@@ -25,6 +25,7 @@ import 'radio.dart';
 import 'shop.dart';
 import 'player_ui.dart';
 import 'playlists.dart';
+import 'smart_playlists_ui.dart';
 import 'track_table.dart';
 import 'widgets.dart';
 import 'l10n.dart';
@@ -45,6 +46,7 @@ Widget pageFor(LibraryScreenState app, Nav nav) {
     'album' => AlbumPage(app: app, albumKey: nav.arg!),
     'artist' => ArtistPage(app: app, artistKey: nav.arg!),
     'playlist' || 'liked' || 'recent' => CollectionPage(app: app, nav: nav),
+    'smart-playlist' => SmartPlaylistPage(app:app,id:nav.arg!),
     'recent-albums' || 'played-albums' => RecentAlbumsPage(app: app, played: nav.page == 'played-albums'),
     'settings' when nav.arg == 'sources' => SourcesPage(app: app),
     'settings' when nav.arg == 'import' && app.desktopMode && app.canDigitize => IngestView(state: app.ingest),
@@ -69,6 +71,7 @@ String pageTitle(LibraryScreenState app, Nav nav) => switch (nav.page) {
   'album' => app.index.albumByKey[nav.arg]?.title ?? tr('Album'),
   'artist' => app.index.artistByKey[nav.arg]?.name ?? tr('Artysta'),
   'playlist' => app.playlistById(nav.arg)?.name ?? tr('Playlista'),
+  'smart-playlist' => app.smartPlaylists.byId(nav.arg)?.name ?? tr('Inteligentna playlista'),
   'liked' => tr('Polubione'),
   'recent' || 'recent-albums' => tr('Ostatnio dodane'),
   'played-albums' => tr('Ostatnio słuchane'),
@@ -745,6 +748,7 @@ class _LibraryPageState extends State<LibraryPage> {
     ('tracks', tr('Utwory')),
     ('folders', tr('Foldery')),
     ('playlists', tr('Playlisty')),
+    ('smart', tr('Inteligentne playlisty')),
     ('downloaded', tr('Pobrane')),
   ];
 
@@ -899,6 +903,9 @@ class _LibraryPageState extends State<LibraryPage> {
     final desktop = app.desktopMode;
     final f = filter;
     final pad = pagePadding(app);
+    if(f=='smart'){
+      return Column(children:[_header(f,desktop,pad),Expanded(child:SmartPlaylistList(app:app,query:filterText.text))]);
+    }
     if(f=='folders'){
       return Column(children:[
         _header(f,desktop,pad),
@@ -1036,7 +1043,7 @@ class _LibraryPageState extends State<LibraryPage> {
             Padding(
               padding: const EdgeInsets.only(bottom: Sp.m),
               child: Text(
-                switch (f) { 'artists' => tr('Artyści'), 'tracks' => tr('Utwory'), 'folders' => tr('Foldery'), 'playlists' => tr('Playlisty'), 'downloaded' => tr('Pobrane'), _ => tr('Albumy') },
+                switch (f) { 'artists' => tr('Artyści'), 'tracks' => tr('Utwory'), 'folders' => tr('Foldery'), 'smart' => tr('Inteligentne playlisty'), 'playlists' => tr('Playlisty'), 'downloaded' => tr('Pobrane'), _ => tr('Albumy') },
                 style: Txt.display,
               ),
             ),
