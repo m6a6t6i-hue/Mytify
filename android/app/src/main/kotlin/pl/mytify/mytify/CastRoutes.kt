@@ -3,6 +3,7 @@ package pl.mytify.mytify
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import androidx.mediarouter.media.MediaRouteSelector
 import androidx.mediarouter.media.MediaRouter
 import com.google.android.gms.cast.CastDevice
 import com.google.android.gms.cast.framework.CastContext
@@ -20,6 +21,7 @@ internal class CastRoutes(
     private val handler=Handler(Looper.getMainLooper())
     private val cast=CastContext.getSharedInstance(context)
     private val router=MediaRouter.getInstance(context)
+    private val selector = cast.mergedSelector ?: MediaRouteSelector.EMPTY
     private val manager=cast.sessionManager
     private var pending:String?=null
     private var active:String?=null
@@ -27,7 +29,7 @@ internal class CastRoutes(
     @Volatile private var discovered:List<Pair<String,String>> = emptyList()
     private fun id(route:MediaRouter.RouteInfo)="cast:"+route.id
     private fun refresh(){
-        discovered=router.routes.filter{it.isEnabled&&it.matchesSelector(cast.mergedSelector)&&CastDevice.getFromBundle(it.extras)!=null}
+        discovered=router.routes.filter{it.isEnabled&&it.matchesSelector(selector)&&CastDevice.getFromBundle(it.extras)!=null}
             .map{id(it) to it.name.toString()}
     }
     private val callback=object:MediaRouter.Callback(){
@@ -76,13 +78,13 @@ internal class CastRoutes(
     }
     init{
         manager.addSessionManagerListener(listener,CastSession::class.java)
-        router.addCallback(cast.mergedSelector,callback,MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY)
+        router.addCallback(selector,callback,MediaRouter.CALLBACK_FLAG_REQUEST_DISCOVERY)
         refresh()
     }
     fun entries()=discovered.map{(id,name)->obj("id" to id,"name" to name)}
     fun select(id:String){
         check(!closed&&pending==null&&active==null){"Disconnect the current Cast receiver first"}
-        val route=router.routes.firstOrNull{this.id(it)==id&&it.isEnabled&&it.matchesSelector(cast.mergedSelector)&&CastDevice.getFromBundle(it.extras)!=null}
+        val route=router.routes.firstOrNull{this.id(it)==id&&it.isEnabled&&it.matchesSelector(selector)&&CastDevice.getFromBundle(it.extras)!=null}
             ?:error("Cast receiver unavailable")
         pending=id;handler.postDelayed(timeout,20000)
         val current=manager.currentCastSession
