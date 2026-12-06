@@ -14,11 +14,29 @@ import 'package:mytify/shell_desktop.dart';
 import 'package:mytify/player_ui.dart';
 import 'package:mytify/radio.dart';
 import 'package:mytify/radio_filters.dart';
+import 'package:mytify/shop.dart';
+import 'package:mytify/l10n.dart';
 import 'package:mytify/repository_android.dart';
 import 'package:mytify/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  test('shop storefront and prices follow UI language without currency conversion', () {
+    final previous = lang;
+    addTearDown(() => lang = previous);
+    const plOffer = Offer(store: 'iTunes Store', kind: 'song', title: 'Track', artist: 'Artist', url: 'https://music.apple.com/pl/album/1', price: 4.99, currency: 'PLN');
+    const usOffer = Offer(store: 'iTunes Store', kind: 'song', title: 'Track', artist: 'Artist', url: 'https://music.apple.com/us/album/1', price: 1.29, currency: 'USD');
+    lang = 'pl';
+    expect(shopCountry(lang), 'PL');
+    expect(plOffer.priceText, '4,99 zł');
+    expect(storeLinks('song').last.$3, contains('/pl/search'));
+    lang = 'en';
+    expect(shopCountry(lang), 'US');
+    expect(usOffer.priceText, '\$1.29');
+    expect(plOffer.priceText, '4.99 zł');
+    expect(storeLinks('song').last.$3, contains('/us/search'));
+    expect(storeLinks('song')[1].$3, contains('/us-en/search'));
+  });
   test('radio filters are independent and combine on server',(){
     expect(radioDirectoryQuery(),{'limit':'30'});
     expect(radioDirectoryQuery(country:'GB',language:'polish',quality:'320',tag:'jazz',name:'FM'),{
@@ -287,6 +305,7 @@ void main() {
     await settle(tester);
     expect(find.text('Nie masz tego w bibliotece. Kup muzykę'), findsOneWidget);
     expect(shopCalls.single['query'], 'kwartet zimowa');
+    expect(shopCalls.single['country'], 'PL');
     expect(find.text('39,99 zł'), findsOneWidget);
     expect(find.text('cena w sklepie'), findsOneWidget);
     expect(find.text('Zły adres'), findsNothing);

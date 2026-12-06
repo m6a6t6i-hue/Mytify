@@ -1324,4 +1324,7 @@ const enStrings = <String, String>{
 'Indonezyjski':'Indonesian',
 'Wietnamski':'Vietnamese',
 'Tajski':'Thai',
+'Ceny z iTunes Store · {0}.':'iTunes Store prices · {0}.',
+'Polska':'Poland',
+'Stany Zjednoczone':'United States',
 };

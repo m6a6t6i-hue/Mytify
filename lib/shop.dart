@@ -43,9 +43,16 @@ class Offer {
 
   String get priceText {
     final p = price;
-    if (p == null) return tr('cena w sklepie');
+    if (p == null || !p.isFinite || p <= 0 || currency.trim().isEmpty) return tr('cena w sklepie');
     final value = p.toStringAsFixed(2);
-    return currency == 'PLN' ? '${value.replaceAll('.', ',')} zł' : '$value $currency';
+    final localized = lang == 'pl' ? value.replaceAll('.', ',') : value;
+    return switch (currency.toUpperCase()) {
+      'PLN' => '$localized zł',
+      'USD' => '\$$localized',
+      'GBP' => '£$localized',
+      'EUR' => '$localized €',
+      _ => '$localized ${currency.toUpperCase()}',
+    };
   }
 }
 
@@ -53,13 +60,19 @@ abstract class ShopRepository {
   Future<List<Offer>> shopSearch(String query, String country);
 }
 
+/// Choose the actual storefront, not a conversion of a Polish price.
+String shopCountry(String language) => language == 'pl' ? 'PL' : 'US';
+
 /// Stores selling downloads to keep (no subscription), opened as a search in the browser.
-List<(String name, String formats, String url)> storeLinks(String query) {
+List<(String name, String formats, String url)> storeLinks(String query, {String? country}) {
   final q = Uri.encodeComponent(query.trim());
+  final market = country ?? shopCountry(lang);
+  final appleMarket = market == 'PL' ? 'pl' : 'us';
+  final qobuzMarket = market == 'PL' ? 'pl-pl' : 'us-en';
   return [
     ('Bandcamp', tr('MP3 320 / FLAC, głównie wydawcy niezależni'), 'https://bandcamp.com/search?q=$q&item_type=a'),
-    ('Qobuz', tr('MP3 320 / FLAC / Hi-Res'), 'https://www.qobuz.com/pl-pl/search?q=$q'),
-    ('iTunes Store', tr('AAC 256 kb/s (M4A), bez zabezpieczeń DRM'), 'https://music.apple.com/pl/search?term=$q'),
+    ('Qobuz', tr('MP3 320 / FLAC / Hi-Res'), 'https://www.qobuz.com/$qobuzMarket/search?q=$q'),
+    ('iTunes Store', tr('AAC 256 kb/s (M4A), bez zabezpieczeń DRM'), 'https://music.apple.com/$appleMarket/search?term=$q'),
   ];
 }
 
@@ -80,6 +93,8 @@ class _BuyMusicState extends State<BuyMusic> {
   List<Offer>? offers;
   String? error;
   bool expanded = false;
+  String _country = '';
+  int _request = 0;
 
   ShopRepository? get _shop => widget.app.repository is ShopRepository ? widget.app.repository as ShopRepository : null;
 
@@ -92,7 +107,7 @@ class _BuyMusicState extends State<BuyMusic> {
   @override
   void didUpdateWidget(BuyMusic old) {
     super.didUpdateWidget(old);
-    if (old.query != widget.query || old.prices != widget.prices) _schedule();
+    if (old.query != widget.query || old.prices != widget.prices || _country != shopCountry(lang)) _schedule();
   }
 
   @override
@@ -103,20 +118,31 @@ class _BuyMusicState extends State<BuyMusic> {
 
   void _schedule() {
     _wait?.cancel();
+    final serial = ++_request;
     final q = widget.query.trim().toLowerCase();
-    offers = _cache[q];
+    final country = _country = shopCountry(lang);
+    final key = '$country|$q';
+    offers = widget.prices ? _cache[key] : null;
+    expanded = false;
     error = null;
     if (!widget.prices || _shop == null || q.length < 2 || offers != null) return;
-    _wait = Timer(const Duration(milliseconds: 700), () => unawaited(_load(q)));
+    _wait = Timer(const Duration(milliseconds: 700), () => unawaited(_load(q, country, key, serial)));
   }
 
-  Future<void> _load(String q) async {
+  Future<void> _load(String q, String country, String key, int serial) async {
     try {
-      final list = await _shop!.shopSearch(q, 'PL');
-      _cache[q] = list;
-      if (mounted && widget.query.trim().toLowerCase() == q) setState(() => offers = list);
+      final list = await _shop!.shopSearch(q, country);
+      if (_cache.length >= 100 && !_cache.containsKey(key)) {
+        _cache.remove(_cache.keys.first);
+      }
+      _cache[key] = list;
+      if (mounted && serial == _request && _country == shopCountry(lang)) {
+        setState(() => offers = list);
+      }
     } catch (e) {
-      if (mounted) setState(() => error = trMessage('$e'));
+      if (mounted && serial == _request && _country == shopCountry(lang)) {
+        setState(() => error = trMessage('$e'));
+      }
     }
   }
 
@@ -170,7 +196,7 @@ class _BuyMusicState extends State<BuyMusic> {
             spacing: Sp.s,
             runSpacing: Sp.s,
             children: [
-              for (final (name, formats, url) in storeLinks(widget.query))
+              for (final (name, formats, url) in storeLinks(widget.query, country: _country))
                 Tooltip(
                   message: formats,
                   child: OutlinedButton.icon(
@@ -186,7 +212,7 @@ class _BuyMusicState extends State<BuyMusic> {
           padding: pad.copyWith(top: Sp.s, bottom: Sp.l),
           child: Text(
             widget.prices
-                ? tr('Ceny z iTunes Store dla Polski.')
+                ? tr('Ceny z iTunes Store · {0}.', [tr(_country == 'PL' ? 'Polska' : 'Stany Zjednoczone')])
                 : tr('Kupione pliki dodasz do biblioteki jak każdy inny folder z muzyką.'),
             style: Txt.meta,
           ),
