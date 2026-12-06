@@ -45,6 +45,8 @@ class PlaybackService : MediaLibraryService() {
         /** Media3 input/output errors: the file or server could not be read. */
         private val IO_ERRORS = 2000..2999
 
+        fun retryStation(played: Boolean, tries: Int, lostMs: Long) = if (played) lostMs < 5 * 60_000 else tries < 2
+
         fun streamed(item: MediaItem?): Boolean =
             item?.mediaId?.startsWith("radio:") == true ||
                 item?.localConfiguration?.uri?.scheme.let { it in NETWORK_SCHEMES || it == "http" || it == "https" }
@@ -131,6 +133,8 @@ class PlaybackService : MediaLibraryService() {
     @Volatile private var radioBitrate = 0
     private var lastTitle: String? = null
     private var radioRetries = 0
+    private var radioLostAt = 0L
+    private var radioPlayedId: String? = null
     private var skippedFiles = 0
     private val receiverLocks by lazy { StreamLocks(this) }
     /** A NAS file failed to open: the share is being reached again (the app shows a spinner). */
@@ -239,17 +243,9 @@ class PlaybackService : MediaLibraryService() {
                         )
                 }
         return ExoPlayer.Builder(this, factory)
-            // smb:// locations stream from the NAS, everything else as before.
-            .setMediaSourceFactory(
-                androidx.media3.exoplayer.source.DefaultMediaSourceFactory(RoutingDataSource.Factory(this))
-            )
-            // A second of audio is enough to start: stations then begin almost at once
-            // (default 2.5 s). Files fill the buffer immediately either way.
-            .setLoadControl(
-                androidx.media3.exoplayer.DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(30_000, 50_000, 1_000, 3_000)
-                    .build()
-            )
+            // Files (phone, NAS, servers) and stations are read and buffered differently.
+            .setMediaSourceFactory(MytifySources(this))
+            .setLoadControl(StationLoadControl())
             .build()
             .apply {
             setAudioAttributes(
@@ -283,23 +279,34 @@ class PlaybackService : MediaLibraryService() {
                     }
 
                     override fun onPlayerError(error: PlaybackException) {
-                        // Stations drop connections and hand out short-lived addresses:
-                        // ask the directory for the current address and try again twice
-                        // before telling the user.
+                        // Stations drop connections and hand out short-lived addresses: ask the
+                        // directory for the current one and try again. A station that was playing
+                        // lost the signal, so it is tried for minutes; one that never started, twice.
                         val id = currentMediaItem?.mediaId
-                        if (id != null && onAir(this@apply) && radioRetries < 2) {
-                            radioRetries++
-                            val player = this@apply
-                            Thread {
-                                val item = runCatching { carCallback.library.playableStation(id) }.getOrNull()
-                                handler.post {
-                                    if (player.currentMediaItem?.mediaId != id) return@post
-                                    if (item != null) player.replaceMediaItem(player.currentMediaItemIndex, item)
-                                    player.prepare()
-                                    player.play()
-                                }
-                            }.start()
-                            return
+                        if (id != null && onAir(this@apply)) {
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            if (radioRetries == 0) radioLostAt = now
+                            if (retryStation(radioPlayedId == id, radioRetries, now - radioLostAt)) {
+                                val attempt = radioRetries++
+                                reconnecting = true
+                                revision++
+                                val player = this@apply
+                                Thread {
+                                    val item = if (attempt % 5 == 0) runCatching { carCallback.library.playableStation(id) }.getOrNull() else null
+                                    handler.postDelayed(
+                                        {
+                                            // Paused or changed meanwhile: leave it.
+                                            if (player.currentMediaItem?.mediaId == id && player.playWhenReady && reconnecting) {
+                                                if (item != null) player.replaceMediaItem(player.currentMediaItemIndex, item)
+                                                player.seekToDefaultPosition()
+                                                player.prepare()
+                                            } else reconnecting = false
+                                        },
+                                        if (attempt == 0) 0L else 2_000L,
+                                    )
+                                }.start()
+                                return
+                            }
                         }
                         // A file on a NAS that does not open yet: reach the share again and retry
                         // for up to 15 s (NAS waking up, Wi-Fi not ready after the screen was off).
@@ -392,6 +399,7 @@ class PlaybackService : MediaLibraryService() {
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
                         if (isPlaying) {
                             radioRetries = 0
+                            radioPlayedId = currentMediaItem?.mediaId?.takeIf { onAir(this@apply) }
                             skippedFiles = 0
                             reconnecting = false
                             networkRetryId = null
@@ -878,7 +886,7 @@ class PlaybackService : MediaLibraryService() {
                             }
                         } ?: ""),
                         "bitrate" to radioBitrate,
-                        "reconnecting" to false,
+                        "reconnecting" to reconnecting,
                     )
                 },
             "pairingRequired" to (airplay?.state() == 2),
