@@ -178,7 +178,7 @@ class AndroidLibraryRepository extends LibraryRepository
   @override
   Future<Map<String,dynamic>?> pickM3u() async {
     final v=await _call('pickM3u');
-    return v is Map?Map<String,dynamic>.from(v as Map):null;
+    return v is Map?Map<String,dynamic>.from(v):null;
   }
   @override
   Future<bool> saveM3u(String name,String extension,String text) async => await _call('saveM3u',jsonEncode({'title':name,'extension':extension,'text':text}))==true;

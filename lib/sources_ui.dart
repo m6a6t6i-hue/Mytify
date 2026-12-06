@@ -434,7 +434,7 @@ class _PlexLoginFormState extends State<_PlexLoginForm> {
   String? error;
   int generation=0;
   Future<Map<String,dynamic>> call(String action,{String? server})=>widget.app.repository.plexAuth({
-    'action':action,if(session!=null)'session':session,if(server!=null)'server':server,
+    'action':action,if(session!=null)'session':session,'server':?server,
   });
   @override
   void dispose(){

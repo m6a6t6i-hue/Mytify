@@ -90,7 +90,7 @@ class _ListeningStatsPageState extends State<ListeningStatsPage>{
       for(final (i,v) in ranks.take(10).indexed)ListTile(
         contentPadding:EdgeInsets.zero,
         leading:Artwork(v.cover,size:44,circle:circle),
-        title:Text((i+1).toString()+'. '+v.title,maxLines:1,overflow:TextOverflow.ellipsis),
+        title:Text('${i+1}. ${v.title}',maxLines:1,overflow:TextOverflow.ellipsis),
         subtitle:Padding(padding:const EdgeInsets.only(top:4),child:LinearProgressIndicator(
           value:max>0?v.ms/max:0,color:accent,backgroundColor:softBorder,minHeight:3)),
         trailing:Text(listeningDuration(v.ms),style:Txt.meta),onTap:()=>open(v)),
@@ -114,7 +114,7 @@ class _ActivityBars extends StatelessWidget{
     return Column(children:[
       SizedBox(height:100,child:Row(crossAxisAlignment:CrossAxisAlignment.end,children:[
         for(final v in values)Expanded(child:Tooltip(
-          message:v.day+' · '+listeningDuration(v.ms),
+          message:'${v.day} · ${listeningDuration(v.ms)}',
           child:Padding(padding:const EdgeInsets.symmetric(horizontal:1),child:Container(
             height:v.ms==0?2:2+98*v.ms/max,color:v.ms==0?softBorder:accent)),
         )),

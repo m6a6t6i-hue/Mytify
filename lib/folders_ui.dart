@@ -6,7 +6,6 @@ import 'l10n.dart';
 import 'main.dart';
 import 'model.dart';
 import 'views.dart';
-import 'widgets.dart';
 
 class FolderBrowser extends StatefulWidget {
   final LibraryScreenState app;

@@ -53,7 +53,7 @@ class NativeLibraryRepository extends LibraryRepository
 
   @override
   Future<List<Map<String,dynamic>>> folderLocations(String sourceId) async =>
-      [for(final v in (await _api('/api/folder-locations?source='+Uri.encodeQueryComponent(sourceId))) as List) Map<String,dynamic>.from(v as Map)];
+      [for(final v in (await _api('/api/folder-locations?source=${Uri.encodeQueryComponent(sourceId)}')) as List) Map<String,dynamic>.from(v as Map)];
   @override
   Future<String> publishPlex(String source,String name,List<String> ids) async{
     final args={'source':source,'name':name,'ids':ids};
@@ -69,7 +69,7 @@ class NativeLibraryRepository extends LibraryRepository
   @override
   Future<Map<String,dynamic>?> pickM3u() async {
     final v=await _api('/api/playlist/file',method:'POST',body:{'action':'open'});
-    return v is Map?Map<String,dynamic>.from(v as Map):null;
+    return v is Map?Map<String,dynamic>.from(v):null;
   }
   @override
   Future<bool> saveM3u(String name,String extension,String text) async => await _api('/api/playlist/file',method:'POST',body:{'action':'save','title':name,'extension':extension,'text':text})==true;
@@ -80,7 +80,7 @@ class NativeLibraryRepository extends LibraryRepository
       await _api('/api/lyrics/file',method:'POST',body:{'action':'save','title':title,'extension':extension,'text':text})==true;
   @override
   Future<Map<String,dynamic>?> localLyrics(String id) async {
-    final value=await _api('/api/lyrics?id='+Uri.encodeQueryComponent(id));
+    final value=await _api('/api/lyrics?id=${Uri.encodeQueryComponent(id)}');
     return value is Map?Map<String,dynamic>.from(value):null;
   }
   @override

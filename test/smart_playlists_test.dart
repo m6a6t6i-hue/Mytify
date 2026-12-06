@@ -4,7 +4,7 @@ import 'package:mytify/model.dart';
 import 'package:mytify/library_index.dart';
 import 'package:mytify/library_rules.dart';
 import 'package:mytify/smart_playlists.dart';
-Track song(String id,int year,{bool liked=true})=>Track(id:id,title:id,artist:'Artist',album:'Album',albumArtist:'Artist',fileName:id+'.flac',format:'FLAC',size:1,year:year,liked:liked,sampleRate:96000,bitDepth:24);
+Track song(String id,int year,{bool liked=true})=>Track(id:id,title:id,artist:'Artist',album:'Album',albumArtist:'Artist',fileName:'$id.flac',format:'FLAC',size:1,year:year,liked:liked,sampleRate:96000,bitDepth:24);
 void main(){
  test('dynamic rule round trip and updated library',(){
    final p=SmartPlaylist.fromJson(const SmartPlaylist(id:'x',name:'90s',fromYear:1990,toYear:1999,

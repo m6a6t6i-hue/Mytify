@@ -38,9 +38,11 @@ class SmartPlaylistList extends StatelessWidget{
     final list=app.smartPlaylists.items.where((p)=>p.name.toLowerCase().contains(query.toLowerCase())).toList();
     app.visibleList=[];app.visiblePlaylist=null;
     return ListView.builder(padding:pagePadding(app),itemCount:list.length+1,itemBuilder:(_,i){
-      if(i==0)return Align(alignment:Alignment.centerLeft,child:TextButton.icon(
+      if(i==0) {
+        return Align(alignment:Alignment.centerLeft,child:TextButton.icon(
         onPressed:()=>unawaited(editSmartPlaylist(app,context)),
         icon:const Icon(Icons.add),label:Text(tr('Nowa inteligentna playlista'))));
+      }
       final p=list[i-1];
       final tracks=app.smartPlaylists.tracks(p,app.index,app.prefs.history);
       return ListTile(leading:PlaylistArt(tracks:tracks,size:48),
@@ -62,7 +64,7 @@ class SmartPlaylistPage extends StatelessWidget{
     if(p==null)return EmptyState(icon:Icons.queue_music_rounded,text:tr('Tej playlisty już nie ma'));
     final list=app.smartPlaylists.tracks(p,app.index,app.prefs.history);
     app.visibleList=list;app.visiblePlaylist=null;
-    return CustomScrollView(key:PageStorageKey('smart:'+id),slivers:[
+    return CustomScrollView(key:PageStorageKey('smart:$id'),slivers:[
       SliverToBoxAdapter(child:Padding(padding:pagePadding(app).copyWith(top:Sp.l,bottom:Sp.l),
         child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
           Row(children:[

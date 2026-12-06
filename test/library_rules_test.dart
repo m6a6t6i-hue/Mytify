@@ -4,7 +4,7 @@ import 'package:mytify/model.dart';
 import 'package:mytify/library_index.dart';
 import 'package:mytify/library_rules.dart';
 Track track(String id,int year,int depth,{String format='FLAC',bool liked=false})=>Track(
- id:id,title:id,artist:'Artist',album:'Album',albumArtist:'Artist',fileName:id+'.flac',
+ id:id,title:id,artist:'Artist',album:'Album',albumArtist:'Artist',fileName:'$id.flac',
  format:format,size:1,year:year,bitDepth:depth,sampleRate:96000,liked:liked);
 void main(){
  test('hi-res, liked and year filters compose',(){

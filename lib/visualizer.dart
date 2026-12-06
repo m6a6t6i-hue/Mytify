@@ -438,7 +438,7 @@ class _VisualizerScreenState extends State<VisualizerScreen> with SingleTickerPr
                                 ),
                               ),
                             if(scene>=10&&scene<=12)Text(tr('Pasma częstotliwości · widok względny'),style:const TextStyle(color:Colors.white70,fontSize:11)),
-                            if(scene==14)ValueListenableBuilder<WaveformFrame?>(valueListenable:waveform,builder:(_,frame,__)=>Text(
+                            if(scene==14)ValueListenableBuilder<WaveformFrame?>(valueListenable:waveform,builder:(_,frame,_)=>Text(
                               frame==null?tr('Brak próbek PCM'):tr('Mono PCM · {0} ms · przed regulacją głośności',[(frame.frames*1000/frame.sampleRate).toStringAsFixed(1)]),
                               style:const TextStyle(color:Colors.white70,fontSize:11))),
                             _bottom(t, s.playing),

@@ -775,7 +775,7 @@ class _LibraryPageState extends State<LibraryPage> {
     return words.every(key.contains);
   }
 
-  String get _ruleKey=>'library.rules.'+filter;
+  String get _ruleKey=>'library.rules.$filter';
   LibraryRuleResult _rules(){
     try{
       final j=jsonDecode(app.prefs.get<String>(_ruleKey,'{}')) as Map;
