@@ -99,6 +99,7 @@ object NetworkDevices {
             "flac" -> "audio/flac"
             "wav" -> "audio/wav"
             "m4a",
+            "alac",
             "mp4" -> "audio/mp4"
             "aac" -> "audio/aac"
             "aif",
@@ -337,6 +338,9 @@ class NetworkFileServer(
     private val sockets = ConcurrentHashMap.newKeySet<Socket>()
     private val token = java.util.UUID.randomUUID().toString()
     @Volatile private var allowed = ""
+    private val castAllowed = ConcurrentHashMap.newKeySet<String>()
+    private val castMode = target.kind == "cast"
+    private fun permits(id:String)=!closed && if(castMode)id in castAllowed else id==allowed&&allowed.isNotEmpty()
     private val thread =
         Thread {
                 while (!closed) {
@@ -363,14 +367,19 @@ class NetworkFileServer(
             }
 
     fun uri(id: String): String {
+        require(id.matches(Regex("[a-f0-9]{64}"))){"Invalid track ID"}
         catalog.uri(id)
-        allowed = id
+        if(castMode){
+            check(castAllowed.size<10000||id in castAllowed){"Cast queue is too large"}
+            castAllowed.add(id)
+        }else allowed = id
         val local =
             DatagramSocket().use {
                 it.connect(InetAddress.getByName(target.host), target.port)
                 it.localAddress.hostAddress
             }
-        return "http://$local:${server.localPort}/$token/$id"
+        val host=if(local.contains(":"))"[$local]" else local
+        return "http://$host:${server.localPort}/$token/$id"
     }
 
     private fun serve(s: Socket) {
@@ -396,8 +405,10 @@ class NetworkFileServer(
         }
         val output = s.getOutputStream()
         fun reply(code: Int, extra: String = "", body: ((OutputStream) -> Unit)? = null) {
+            // CORS is scoped by the session token and receiver IP check below.
+            val cors=if(castMode&&code in 200..299)"Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, HEAD, OPTIONS\r\nAccess-Control-Allow-Headers: Range, Content-Type, Accept-Encoding\r\nAccess-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges\r\n" else ""
             output.write(
-                "HTTP/1.1 $code ${if(code==200)"OK"else if(code==206)"Partial Content"else "Error"}\r\nConnection: close\r\n$extra\r\n"
+                "HTTP/1.1 $code ${if(code==200)"OK"else if(code==206)"Partial Content"else if(code==204)"No Content"else "Error"}\r\nConnection: close\r\n$cors$extra\r\n"
                     .toByteArray()
             )
             if (body != null && request[0] != "HEAD") body(output)
@@ -405,13 +416,14 @@ class NetworkFileServer(
         }
         val id = request[1].removePrefix("/$token/")
         if (
-            request[1] != "/$token/$allowed" ||
-                allowed.isEmpty() ||
-                request[0] !in listOf("GET", "HEAD")
+            request[1] != "/$token/$id" ||
+                !permits(id) ||
+                (request[0] !in listOf("GET", "HEAD") && !(castMode&&request[0]=="OPTIONS"))
         ) {
             reply(403)
             return
         }
+        if(request[0]=="OPTIONS"){reply(204,"Content-Length: 0\r\n");return}
         val track = catalog.track(id)
         val uri = catalog.uri(id)
         // Freeze the source and length for this request. A cached offline file
@@ -439,7 +451,7 @@ class NetworkFileServer(
         }
         if(original!=null){
             val mime=NetworkDevices.mime(track.optString("format"))
-            if(closed||allowed!=id){reply(403);return}
+            if(!permits(id)){reply(403);return}
             val extra="Content-Type: $mime\r\nContent-Length: ${end-start+1}\r\nAccept-Ranges: bytes\r\ntransferMode.dlna.org: Streaming\r\n"+
                 if(range!=null)"Content-Range: bytes $start-$end/$len\r\n" else ""
             // A HEAD request obtains metadata without opening the audio body.
@@ -448,7 +460,7 @@ class NetworkFileServer(
                 reply(if(range==null)200 else 206,extra){out->
                     var left=end-start+1
                     val buffer=ByteArray(65536)
-                    while(left>0&&!closed&&allowed==id){
+                    while(left>0&&permits(id)){
                         val n=audio.read(buffer,0,minOf(buffer.size.toLong(),left).toInt())
                         if(n<=0)throw EOFException("Incomplete original audio stream")
                         out.write(buffer,0,n)
@@ -458,7 +470,7 @@ class NetworkFileServer(
             }
             return
         }
-        if (uri.scheme == "smb") {
+        if (uri.scheme == "smb" || (castMode&&uri.scheme=="dav")) {
             // NAS track cast to a renderer: stream the requested range straight from the share.
             NetworkSources.stream(context, uri, start).use { input ->
                 val mime = NetworkDevices.mime(track.optString("format"))
@@ -469,7 +481,7 @@ class NetworkFileServer(
                 ) { out ->
                     var left = end - start + 1
                     val buffer = ByteArray(65536)
-                    while (left > 0 && !closed) {
+                    while (left > 0 && permits(id)) {
                         val n = input.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
                         if (n < 0) break
                         out.write(buffer, 0, n)
@@ -490,7 +502,7 @@ class NetworkFileServer(
                 ) { out ->
                     var left = end - start + 1
                     val buffer = ByteArray(65536)
-                    while (left > 0 && !closed) {
+                    while (left > 0 && permits(id)) {
                         val n = file.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
                         if (n < 0) break
                         out.write(buffer, 0, n)
@@ -504,6 +516,7 @@ class NetworkFileServer(
     override fun close() {
         closed = true
         allowed = ""
+        castAllowed.clear()
         runCatching { server.close() }
         sockets.forEach { runCatching { it.close() } }
         workers.shutdownNow()
