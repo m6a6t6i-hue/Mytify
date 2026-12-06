@@ -42,6 +42,8 @@ pub struct Track {
     pub sample_rate: u32,
     pub bit_depth: u8,
     pub added_at: i64,
+    #[serde(default)]
+    pub year: u32,
     pub cover: Option<String>,
     pub liked: bool,
     pub available: bool,
@@ -127,7 +129,7 @@ pub struct Catalog {
     db: Mutex<Connection>,
 }
 
-const TRACK_SELECT: &str = "SELECT t.id,t.title,t.artist,t.album,t.album_artist,t.file_name,t.format,t.size,t.duration_ms,t.track_number,t.disc_number,t.sample_rate,t.bit_depth,t.added_at,t.cover,t.liked,MAX(CASE WHEN l.available=1 AND s.state IN ('online','partial','scanning') THEN 1 ELSE 0 END),COUNT(l.path_key),MIN(CASE WHEN s.kind='managed' THEN 1 ELSE 0 END),MAX(CASE WHEN s.kind='downloads' AND l.available=1 THEN 1 ELSE 0 END),MAX(CASE WHEN s.kind IN ('smb','webdav','subsonic') THEN 1 ELSE 0 END) FROM tracks t JOIN locations l ON l.track_id=t.id JOIN sources s ON s.id=l.source_id";
+const TRACK_SELECT: &str = "SELECT t.id,t.title,t.artist,t.album,t.album_artist,t.file_name,t.format,t.size,t.duration_ms,t.track_number,t.disc_number,t.sample_rate,t.bit_depth,t.added_at,t.cover,t.liked,MAX(CASE WHEN l.available=1 AND s.state IN ('online','partial','scanning') THEN 1 ELSE 0 END),COUNT(l.path_key),MIN(CASE WHEN s.kind='managed' THEN 1 ELSE 0 END),MAX(CASE WHEN s.kind='downloads' AND l.available=1 THEN 1 ELSE 0 END),MAX(CASE WHEN s.kind IN ('smb','webdav','subsonic') THEN 1 ELSE 0 END),t.year FROM tracks t JOIN locations l ON l.track_id=t.id JOIN sources s ON s.id=l.source_id";
 
 fn track_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
     Ok(Track {
@@ -152,10 +154,17 @@ fn track_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Track> {
         managed: r.get(18)?,
         offline: r.get(19)?,
         remote: r.get(20)?,
+        year: r.get(21)?,
         edited: false,
         metadata_source: String::new(),
         release_id: None,
     })
+}
+
+pub(crate) fn tag_year(tag:Option<&lofty::tag::Tag>)->u32{
+    tag.and_then(|t|t.get_string(ItemKey::RecordingDate).or_else(||t.get_string(ItemKey::Year)))
+        .and_then(|s|s.trim().get(..4)).and_then(|s|s.parse::<u32>().ok())
+        .filter(|y|(1000..=9999).contains(y)).unwrap_or(0)
 }
 
 pub fn now_ms() -> i64 {
@@ -293,6 +302,8 @@ impl Catalog {
           CREATE TABLE IF NOT EXISTS remote_playlists(source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,remote_id TEXT NOT NULL,local_id TEXT NOT NULL,server_hash TEXT NOT NULL,local_hash TEXT NOT NULL,PRIMARY KEY(source_id,remote_id));
           PRAGMA user_version=4;
           UPDATE sources SET state='partial' WHERE state='scanning';")?;
+        let has_year:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('tracks') WHERE name='year')",[],|r|r.get(0))?;
+        if !has_year{db.execute_batch("ALTER TABLE tracks ADD COLUMN year INTEGER NOT NULL DEFAULT 0;")?;}
         // Additive schema: all catalog writers, including scan/download, participate.
         db.execute_batch(r#"CREATE TABLE IF NOT EXISTS ui_catalog_revision(id INTEGER PRIMARY KEY CHECK(id=1),rev INTEGER NOT NULL,floor INTEGER NOT NULL);
           INSERT OR IGNORE INTO ui_catalog_revision VALUES(1,0,0);
@@ -1308,6 +1319,8 @@ impl Catalog {
             _ => "AUDIO",
         };
         tx.execute("INSERT OR IGNORE INTO tracks(id,title,artist,album,album_artist,file_name,format,size,duration_ms,track_number,disc_number,sample_rate,bit_depth,added_at,cover,liked) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",params![hash,title,artist,album,album_artist,name,format,size,properties.duration().as_millis() as i64,tag.and_then(|t|t.track()).unwrap_or(0),tag.and_then(|t|t.disk()).unwrap_or(0),properties.sample_rate().unwrap_or(0),properties.bit_depth().unwrap_or(0),now_ms(),cover,old_liked])?;
+        let year=tag_year(tag);
+        tx.execute("UPDATE tracks SET year=?2 WHERE id=?1 AND year<>?2",params![hash,year])?;
         if old_liked {
             tx.execute("UPDATE tracks SET liked=1 WHERE id=?", [&hash])?;
         }

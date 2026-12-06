@@ -271,6 +271,8 @@ impl Catalog {
                 params![id, search_key(&format!("{title} {artist} {album} {album_artist} {}", e.name))],
             )?;
         }
+        let year=crate::catalog::tag_year(tag);
+        tx.execute("UPDATE tracks SET year=?2 WHERE id=?1 AND year<>?2",params![id,year])?;
         tx.execute("INSERT INTO locations(source_id,path_key,path,track_id,size,modified,seen,available,display_name) VALUES(?1,?2,?3,?4,?5,?6,?7,1,?8) ON CONFLICT(source_id,path_key) DO UPDATE SET path=excluded.path,track_id=excluded.track_id,size=excluded.size,modified=excluded.modified,seen=excluded.seen,available=1,display_name=excluded.display_name",
             params![source,key,e.href,id,e.size as i64,e.version,generation,e.name])?;
         tx.commit()?;

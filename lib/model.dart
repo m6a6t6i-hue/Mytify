@@ -28,7 +28,8 @@ class Track {
       discNumber,
       sampleRate,
       bitDepth,
-      addedAt;
+      addedAt,
+      year;
   final bool liked, available, managed, edited;
 
   /// A complete copy on this device ("Pobrane") / lives on a network source.
@@ -57,6 +58,7 @@ class Track {
     this.sampleRate = 0,
     this.bitDepth = 0,
     this.addedAt = 0,
+    this.year = 0,
     this.cover,
     this.liked = false,
     this.available = true,
@@ -83,6 +85,7 @@ class Track {
     sampleRate: (j['sampleRate'] as num?)?.toInt() ?? 0,
     bitDepth: (j['bitDepth'] as num?)?.toInt() ?? 0,
     addedAt: (j['addedAt'] as num?)?.toInt() ?? 0,
+    year: (j['year'] as num?)?.toInt() ?? 0,
     cover: j['cover'] as String?,
     liked: j['liked'] == true,
     available: j['available'] != false,
@@ -109,6 +112,7 @@ class Track {
     'sampleRate': sampleRate,
     'bitDepth': bitDepth,
     'addedAt': addedAt,
+    'year': year,
     'cover': cover,
     'liked': liked,
     'available': available,
@@ -130,7 +134,7 @@ class Track {
       fileName == t.fileName && format == t.format && size == t.size &&
       durationMs == t.durationMs && trackNumber == t.trackNumber &&
       discNumber == t.discNumber && sampleRate == t.sampleRate &&
-      bitDepth == t.bitDepth && addedAt == t.addedAt && cover == t.cover &&
+      bitDepth == t.bitDepth && addedAt == t.addedAt && year == t.year && cover == t.cover &&
       liked == t.liked && available == t.available && managed == t.managed &&
       offline == t.offline && remote == t.remote &&
       locationCount == t.locationCount && edited == t.edited &&

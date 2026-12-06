@@ -2036,6 +2036,7 @@ class Catalog(private val context: Context) :
                 "format" to d.name.substringAfterLast('.').uppercase(),
                 "size" to d.size,
                 "durationMs" to 0,
+                "year" to 0,
                 "trackNumber" to 0,
                 "discNumber" to 0,
                 "sampleRate" to 0,
@@ -2068,6 +2069,10 @@ class Catalog(private val context: Context) :
                 .forEach { (k, v) ->
                     raw.put(k, r.extractMetadata(v)?.substringBefore('/')?.toLongOrNull() ?: 0)
                 }
+            val year=(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)
+                ?: r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE))
+                ?.trim()?.take(4)?.toIntOrNull()?.takeIf{it in 1000..9999} ?: 0
+            raw.put("year",year)
             r.embeddedPicture
                 ?.takeIf { it.size <= 8 * 1024 * 1024 }
                 ?.let { bytes ->

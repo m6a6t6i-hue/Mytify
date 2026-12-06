@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -13,6 +14,8 @@ import 'design.dart';
 import 'downloads_ui.dart';
 import 'ingest.dart';
 import 'library_index.dart';
+import 'library_rules.dart';
+import 'library_rules_ui.dart';
 import 'folders_ui.dart';
 import 'folder_index.dart';
 import 'links.dart';
@@ -747,7 +750,7 @@ class _LibraryPageState extends State<LibraryPage> {
 
   static final sorts = {
     'albums': [('added', tr('Ostatnio dodane')), ('title', tr('Tytuł')), ('artist', tr('Artysta')), ('played', tr('Ostatnio słuchane')), ('plays', tr('Najczęściej słuchane'))],
-    'tracks': [('added', tr('Ostatnio dodane')), ('title', tr('Tytuł')), ('artist', tr('Artysta')), ('album', tr('Album')), ('duration', tr('Długość')), ('filename', tr('Nazwa pliku')), ('track', tr('Numer utworu')), ('format', tr('Format')), ('rate', tr('Częstotliwość próbkowania')), ('size', tr('Rozmiar pliku')), ('played', tr('Ostatnio słuchane')), ('plays', tr('Najczęściej słuchane'))],
+    'tracks': [('added', tr('Ostatnio dodane')), ('title', tr('Tytuł')), ('artist', tr('Artysta')), ('album', tr('Album')), ('duration', tr('Długość')), ('filename', tr('Nazwa pliku')), ('track', tr('Numer utworu')), ('format', tr('Format')), ('rate', tr('Częstotliwość próbkowania')), ('size', tr('Rozmiar pliku')), ('year', tr('Rok wydania')), ('played', tr('Ostatnio słuchane')), ('plays', tr('Najczęściej słuchane'))],
     'artists': [('name', tr('Nazwa')), ('albums', tr('Liczba albumów'))],
     'playlists': [('name', tr('Nazwa')), ('size', tr('Liczba utworów'))],
   };
@@ -762,6 +765,27 @@ class _LibraryPageState extends State<LibraryPage> {
     if (words.isEmpty) return true;
     final key = searchKey(text);
     return words.every(key.contains);
+  }
+
+  String get _ruleKey=>'library.rules.'+filter;
+  LibraryRuleResult _rules(){
+    try{
+      final j=jsonDecode(app.prefs.get<String>(_ruleKey,'{}')) as Map;
+      final filters=LibraryRules.fromJson(Map<String,dynamic>.from(j['filters'] as Map? ?? {}));
+      final sorts=<SortRule>[];
+      for(final raw in (j['sorts'] as List? ?? [])){
+        final r=SortRule.fromJson(Map<String,dynamic>.from(raw as Map));
+        if(SortRule.fields.contains(r.field) && !sorts.any((s)=>s.field==r.field) && sorts.length<3){sorts.add(r);}
+      }
+      return (filters:filters,sorts:sorts);
+    }catch(_){return (filters:const LibraryRules(),sorts:const <SortRule>[]);}
+  }
+  Future<void> _advanced() async{
+    final before=_rules();
+    final key=_ruleKey;
+    final result=await editLibraryRules(context,app.tracks,before.filters,before.sorts);
+    if(result==null||!mounted)return;
+    setState(()=>app.prefs.set(key,jsonEncode({'filters':result.filters.toJson(),'sorts':result.sorts.map((r)=>r.toJson()).toList()})));
   }
 
   Object? _albumsKey, _tracksKey;
@@ -798,10 +822,18 @@ class _LibraryPageState extends State<LibraryPage> {
     final h = app.prefs.history;
     final s = sortFor('tracks');
     final desc = descFor('tracks');
-    final key = Object.hash(identityHashCode(app.index), s, desc, filterText.text, s == 'played' || s == 'plays' ? h.revision : 0);
+    final advanced=_rules();
+    final historySort=s=='played'||s=='plays'||advanced.sorts.any((r)=>r.field=='played'||r.field=='plays');
+    final key=(app.index,s,desc,filterText.text,filter,app.prefs.get<String>(_ruleKey,'{}'),historySort?h.revision:0);
     if (key == _tracksKey) return _tracksCache;
     final index = app.index;
-    final list = filterText.text.trim().isEmpty ? List.of(index.tracks) : index.searchTracks(filterText.text);
+    final list = (filterText.text.trim().isEmpty ? index.tracks : index.searchTracks(filterText.text))
+        .where(advanced.filters.matches).toList();
+    if(advanced.sorts.isNotEmpty){
+      list.sort((a,b)=>compareByRules(a,b,advanced.sorts,index,h));
+      _tracksKey=key;
+      return _tracksCache=list;
+    }
     int cmp(Track a, Track b) => switch (s) {
       'title' => index.titleKey[a.id]!.compareTo(index.titleKey[b.id]!),
       'artist' => index.artistAlbumKey[a.id]!.compareTo(index.artistAlbumKey[b.id]!),
@@ -815,6 +847,7 @@ class _LibraryPageState extends State<LibraryPage> {
       'format' => a.format.compareTo(b.format),
       'rate' => a.sampleRate.compareTo(b.sampleRate),
       'size' => a.size.compareTo(b.size),
+      'year' => a.year.compareTo(b.year),
       'played' => (h.lastPlayed[b.id] ?? 0).compareTo(h.lastPlayed[a.id] ?? 0),
       'plays' => h.count(b.id).compareTo(h.count(a.id)),
       _ => b.addedAt.compareTo(a.addedAt),
@@ -847,6 +880,12 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 
   void _setSort(String f, String key) => app.refresh(() {
+    if(f=='tracks'){
+      final current=_rules();
+      if(current.sorts.isNotEmpty){
+        app.prefs.set(_ruleKey,jsonEncode({'filters':current.filters.toJson(),'sorts':[]}));
+      }
+    }
     if (sortFor(f) == key) {
       app.prefs.set('desc.$f', !descFor(f));
     } else {
@@ -1019,6 +1058,12 @@ class _LibraryPageState extends State<LibraryPage> {
               ],
             ),
           ),
+          if(f=='tracks'||f=='downloaded')
+            Align(alignment:Alignment.centerLeft,child:TextButton.icon(
+              onPressed:()=>unawaited(_advanced()),
+              icon:Icon(Icons.tune_rounded,color:_rules().filters.active||_rules().sorts.isNotEmpty?accent:secondaryText,size:18),
+              label:Text(tr('Filtry i sortowanie')+(_rules().filters.active||_rules().sorts.isNotEmpty?' •':'')),
+            )),
           Padding(
               padding: const EdgeInsets.only(top: Sp.s),
               child: Row(
