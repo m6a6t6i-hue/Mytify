@@ -283,11 +283,23 @@ class Catalog(private val context: Context) :
 
     internal fun localLyrics(id:String):JSONObject?{
         val locations=readableDatabase.rawQuery(
-            "SELECT l.uri FROM locations l LEFT JOIN sources s ON s.id=l.source WHERE l.track=? AND l.available=1 AND COALESCE(s.kind,'local') NOT IN ('smb','webdav','subsonic')",
+            "SELECT l.uri FROM locations l LEFT JOIN sources s ON s.id=l.source WHERE l.track=? AND l.available=1 AND COALESCE(s.kind,'local') NOT IN ('webdav','subsonic') AND COALESCE(s.state,'online')<>'offline' ORDER BY CASE WHEN l.uri LIKE 'smb:%' THEN 1 ELSE 0 END,l.uri",
             arrayOf(id)).use { c->buildList { while(c.moveToNext())add(Uri.parse(c.getString(0))) } }
         for(uri in locations){
-            if(uri.scheme !in listOf("file","content"))continue
-            val result=runCatching { LocalLyrics.read(context,uri) }.getOrNull()
+            val result=runCatching {
+                if(uri.scheme=="smb"){
+                    val source=uri.authority ?: return@runCatching null
+                    val settings=SmbSettings.parse(sourceSettings(source) ?: return@runCatching null)
+                    val parts=uri.pathSegments
+                    if(parts.isEmpty() || parts.any{it=="." || it==".." || '/' in it || '\\' in it})return@runCatching null
+                    val root=SmbSettings.segments(settings.inside())
+                    if(parts.size<=root.size || !parts.take(root.size).zip(root).all{(x,y)->x.equals(y,true)})return@runCatching null
+                    val path=parts.joinToString("/")
+                    Smb.with(source,settings,Secrets.load(context,source) ?: "") { share ->
+                        LocalLyrics.readSmb(share,path)
+                    }
+                }else if(uri.scheme in listOf("file","content"))LocalLyrics.read(context,uri) else null
+            }.getOrNull()
             if(result!=null)return result
         }
         return null

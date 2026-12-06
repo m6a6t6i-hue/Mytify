@@ -861,11 +861,11 @@ impl Catalog {
         }
         bail!("Plik jest niedostępny. Podłącz źródło i wykonaj ponowny skan.")
     }
-    /// Local-only lyrics lookup. Never wake a NAS just to display lyrics.
+    /// Local and available SMB lyrics lookup. Do not reconnect offline sources.
     pub fn local_lyrics(&self,id:&str)->Result<serde_json::Value>{
         let paths:Vec<String>={
             let db=self.db()?;
-            let mut stmt=db.prepare("SELECT l.path FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?1 AND l.available=1 AND s.kind NOT IN ('smb','webdav','subsonic') ORDER BY l.path")?;
+            let mut stmt=db.prepare("SELECT l.path FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?1 AND l.available=1 AND s.kind NOT IN ('webdav','subsonic') AND s.state<>'offline' ORDER BY CASE WHEN s.kind='smb' THEN 1 ELSE 0 END,l.path")?;
             let rows=stmt.query_map([id],|r|r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
             rows
         };

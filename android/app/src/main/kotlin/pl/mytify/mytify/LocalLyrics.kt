@@ -61,6 +61,28 @@ internal object LocalLyrics {
         val embedded=resolver.openInputStream(uri)?.buffered()?.use { embedded(it) }
         return embedded?.let { obj("text" to it,"source" to "embedded") }
     }
+    /** Read only matching sidecars below an already configured share root. */
+    fun readSmb(share:com.hierynomus.smbj.share.DiskShare,audio:String):JSONObject?{
+        val stem=audio.substringBeforeLast('.')
+        for(ext in listOf("ttml","lrc","txt")){
+            val path=stem+"."+ext
+            if(!share.fileExists(path.replace('/','\\')))continue
+            val bytes=Smb.openFile(share,path).use{file->
+                val out=java.io.ByteArrayOutputStream()
+                val buffer=ByteArray(16384)
+                var at=0L
+                while(at<=LIMIT){
+                    val n=file.read(buffer,at,0,minOf(buffer.size,LIMIT+1-at.toInt()))
+                    if(n<=0)break
+                    out.write(buffer,0,n);at+=n
+                }
+                out.toByteArray().takeIf{it.size<=LIMIT}
+            } ?: continue
+            val s=text(bytes) ?: continue
+            return obj("text" to s,"source" to ext)
+        }
+        return null
+    }
     private fun InputStream.exact(n:Int):ByteArray?{
         val b=ByteArray(n);var at=0
         while(at<n){val k=read(b,at,n-at);if(k<=0)return null;at+=k}

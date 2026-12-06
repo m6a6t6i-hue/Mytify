@@ -197,6 +197,7 @@ class MainActivity : FlutterActivity() {
     private fun handle(call: MethodCall, r: MethodChannel.Result) {
         try {
             when (call.method) {
+                "localLyrics" -> background(r, networkWorker) { catalog.localLyrics(call.arguments as String) ?: JSONObject.NULL }
                 "findLyrics" -> background(r, networkWorker) { LyricsLookup.find(JSONObject(call.arguments as String)) ?: JSONObject.NULL }
                 "transfer" -> {
                     val args = JSONObject(call.arguments as String)
@@ -633,7 +634,6 @@ class MainActivity : FlutterActivity() {
                             "loadDelta" -> catalog.loadDelta(call.argument<String>("revision"))
                             "artistPhotos" -> catalog.artistPhotos()
                             "sources" -> catalog.sourceList()
-                            "localLyrics" -> catalog.localLyrics(call.arguments as String) ?: JSONObject.NULL
                             "uri" ->
                                 JSONObject.quote(catalog.uri(call.arguments as String).toString())
                             "like" -> {
