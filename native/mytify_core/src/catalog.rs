@@ -560,7 +560,7 @@ impl Catalog {
                 "UPDATE sources SET state=?1 WHERE id=?2 AND state<>'scanning'",
                 params![state, source.id],
             )?;
-            if reachable && source.kind == "subsonic" {
+            if reachable && matches!(source.kind.as_str(),"subsonic"|"jellyfin") {
                 let _ = self.flush_pending(&source.id);
             }
         }
@@ -683,7 +683,7 @@ impl Catalog {
         // A music server keeps its own favourites: remember the change and send it when
         // the server is reachable. The newest local choice replaces an unsent older one.
         let remote: Vec<(String, String)> = {
-            let mut stmt = tx.prepare("SELECT l.source_id,l.path FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?1 AND s.kind='subsonic'")?;
+            let mut stmt = tx.prepare("SELECT l.source_id,l.path FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?1 AND s.kind IN ('subsonic','jellyfin')")?;
             let rows = stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
             rows
         };

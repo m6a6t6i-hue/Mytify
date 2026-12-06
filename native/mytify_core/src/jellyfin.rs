@@ -14,7 +14,7 @@ const MAX_ART:usize=4*1024*1024;
 pub struct Track {
     pub id:String,pub title:String,pub album:String,pub artist:String,pub album_artist:String,
     pub album_id:String,pub duration_ms:u64,pub track:u32,pub disc:u32,pub year:u32,
-    pub size:u64,pub format:String,pub sample_rate:u32,pub bit_depth:u8,pub favorite:bool,
+    pub size:u64,pub format:String,pub sample_rate:u32,pub bit_depth:u8,pub favorite:bool,pub favorite_known:bool,
     pub artwork:Option<String>,
 }
 fn text(v:&Value,key:&str)->String{v[key].as_str().unwrap_or("").trim().chars().take(2048).collect()}
@@ -52,7 +52,7 @@ impl Track {
             size:source.and_then(|s|s["Size"].as_u64()).unwrap_or(0),format,
             sample_rate:stream.and_then(|s|s["SampleRate"].as_u64()).filter(|n|*n<=768000).unwrap_or(0) as u32,
             bit_depth:if lossless{stream.and_then(|s|s["BitDepth"].as_u64()).filter(|n|(1..=64).contains(n)).unwrap_or(0) as u8}else{0},
-            favorite:v["UserData"]["IsFavorite"].as_bool().unwrap_or(false),artwork})
+            favorite:v["UserData"]["IsFavorite"].as_bool().unwrap_or(false),favorite_known:v["UserData"]["IsFavorite"].is_boolean(),artwork})
     }
 }
 pub(crate) fn clean_address(address:&str)->Result<Url>{
@@ -100,7 +100,7 @@ impl Jellyfin{
         let mut u=self.endpoint(&["Items"])?;
         u.query_pairs_mut().append_pair("UserId",&self.user).append_pair("Recursive","true")
             .append_pair("IncludeItemTypes","Audio").append_pair("Fields","MediaSources,MediaStreams")
-            .append_pair("SortBy","AlbumArtist,Album,SortName").append_pair("EnableTotalRecordCount","true").append_pair("SortOrder","Ascending")
+            .append_pair("SortBy","AlbumArtist,Album,SortName").append_pair("EnableTotalRecordCount","true").append_pair("EnableUserData","true").append_pair("SortOrder","Ascending")
             .append_pair("StartIndex",&offset.to_string()).append_pair("Limit",&PAGE.to_string());
         let bytes=Self::bytes(self.get(u,"application/json",None)?,MAX_JSON)?;
         let value:Value=serde_json::from_slice(&bytes).map_err(|_|anyhow!("Invalid Jellyfin catalog response"))?;
@@ -133,6 +133,16 @@ impl Jellyfin{
         let response=self.client.post(self.endpoint(&["Sessions","Logout"])?).header(AUTHORIZATION,&self.auth)
             .send().map_err(|_|anyhow!("Jellyfin logout failed"))?;
         ensure!(response.status().is_success(),"Jellyfin logout failed");
+        Ok(())
+    }
+    pub fn favorite(&self,id:&str,liked:bool)->Result<()>{
+        ensure!(id_ok(id),"Invalid Jellyfin item ID");
+        let mut url=self.endpoint(&["UserFavoriteItems",id])?;
+        url.query_pairs_mut().append_pair("userId",&self.user);
+        let method=if liked{reqwest::Method::POST}else{reqwest::Method::DELETE};
+        let response=self.client.request(method,url).header(AUTHORIZATION,&self.auth)
+            .send().map_err(|_|anyhow!("Jellyfin favorite sync connection failed"))?;
+        ensure!(response.status().is_success(),"Jellyfin favorite sync HTTP {}",response.status().as_u16());
         Ok(())
     }
     pub fn ping(&self)->Result<()>{

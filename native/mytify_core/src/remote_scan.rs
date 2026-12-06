@@ -545,6 +545,10 @@ impl Catalog {
 
     /// Sends waiting favourites and plays. Stops at the first network error and keeps the rest.
     pub fn flush_pending(&self, source: &str) -> Result<usize> {
+        if self.network_settings(source)?.is_some_and(|c|c.protocol=="jellyfin"){
+            let _guard=JELLYFIN_SYNC.lock().unwrap_or_else(|e|e.into_inner());
+            return self.flush_jellyfin_locked(source);
+        }
         let rows: Vec<(i64, String, String, String, i64)> = {
             let db = self.db()?;
             let mut stmt = db.prepare("SELECT id,kind,item,value,created FROM pending_sync WHERE source_id=?1 ORDER BY id")?;
@@ -615,7 +619,29 @@ impl Catalog {
 }
 
 
+// Serialize Jellyfin scans and outgoing favorites so a stale catalog page
+// cannot overwrite a local change whose pending row was just acknowledged.
+static JELLYFIN_SYNC:std::sync::Mutex<()>=std::sync::Mutex::new(());
 impl Catalog{
+    fn flush_jellyfin_locked(&self,source:&str)->Result<usize>{
+        let rows:Vec<(i64,String,String)>={
+            let db=self.db()?;
+            let mut stmt=db.prepare("SELECT id,item,value FROM pending_sync WHERE source_id=?1 AND kind='star' ORDER BY id LIMIT 200")?;
+            let rows=stmt.query_map([source],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        if rows.is_empty(){return Ok(0);}
+        let client=self.jellyfin_client(source)?;
+        let mut sent=0;
+        for (row,item,value) in rows{
+            // A rapid second click may already have replaced this row.
+            if !self.db()?.query_row("SELECT EXISTS(SELECT 1 FROM pending_sync WHERE id=?)",[row],|r|r.get::<_,bool>(0))?{continue;}
+            client.favorite(&item,value=="1")?;
+            self.db()?.execute("DELETE FROM pending_sync WHERE id=?",[row])?;
+            sent+=1;
+        }
+        Ok(sent)
+    }
     pub(crate) fn jellyfin_client(&self,id:&str)->Result<Arc<crate::jellyfin::Jellyfin>>{
         let config=self.network_settings(id)?.ok_or_else(||anyhow!("Missing Jellyfin settings"))?;
         anyhow::ensure!(config.protocol=="jellyfin","Wrong source protocol");
@@ -632,6 +658,7 @@ impl Catalog{
     }
     pub(crate) fn scan_jellyfin(&self,source:&crate::catalog::Source,generation:&str,cancel:&AtomicBool,
         progress:&mut dyn FnMut(Progress),report:&mut Report)->Result<()>{
+        let _guard=JELLYFIN_SYNC.lock().unwrap_or_else(|e|e.into_inner());
         progress(Progress{done:0,total:0,name:source.name.clone()});
         let client=match self.jellyfin_client(&source.id).and_then(|c|c.ping().map(|_|c)){
             Ok(c)=>c,
@@ -641,6 +668,7 @@ impl Catalog{
             }
         };
         self.db()?.execute("UPDATE sources SET state='scanning' WHERE id=?", [&source.id])?;
+        if let Err(e)=self.flush_jellyfin_locked(&source.id){report.error(format!("{}: {e}",source.name));}
         let mut seen=std::collections::HashSet::new();
         let mut covers=std::collections::HashMap::<String,Option<String>>::new();
         let mut offset=0usize;
@@ -710,11 +738,14 @@ impl Catalog{
         let mut db=self.db()?;
         let tx=db.transaction()?;
         let prior:Option<String>=tx.query_row("SELECT modified FROM locations WHERE source_id=?1 AND path_key=?2",params![source,song.id],|r|r.get(0)).optional()?;
-        // Favorites are imported once. There is deliberately no Jellyfin
-        // writeback until conflict handling is implemented.
+        // Preserve pending local changes; pull server favorites only when known.
         tx.execute("INSERT INTO tracks(id,title,artist,album,album_artist,file_name,format,size,duration_ms,track_number,disc_number,sample_rate,bit_depth,cover,added_at,liked,year) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17) ON CONFLICT(id) DO UPDATE SET title=excluded.title,artist=excluded.artist,album=excluded.album,album_artist=excluded.album_artist,file_name=excluded.file_name,format=excluded.format,size=excluded.size,duration_ms=excluded.duration_ms,track_number=excluded.track_number,disc_number=excluded.disc_number,sample_rate=excluded.sample_rate,bit_depth=excluded.bit_depth,cover=COALESCE(excluded.cover,tracks.cover),year=excluded.year",
             params![id,song.title,song.artist,song.album,song.album_artist,name,song.format,size,duration,song.track,song.disc,song.sample_rate,song.bit_depth,cover,now_ms(),song.favorite,song.year])?;
         crate::metadata::reindex(&tx,&id)?;
+        if song.favorite_known{
+            tx.execute("UPDATE tracks SET liked=?1 WHERE id=?2 AND NOT EXISTS(SELECT 1 FROM pending_sync WHERE source_id=?3 AND kind='star' AND item=?4)",
+                params![song.favorite,id,source,song.id])?;
+        }
         tx.execute("INSERT INTO locations(source_id,path_key,path,track_id,size,modified,seen,available,display_name) VALUES(?1,?2,?2,?3,?4,?5,?6,1,?7) ON CONFLICT(source_id,path_key) DO UPDATE SET track_id=excluded.track_id,size=excluded.size,modified=excluded.modified,seen=excluded.seen,available=1,display_name=excluded.display_name",
             params![source,song.id,id,size,version,generation,name])?;
         tx.commit()?;

@@ -153,7 +153,9 @@ object NetworkSources {
             val ok =
                 runCatching {
                         if(c.sourceSettings(id)?.optString("protocol")=="jellyfin"){
-                            c.jellyfin(id).ping();true
+                            c.jellyfin(id).ping()
+                            runCatching{c.flushPending(id)}
+                            true
                         }else if (c.sourceSettings(id)?.optString("protocol") == "subsonic") {
                             c.server(id).describe()
                             runCatching { c.flushPending(id) }

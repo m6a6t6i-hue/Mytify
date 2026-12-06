@@ -81,12 +81,12 @@ internal class JellyfinClient(address:String,token:String,private val user:Strin
                 source?.optLong("Size")?.coerceAtLeast(0)?:0,format,
                 stream?.optInt("SampleRate")?.takeIf{it in 1..768000}?:0,
                 if(format in setOf("FLAC","ALAC","WAV","AIFF"))stream?.optInt("BitDepth")?.takeIf{it in 1..64}?:0 else 0,
-                v.optJSONObject("UserData")?.optBoolean("IsFavorite")?:false,art)
+                v.optJSONObject("UserData")?.optBoolean("IsFavorite")?:false,v.optJSONObject("UserData")?.opt("IsFavorite") is Boolean,art)
         }
     }
     data class Song(val id:String,val title:String,val album:String,val artist:String,val albumArtist:String,
         val durationMs:Long,val track:Int,val disc:Int,val year:Int,val size:Long,val format:String,
-        val sampleRate:Int,val bitDepth:Int,val favorite:Boolean,val artwork:String?)
+        val sampleRate:Int,val bitDepth:Int,val favorite:Boolean,val favoriteKnown:Boolean,val artwork:String?)
     data class Page(val tracks:List<Song>,val rawCount:Int,val total:Int)
     private val base:HttpUrl
     private val auth:String
@@ -130,6 +130,14 @@ internal class JellyfinClient(address:String,token:String,private val user:Strin
             .post(ByteArray(0).toRequestBody(null)).build()
         client.newCall(request).execute().use{require(it.isSuccessful){"Jellyfin logout failed"}}
     }
+    fun favorite(id:String,liked:Boolean){
+        require(validId(id))
+        val url=endpoint("UserFavoriteItems",id).addQueryParameter("userId",user).build()
+        val builder=Request.Builder().url(url).header("Authorization",auth)
+        if(liked)builder.post(ByteArray(0).toRequestBody(null))else builder.delete()
+        val response=try{client.newCall(builder.build()).execute()}catch(_:java.io.IOException){error("Jellyfin favorite sync connection failed")}
+        response.use{require(it.isSuccessful){"Jellyfin favorite sync HTTP "+it.code}}
+    }
     fun ping(){
         val v=JSONObject(String(bytes(get(endpoint("Users","Me").build(),"application/json"),1024*1024),Charsets.UTF_8))
         require(v.optString("Id").replace("-","").equals(user.replace("-",""),true)){"Jellyfin user does not match"}
@@ -138,7 +146,7 @@ internal class JellyfinClient(address:String,token:String,private val user:Strin
         require(offset in 0..1000000)
         val url=endpoint("Items").addQueryParameter("UserId",user).addQueryParameter("Recursive","true")
             .addQueryParameter("IncludeItemTypes","Audio").addQueryParameter("Fields","MediaSources,MediaStreams")
-            .addQueryParameter("SortBy","AlbumArtist,Album,SortName").addQueryParameter("EnableTotalRecordCount","true").addQueryParameter("SortOrder","Ascending")
+            .addQueryParameter("SortBy","AlbumArtist,Album,SortName").addQueryParameter("EnableTotalRecordCount","true").addQueryParameter("EnableUserData","true").addQueryParameter("SortOrder","Ascending")
             .addQueryParameter("StartIndex",offset.toString()).addQueryParameter("Limit",PAGE.toString()).build()
         val v=JSONObject(String(bytes(get(url,"application/json"),MAX_JSON),Charsets.UTF_8))
         val items=v.getJSONArray("Items")
@@ -286,3 +294,6 @@ internal fun prepareJellyfin(context:android.content.Context,catalog:Catalog,id:
     }
     return JellyfinPrepared(JellyfinSettings(name,address,old?.user?:user,device),token,true)
 }
+
+// Serialize favorite pushes with Jellyfin catalog reads across Catalog instances.
+internal object JellyfinSyncLock

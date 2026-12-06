@@ -46,7 +46,7 @@ pub fn capabilities(kind: &str) -> Vec<&'static str> {
         "files" | "managed" => vec!["tags", "artwork", "stream", "seek", "refresh"],
         // The server keeps its own index: no folders, but favourites, playlists and plays.
         "subsonic" => vec!["search", "tags", "artwork", "stream", "seek", "refresh", "syncLikes", "syncPlaylists", "scrobble"],
-        "jellyfin" => vec!["search","tags","artwork","stream","seek","refresh"],
+        "jellyfin" => vec!["search","tags","artwork","stream","seek","refresh","syncLikes"],
         _ => vec!["stream", "seek"],
     }
 }

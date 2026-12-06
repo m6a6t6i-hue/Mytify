@@ -180,7 +180,7 @@ class Catalog(private val context: Context) :
                                         JSONArray(
                                             if (kind == "subsonic")
                                                 listOf("search", "tags", "artwork", "stream", "seek", "refresh", "syncLikes", "syncPlaylists", "scrobble")
-                                            else if(kind=="jellyfin")listOf("search","tags","artwork","stream","seek","refresh")
+                                            else if(kind=="jellyfin")listOf("search","tags","artwork","stream","seek","refresh","syncLikes")
                                             else if (kind == "smb" || kind == "webdav" || kind == "folder")
                                                 listOf("browse", "scan", "tags", "artwork", "stream", "seek", "refresh")
                                             else listOf("tags", "artwork", "stream", "seek")
@@ -402,13 +402,13 @@ class Catalog(private val context: Context) :
 
     /** (source, song id) of a track on music servers. */
     fun serverLocations(id: String): List<Pair<String, String>> =
-        readableDatabase.rawQuery("SELECT source,uri FROM locations WHERE track=? AND uri LIKE 'subsonic:%'", arrayOf(id)).use { c ->
+        readableDatabase.rawQuery("SELECT source,uri FROM locations WHERE track=? AND (uri LIKE 'subsonic:%' OR uri LIKE 'jellyfin:%')", arrayOf(id)).use { c ->
             buildList { while (c.moveToNext()) add(c.getString(0) to Uri.parse(c.getString(1)).pathSegments.first()) }
         }
 
     /** A finished play: scrobbled now or when the server is reachable again. */
     fun played(id: String) {
-        serverLocations(id).forEach { (source, song) ->
+        serverLocations(id).filter{sourceSettings(it.first)?.optString("protocol")=="subsonic"}.forEach { (source, song) ->
             writableDatabase.insertOrThrow(
                 "pending_sync",
                 null,
@@ -425,6 +425,9 @@ class Catalog(private val context: Context) :
 
     /** Sends waiting favourites and plays; stops at the first network error and keeps the rest. */
     fun flushPending(source: String): Int {
+        if(sourceSettings(source)?.optString("protocol")=="jellyfin"){
+            return synchronized(JellyfinSyncLock){flushJellyfinLocked(source)}
+        }
         val rows =
             readableDatabase.rawQuery("SELECT id,kind,item,value,created FROM pending_sync WHERE source=? ORDER BY id", arrayOf(source)).use { c ->
                 buildList { while (c.moveToNext()) add(listOf(c.getString(0), c.getString(1), c.getString(2), c.getString(3), c.getString(4))) }
@@ -762,7 +765,24 @@ class Catalog(private val context: Context) :
         return id
     }
 
-    private fun scanJellyfin(id:String,name:String,report:JSONObject,bump:(String)->Unit,progress:(Int,Int,String)->Unit){
+    private fun flushJellyfinLocked(source:String):Int{
+        val rows=readableDatabase.rawQuery("SELECT id,item,value FROM pending_sync WHERE source=? AND kind='star' ORDER BY id LIMIT 200",arrayOf(source)).use{cur->
+            buildList{while(cur.moveToNext())add(Triple(cur.getString(0),cur.getString(1),cur.getString(2)))}
+        }
+        if(rows.isEmpty())return 0
+        val client=jellyfin(source)
+        var sent=0
+        for((row,item,value) in rows){
+            if(!readableDatabase.rawQuery("SELECT 1 FROM pending_sync WHERE id=?",arrayOf(row)).use{it.moveToFirst()})continue
+            client.favorite(item,value=="1")
+            writableDatabase.delete("pending_sync","id=?",arrayOf(row))
+            sent++
+        }
+        return sent
+    }
+    private fun scanJellyfin(id:String,name:String,report:JSONObject,bump:(String)->Unit,progress:(Int,Int,String)->Unit)=
+        synchronized(JellyfinSyncLock){scanJellyfinLocked(id,name,report,bump,progress)}
+    private fun scanJellyfinLocked(id:String,name:String,report:JSONObject,bump:(String)->Unit,progress:(Int,Int,String)->Unit){
         val db=writableDatabase
         val errors=report.getJSONArray("errors")
         progress(0,0,name)
@@ -771,6 +791,7 @@ class Catalog(private val context: Context) :
             bump("offlineSources");errors.put("$name: Jellyfin connection failed");return
         }
         db.update("sources",cv("state" to "scanning"),"id=?",arrayOf(id))
+        runCatching{flushJellyfinLocked(id)}.onFailure{if(errors.length()<100)errors.put("$name: Jellyfin favorite sync incomplete")}
         val seen=HashSet<String>()
         val covers=HashMap<String,String>()
         var total:Int?=null
@@ -818,7 +839,9 @@ class Catalog(private val context: Context) :
                             db.update("tracks",cv("raw" to raw.toString()),"id=?",arrayOf(track))
                         }
                         record(id,uri,fileName,track,song.size,version,prior?.first,exists,raw)
-                        if(!exists&&song.favorite)db.update("tracks",cv("liked" to 1),"id=?",arrayOf(track))
+                        if(song.favoriteKnown&&!db.rawQuery("SELECT 1 FROM pending_sync WHERE source=? AND kind='star' AND item=?",arrayOf(id,song.id)).use{it.moveToFirst()}){
+                            db.update("tracks",cv("liked" to if(song.favorite)1 else 0),"id=?",arrayOf(track))
+                        }
                         db.setTransactionSuccessful()
                     }finally{db.endTransaction()}
                     bump(if(prior==null)"added" else if(prior.second==version)"unchanged" else "updated")
