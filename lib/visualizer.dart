@@ -15,6 +15,8 @@ import 'player_ui.dart';
 import 'widgets.dart';
 import 'l10n.dart';
 import 'ui_prefs.dart';
+import 'spectrum_scene.dart';
+import 'spectrum_painter.dart';
 
 /// Full screen scenes. Order matches uMode in shaders/visualizer.frag.
 /// Scenes in cycling order; the number is the shader's uMode. Ids never change meaning.
@@ -29,6 +31,10 @@ const visualizerModes = <(int, String)>[
   (7, 'Prism Club'),
   (8, 'Stroboskop'),
   (9, 'Retro Amiga'),
+  (10, 'Widmo'),
+  (11, 'Widmo kołowe'),
+  (12, 'Spektrogram'),
+  (13, 'Tryb słuchania'),
 ];
 
 /// Stroboskop only after an explicit opt-in, and never with reduced motion.
@@ -115,7 +121,8 @@ class VisualizerScreen extends StatefulWidget {
 
   /// Opened by idle time on PC: any key, click or mouse move closes it.
   final bool screensaver;
-  const VisualizerScreen({super.key, required this.app, this.screensaver = false});
+  final bool listening;
+  const VisualizerScreen({super.key, required this.app, this.screensaver = false,this.listening=false});
   @override
   State<VisualizerScreen> createState() => _VisualizerScreenState();
 }
@@ -127,6 +134,9 @@ class _VisualizerScreenState extends State<VisualizerScreen> with SingleTickerPr
   late final ticker = createTicker(_tick);
   StreamSubscription<Object?>? _player;
   final features = AudioFeatures();
+  final spectrum=SpectrumScene();
+  String? _lastTrack;
+  bool _reducedMotion=false;
   final palette = ScenePalette();
   String? _paletteFor;
   Offset? _firstPointer;
@@ -140,6 +150,7 @@ class _VisualizerScreenState extends State<VisualizerScreen> with SingleTickerPr
   late int scene = _initialScene();
 
   int _initialScene() {
+    if(widget.listening)return 13;
     final saved = widget.app.prefs.get<int>('viz.scene', 0);
     // Unknown or switched-off scene (e.g. Stroboskop turned off): Lot przez kosmos.
     return availableScenes(widget.app.prefs).any((m) => m.$1 == saved) ? saved : 4;
@@ -202,21 +213,32 @@ class _VisualizerScreenState extends State<VisualizerScreen> with SingleTickerPr
     _sync();
   }
 
-  bool get _reduced => MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+  bool get _reduced => _reducedMotion;
+  @override
+  void didChangeDependencies(){
+    super.didChangeDependencies();
+    _reducedMotion=MediaQuery.maybeDisableAnimationsOf(context)??false;
+    // Enforce reduced motion even when opening a previously saved strobe.
+    if(!availableScenes(app.prefs,reducedMotion:_reducedMotion).any((m)=>m.$1==scene))scene=13;
+    _sync();
+  }
 
   /// Runs while playing and visible; paused, hidden or minimised freezes the picture.
   void _sync() {
     if (!mounted) return;
     _updatePalette();
-    final playing = app.player.state.playing;
-    final want = playing && resumed;
+    final s=app.player.state;
+    final playing=s.playing && !s.buffering;
+    if(_lastTrack!=s.currentId){_lastTrack=s.currentId;spectrum.clear();noDataFor=0;}
+    final want = playing && resumed && scene!=13 && !_reduced;
     if (want && feed == null) {
       feed = LevelFeed.current?..attach();
     } else if (!want && feed != null) {
       feed!.detach();
       feed = null;
     }
-    if (want || features.energy > .01 || features.beat > .01) {
+    if (!want){spectrum.clear();}
+    if (want) {
       if (!ticker.isActive) {
         last = Duration.zero;
         ticker.start();
@@ -224,6 +246,7 @@ class _VisualizerScreenState extends State<VisualizerScreen> with SingleTickerPr
     } else if (ticker.isActive) {
       ticker.stop();
     }
+    if(!want){features.step(.1,null);time.value=sceneTime+.000001;}
     setState(() {});
   }
 
@@ -232,6 +255,7 @@ class _VisualizerScreenState extends State<VisualizerScreen> with SingleTickerPr
     last = elapsed;
     final bands = feed?.bands;
     features.step(dt, bands);
+    if(scene>=10&&scene<=12)spectrum.step(dt,bands);
     palette.step(dt);
     noDataFor = bands == null ? noDataFor + dt : 0;
     // Louder music moves the scene faster. Without data only a slow, even drift.
@@ -245,6 +269,7 @@ class _VisualizerScreenState extends State<VisualizerScreen> with SingleTickerPr
     if (widget.screensaver) return _close();
     hide?.cancel();
     if (!controls) setState(() => controls = true);
+    if(scene==13)return;
     hide = Timer(const Duration(seconds: 3), () {
       if (mounted) setState(() => controls = false);
     });
@@ -254,7 +279,9 @@ class _VisualizerScreenState extends State<VisualizerScreen> with SingleTickerPr
     final list = availableScenes(app.prefs, reducedMotion: MediaQuery.disableAnimationsOf(context));
     final at = list.indexWhere((m) => m.$1 == scene);
     setState(() => scene = list[((at < 0 ? 0 : at) + delta) % list.length].$1);
+    spectrum.clear();
     app.prefs.set('viz.scene', scene);
+    _sync();
     _poke();
   }
 
@@ -273,6 +300,7 @@ class _VisualizerScreenState extends State<VisualizerScreen> with SingleTickerPr
     unawaited(_player?.cancel());
     WidgetsBinding.instance.removeObserver(this);
     ticker.dispose();
+    shader?.dispose();
     time.dispose();
     if (phone) {
       unawaited(SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge));
@@ -314,6 +342,7 @@ class _VisualizerScreenState extends State<VisualizerScreen> with SingleTickerPr
   Widget build(BuildContext context) {
     final t = app.current;
     final s = app.player.state;
+    final showControls=controls||scene==13;
     return Focus(
       autofocus: true,
       onKeyEvent: _key,
@@ -349,15 +378,15 @@ class _VisualizerScreenState extends State<VisualizerScreen> with SingleTickerPr
               fit: StackFit.expand,
               children: [
                 RepaintBoundary(
-                  child: CustomPaint(
-                    painter: _ScenePainter(shader: shader, time: time, features: features, scene: scene, palette: palette),
-                  ),
+                  child: scene==13?_listeningArt(t):
+                    scene>=10?CustomPaint(painter:SpectrumPainter(data:spectrum,clock:time,scene:scene,colors:()=>palette.shown)):
+                    CustomPaint(painter:_ScenePainter(shader: shader, time: time, features: features, scene: _reduced&&scene==8?0:scene, palette: palette)),
                 ),
                 AnimatedOpacity(
-                  opacity: controls ? 1 : 0,
+                  opacity: showControls ? 1 : 0,
                   duration: motion(context, Dur.standard),
                   child: IgnorePointer(
-                    ignoring: !controls,
+                    ignoring: !showControls,
                     child: SafeArea(
                       child: Padding(
                         padding: const EdgeInsets.all(Sp.l),
@@ -388,7 +417,7 @@ class _VisualizerScreenState extends State<VisualizerScreen> with SingleTickerPr
                               ],
                             ),
                             const Spacer(),
-                            if (s.playing && noDataFor > 1.5)
+                            if (scene!=13 && !_reduced && s.playing && noDataFor > 1.5)
                               Padding(
                                 padding: EdgeInsets.only(bottom: Sp.m),
                                 child: Text(
@@ -396,6 +425,7 @@ class _VisualizerScreenState extends State<VisualizerScreen> with SingleTickerPr
                                   style: TextStyle(fontSize: 12.5, color: secondaryText),
                                 ),
                               ),
+                            if(scene>=10&&scene<=12)Text(tr('Pasma częstotliwości · widok względny'),style:const TextStyle(color:Colors.white70,fontSize:11)),
                             _bottom(t, s.playing),
                           ],
                         ),
@@ -411,12 +441,30 @@ class _VisualizerScreenState extends State<VisualizerScreen> with SingleTickerPr
     );
   }
 
+  Widget _listeningArt(Track? t)=>LayoutBuilder(builder:(context,box){
+    final side=math.min(box.maxWidth*.72,box.maxHeight*.48).clamp(0.0,540.0).toDouble();
+    return ColoredBox(color:const Color(0xff080a0b),child:Align(
+      alignment:const Alignment(0,-.20),
+      child:AnimatedSwitcher(duration:_reduced?Duration.zero:const Duration(milliseconds:350),
+        child:Column(key:ValueKey(t?.id),mainAxisSize:MainAxisSize.min,children:[
+          Artwork(t?.cover,size:side,radius:4),
+          const SizedBox(height:Sp.m),
+          SizedBox(width:math.max(side,box.maxWidth*.65),child:Text(t?.title??tr('Wybierz utwór'),
+            maxLines:2,overflow:TextOverflow.ellipsis,textAlign:TextAlign.center,
+            style:TextStyle(color:Colors.white,fontSize:box.maxWidth<500?20:28,fontWeight:FontWeight.w700))),
+          if(t!=null)SizedBox(width:math.max(side,box.maxWidth*.65),child:Text(t.displayArtist,
+            maxLines:1,overflow:TextOverflow.ellipsis,textAlign:TextAlign.center,
+            style:const TextStyle(color:Colors.white70,fontSize:14))),
+        ])),
+    ));
+  });
+
   Widget _bottom(Track? t, bool playing) => LayoutBuilder(
     builder: (context, box) {
       final narrow = box.maxWidth < 560;
       final info = Row(
         children: [
-          if (t != null) Artwork(t.cover, size: 44, radius: 6),
+          if (t != null && scene!=13) Artwork(t.cover, size: 44, radius: 6),
           const SizedBox(width: Sp.m),
           Expanded(
             child: Column(

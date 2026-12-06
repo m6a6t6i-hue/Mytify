@@ -1745,14 +1745,16 @@ class LibraryScreenState extends State<LibraryScreen> {
     }
   }
 
-  void openVisualizer({bool screensaver = false}) {
+  void openVisualizer({bool screensaver = false,bool listening=false}) {
+    if(visualizerOpen)return;
+    visualizerOpen=true;
     if (floating != null) setFloating(null);
     Navigator.of(context).push(
       PageRouteBuilder<void>(
         opaque: true,
         transitionDuration: motion(context, Dur.screen),
         reverseTransitionDuration: motion(context, Dur.standard),
-        pageBuilder: (_, _, _) => VisualizerScreen(app: this, screensaver: screensaver),
+        pageBuilder: (_, _, _) => VisualizerScreen(app: this, screensaver: screensaver,listening:listening),
         transitionsBuilder: (_, animation, _, child) => FadeTransition(opacity: animation, child: child),
       ),
     );

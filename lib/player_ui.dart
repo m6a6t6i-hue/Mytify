@@ -782,6 +782,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
         ),
       ),
       if (!isRadio(t.id)) IconAction(Icons.music_note_rounded, tr('Tekst utworu'), () => openLyrics(app, context), size: 24, box: 48),
+      IconAction(Icons.open_in_full_rounded,tr('Tryb słuchania'),()=>app.openVisualizer(listening:true),size:24,box:48),
       IconAction(Icons.blur_on_rounded, tr('Wizualizacja'), app.openVisualizer, size: 24, box: 48),
       IconAction(
         Icons.more_horiz_rounded,

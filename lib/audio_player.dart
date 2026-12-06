@@ -23,14 +23,16 @@ class LevelFeed {
   /// Latest levels in dBFS, or null while the engine reports nothing real.
   List<double>? bands;
   int _users = 0;
+  int _generation=0;
   Timer? _timer;
 
   void attach() {
-    if (_users++ == 0) _schedule(Duration.zero);
+    if (_users++ == 0){_generation++;_schedule(Duration.zero);}
   }
 
   void detach() {
     if (_users == 0 || --_users > 0) return;
+    _generation++;
     _timer?.cancel();
     _timer = null;
     bands = null;
@@ -42,13 +44,14 @@ class LevelFeed {
   }
 
   Future<void> _poll() async {
+    final generation=_generation;
     List<double>? next;
     try {
       next = await read();
     } catch (_) {
       next = null;
     }
-    if (_users == 0) return;
+    if (_users == 0 || generation!=_generation) return;
     bands = next;
     // Without data (paused, network receiver) only check now and then.
     _schedule(next == null ? const Duration(milliseconds: 300) : interval);

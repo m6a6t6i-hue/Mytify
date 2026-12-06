@@ -1,5 +1,10 @@
 // English UI texts keyed by the Polish source text (generated from tools/en_strings.tsv).
 const enStrings = <String, String>{
+  'Widmo': 'Spectrum',
+  'Widmo kołowe': 'Radial spectrum',
+  'Spektrogram': 'Spectrogram',
+  'Tryb słuchania': 'Listening mode',
+  'Pasma częstotliwości · widok względny': 'Frequency bands · relative display',
   'Statystyki słuchania': 'Listening stats',
   'Mniej niż minuta': 'Less than a minute',
   '{0} min': '{0} min',
