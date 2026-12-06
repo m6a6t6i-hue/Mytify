@@ -197,3 +197,6 @@ Native Plex PMS JSON clients for Windows and Android (official API https://devel
 
 ## Connectivity 2.0 — Windows Plex catalog and playback
 Hidden token-based Plex source API, credential store, pinned machine identity and HTTPS origin. Scan accessible music sections, preserve local favorites, stable source/ratingKey IDs, artwork cache, original file playback resolved from current track metadata. Incomplete/cancelled/unsupported scans do not mark old tracks missing. Account identity is not pinned, and no UI, Android catalog integration, download support, build or live verification yet. WIP only.
+
+## Connectivity 2.0 — Android Plex catalog and playback
+Hidden token-based source registration and connection test; Keystore credentials and HTTPS/machine identity pinning. Music sections and paged metadata import, cached covers, stable source/ratingKey IDs, local favorites and metadata patches preserved. Cancelled or incomplete scans do not invalidate missing locations. Media3 routes Plex track IDs to fresh metadata and original-byte ranges. Source is intentionally not advertised in UI yet; account login, account identity pinning, offline downloads, casting and playlist sync are pending. No compilation or live testing.

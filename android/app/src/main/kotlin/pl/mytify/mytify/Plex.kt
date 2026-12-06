@@ -86,6 +86,19 @@ internal class PlexClient(address:String,private val token:String,private val de
         out.toByteArray()
     }
     private fun json(url:HttpUrl)=JSONObject(String(bytes(get(url,"application/json"),8*1024*1024),Charsets.UTF_8)).getJSONObject("MediaContainer")
+    fun identity():String{
+        val value=json(url("/identity").build()).optString("machineIdentifier")
+        require(opaque.matches(value)){"Invalid Plex server identity"}
+        return value
+    }
+    fun track(id:String):Song{
+        require(numeric.matches(id)){"Invalid Plex track ID"}
+        val rows=json(url("/library/metadata/"+id).build()).getJSONArray("Metadata")
+        require(rows.length()==1){"Missing Plex track"}
+        val song=parse(rows.getJSONObject(0))?:error("Unsupported Plex track version")
+        require(song.id==id){"Unexpected Plex track ID"}
+        return song
+    }
     fun sections():List<Section>{
         val v=json(url("/library/sections").build())
         val rows=v.optJSONArray("Directory")?:org.json.JSONArray()
@@ -136,4 +149,40 @@ internal class PlexClient(address:String,private val token:String,private val de
             return OriginalAudioBlock(data,total)
         }
     }
+}
+
+internal data class PlexSettings(val name:String,val url:String,val machine:String){
+    fun json()=obj("protocol" to "plex","name" to name,"url" to url,"domain" to machine)
+    fun client(token:String,id:String)=PlexClient(url,token,sha(("mytify-plex-android\u0000"+id).toByteArray()))
+    companion object{
+        fun address(raw:String):String{
+            val u=raw.trim().toHttpUrlOrNull()?:error("Invalid Plex address")
+            require(u.scheme=="https"&&u.username.isEmpty()&&u.password.isEmpty()&&u.query==null&&u.fragment==null&&u.encodedPath=="/"){"Plex requires an HTTPS server origin"}
+            return u.toString()
+        }
+        fun parse(j:JSONObject):PlexSettings{
+            val machine=j.optString("domain")
+            require(Regex("[A-Za-z0-9_.-]{1,128}").matches(machine)){"Missing Plex server identity"}
+            return PlexSettings(j.optString("name").trim().take(80).ifEmpty{"Plex"},address(j.optString("url")),machine)
+        }
+    }
+}
+internal class PlexPrepared(val settings:PlexSettings,val token:String,val id:String)
+internal fun preparePlex(context:android.content.Context,catalog:Catalog,existing:String?,config:JSONObject):PlexPrepared{
+    val address=PlexSettings.address(config.optString("url"))
+    val old=existing?.let{
+        val j=catalog.sourceSettings(it)?:error("Missing Plex settings")
+        require(j.optString("protocol")=="plex")
+        PlexSettings.parse(j).also{s->require(s.url==address){"Add a new Plex source for a different server"}}
+    }
+    val token=if(config.has("password")&&!config.isNull("password"))config.getString("password")
+        else existing?.let{Secrets.load(context,it)}?:error("Missing Plex token")
+    val id=existing?:sha(("plex\u0000"+address).toByteArray())
+    val name=config.optString("name").trim().take(80).ifEmpty{"Plex"}
+    val provisional=PlexSettings(name,address,old?.machine.orEmpty())
+    val client=provisional.client(token,id)
+    val identity=client.identity()
+    require(old==null||old.machine==identity){"Plex server identity changed"}
+    client.sections()
+    return PlexPrepared(provisional.copy(machine=identity),token,id)
 }

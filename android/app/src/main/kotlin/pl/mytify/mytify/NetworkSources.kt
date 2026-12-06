@@ -23,6 +23,8 @@ object NetworkSources {
     fun server(context: Context, id: String): SubsonicClient = catalog(context).server(id)
     internal fun jellyfin(context:Context,id:String):JellyfinClient=catalog(context).jellyfin(id)
 
+    internal fun plex(context:Context,id:String):PlexClient=catalog(context).plex(id)
+
     fun catalogOf(context: Context): Catalog = catalog(context)
 
     fun dav(context: Context, id: String): DavSettings =
@@ -39,6 +41,11 @@ object NetworkSources {
 
     /** Logs in and lists the chosen folder. Nothing is saved. */
     fun test(context: Context, id: String?, config: JSONObject): JSONObject {
+        if(config.optString("protocol")=="plex"){
+            val prepared=preparePlex(context,catalog(context),id,config)
+            val sections=prepared.settings.client(prepared.token,prepared.id).sections()
+            return obj("ok" to true,"folders" to JSONArray(),"message" to "Plex: "+sections.size+" music libraries")
+        }
         if(config.optString("protocol")=="jellyfin"){
             val prepared=prepareJellyfin(context,catalog(context),id,config)
             val key=id?:sha(("jellyfin\u0000"+prepared.settings.url+"|"+prepared.settings.user).toByteArray())
@@ -152,7 +159,10 @@ object NetworkSources {
         for (id in c.networkSourceIds()) {
             val ok =
                 runCatching {
-                        if(c.sourceSettings(id)?.optString("protocol")=="jellyfin"){
+                        if(c.sourceSettings(id)?.optString("protocol")=="plex"){
+                            c.plex(id).sections()
+                            true
+                        }else if(c.sourceSettings(id)?.optString("protocol")=="jellyfin"){
                             c.jellyfin(id).ping()
                             runCatching{c.flushPending(id)}
                             true

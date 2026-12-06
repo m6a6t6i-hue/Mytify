@@ -431,6 +431,16 @@ class RoutingDataSource(private val context: Context) : androidx.media3.datasour
             current = http
             return http.open(dataSpec.buildUpon().setUri(Uri.parse(WebDav.https(s, dataSpec.uri).toString())).build())
         }
+        if(dataSpec.uri.scheme=="plex"){
+            val source=dataSpec.uri.authority?:throw IOException("Invalid Plex source")
+            val item=dataSpec.uri.pathSegments.singleOrNull()?:throw IOException("Invalid Plex item")
+            val client=NetworkSources.plex(context,source)
+            val song=client.track(item)
+            val http=JellyfinDataSource(client,song.part,song.size)
+            listeners.forEach{http.addTransferListener(it)}
+            current=http
+            return http.open(dataSpec)
+        }
         if(dataSpec.uri.scheme=="jellyfin"){
             val source=dataSpec.uri.authority?:throw IOException("Invalid Jellyfin source")
             val item=dataSpec.uri.pathSegments.singleOrNull()?.takeIf{JellyfinClient.validId(it)}?:throw IOException("Invalid Jellyfin item")
