@@ -278,7 +278,7 @@ class PlaybackService : MediaLibraryService() {
                         // A file on a NAS that does not open yet: reach the share again and retry
                         // for up to 15 s (NAS waking up, Wi-Fi not ready after the screen was off).
                         val uri = currentMediaItem?.localConfiguration?.uri
-                        if (id != null && !onAir(this@apply) && uri?.scheme in setOf("smb", "dav", "subsonic")) {
+                        if (id != null && !onAir(this@apply) && uri?.scheme in setOf("smb", "dav", "subsonic", "jellyfin", "plex")) {
                             val now = android.os.SystemClock.elapsedRealtime()
                             if (networkRetryId != id) {
                                 networkRetryId = id

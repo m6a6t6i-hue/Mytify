@@ -104,14 +104,35 @@ object NetworkSources {
         }
     }
 
+    /** Resolve authenticated original media locally. Neither server URLs nor tokens
+     * are exported to a renderer; the initial range probe determines the exact length.
+     */
+    internal data class OriginalRelay(val source:OriginalAudioSource,val item:String,val length:Long){
+        fun input(offset:Long)=source.originalInput(item,length,offset)
+    }
+    internal fun originalRelay(context:Context,uri:Uri,expected:Long=0):OriginalRelay{
+        val source=uri.authority?:throw SourceException("Invalid music server source")
+        val item=uri.pathSegments.singleOrNull()?:throw SourceException("Invalid music server item")
+        return when(uri.scheme){
+            "plex"->{
+                val client=plex(context,source)
+                val song=client.track(item)
+                require(expected<=0||song.size==0L||expected==song.size){"Plex file changed; rescan the library"}
+                val total=client.size(song.part,if(expected>0)expected else song.size)
+                OriginalRelay(client,song.part,total)
+            }
+            "jellyfin"->{
+                val client=jellyfin(context,source)
+                OriginalRelay(client,item,client.size(item,expected.coerceAtLeast(0)))
+            }
+            else->throw SourceException("Unsupported original audio source")
+        }
+    }
+
     /** Sequential stream from [offset], for serving a NAS track to a DLNA renderer. */
     fun stream(context: Context, uri: Uri, offset: Long): InputStream {
-        if(uri.scheme=="jellyfin"){
-            val source=uri.authority?:throw SourceException("Invalid Jellyfin source")
-            val item=uri.pathSegments.singleOrNull()?:throw SourceException("Invalid Jellyfin item")
-            val client=jellyfin(context,source)
-            val total=client.size(item)
-            return client.input(item,total,offset)
+        if(uri.scheme=="jellyfin"||uri.scheme=="plex"){
+            return originalRelay(context,uri).input(offset)
         }
         if (uri.scheme == "subsonic") {
             val id = uri.authority ?: throw SourceException("Nieprawidłowy adres pliku.")

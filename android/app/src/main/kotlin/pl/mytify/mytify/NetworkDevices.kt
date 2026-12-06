@@ -413,7 +413,14 @@ class NetworkFileServer(
             return
         }
         val track = catalog.track(id)
-        val len = track.optLong("size")
+        val uri = catalog.uri(id)
+        // Freeze the source and length for this request. A cached offline file
+        // is preferred by catalog.uri; only a remote original needs a probe.
+        val original = if(uri.scheme in setOf("plex","jellyfin")){
+            try{NetworkSources.originalRelay(context,uri,track.optLong("size"))}
+            catch(_:Exception){reply(502);return}
+        }else null
+        val len = original?.length ?: track.optLong("size")
         if (len <= 0) {
             reply(404)
             return
@@ -430,7 +437,27 @@ class NetworkFileServer(
             start = r.first
             end = r.second
         }
-        val uri = catalog.uri(id)
+        if(original!=null){
+            val mime=NetworkDevices.mime(track.optString("format"))
+            if(closed||allowed!=id){reply(403);return}
+            val extra="Content-Type: $mime\r\nContent-Length: ${end-start+1}\r\nAccept-Ranges: bytes\r\ntransferMode.dlna.org: Streaming\r\n"+
+                if(range!=null)"Content-Range: bytes $start-$end/$len\r\n" else ""
+            // A HEAD request obtains metadata without opening the audio body.
+            if(request[0]=="HEAD"){reply(if(range==null)200 else 206,extra);return}
+            original.input(start).use{audio->
+                reply(if(range==null)200 else 206,extra){out->
+                    var left=end-start+1
+                    val buffer=ByteArray(65536)
+                    while(left>0&&!closed&&allowed==id){
+                        val n=audio.read(buffer,0,minOf(buffer.size.toLong(),left).toInt())
+                        if(n<=0)throw EOFException("Incomplete original audio stream")
+                        out.write(buffer,0,n)
+                        left-=n
+                    }
+                }
+            }
+            return
+        }
         if (uri.scheme == "smb") {
             // NAS track cast to a renderer: stream the requested range straight from the share.
             NetworkSources.stream(context, uri, start).use { input ->

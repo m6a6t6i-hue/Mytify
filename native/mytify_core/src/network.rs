@@ -954,7 +954,10 @@ fn stream(r: tiny_http::Request, data: &Mutex<Remote>, catalog: &Catalog) -> Res
         return Ok(());
     }
     let id = r.url().rsplit('/').next().unwrap();
-    let input = catalog.open_audio(id)?;
+    let input = match catalog.open_audio(id){
+        Ok(input)=>input,
+        Err(_)=>{r.respond(tiny_http::Response::empty(502))?;return Ok(());}
+    };
     let path = PathBuf::from(&input.name);
     let len = input.len;
     let mut f = input.reader;
@@ -967,7 +970,8 @@ fn stream(r: tiny_http::Request, data: &Mutex<Remote>, catalog: &Catalog) -> Res
         match range(h, len) {
             Ok((a, b)) => (a, b, 206),
             Err(_) => {
-                r.respond(tiny_http::Response::empty(416))?;
+                r.respond(tiny_http::Response::empty(416).with_header(
+                    tiny_http::Header::from_bytes("Content-Range",format!("bytes */{len}")).unwrap()))?;
                 return Ok(());
             }
         }
