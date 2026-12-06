@@ -108,8 +108,15 @@ void main() {
     );
   }
 
+  testWidgets('Low screens keep the mini-player: its button is always in reach', (tester) async {
+    await start(tester, const Size(683, 384));
+    expect(find.byType(HomePlayer), findsNothing);
+    expect(find.descendant(of: find.byType(MiniPlayer), matching: find.byTooltip('Odtwórz')).hitTestable(), findsOneWidget);
+    await finish(tester);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   testWidgets('Mini-player replaces the home player after scrolling', (tester) async {
-    await start(tester, const Size(360, 480));
+    await start(tester, const Size(360, 560));
     expect(find.byType(MiniPlayer), findsNothing);
     await tester.drag(find.byType(ListView).first, const Offset(0, -700));
     await tester.pumpAndSettle();
