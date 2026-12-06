@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'cover_tint.dart';
 import 'design.dart';
 import 'library_index.dart';
+import 'lyrics_ui.dart';
 import 'main.dart';
 import 'model.dart';
 import 'radio.dart';
@@ -291,6 +292,8 @@ class PlayerBar extends StatelessWidget {
                             : null,
                       ),
                     ),
+                  if (!compact)
+                    IconAction(Icons.music_note_rounded, tr('Tekst utworu'), t == null || isRadio(t.id) ? null : () => onPanel('lyrics'), active: panelOpen && panelTab == 'lyrics', color: panelOpen && panelTab == 'lyrics' ? accent : secondaryText),
                   IconAction(
                     Icons.queue_music_rounded,
                     tr('Kolejka'),
@@ -373,6 +376,7 @@ class SidePanel extends StatelessWidget {
                           for (final (key, label) in [
                             ('queue', tr('Kolejka')),
                             ('info', tr('Informacje')),
+                            ('lyrics', tr('Tekst utworu')),
                           ])
                             Padding(
                               padding: const EdgeInsets.only(right: 2),
@@ -415,6 +419,7 @@ class SidePanel extends StatelessWidget {
                             child: TrackFacts(track: t, snapshot: s),
                           ),
                         ),
+                  'lyrics' => LyricsPanel(app: app),
                   _ => QueueList(app: app),
                 },
               ),
@@ -776,6 +781,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
           style: Txt.meta.copyWith(color: primaryText.withValues(alpha: .8)),
         ),
       ),
+      if (!isRadio(t.id)) IconAction(Icons.music_note_rounded, tr('Tekst utworu'), () => openLyrics(app, context), size: 24, box: 48),
       IconAction(Icons.blur_on_rounded, tr('Wizualizacja'), app.openVisualizer, size: 24, box: 48),
       IconAction(
         Icons.more_horiz_rounded,

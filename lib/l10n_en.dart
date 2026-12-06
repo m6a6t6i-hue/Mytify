@@ -1,5 +1,14 @@
 // English UI texts keyed by the Polish source text (generated from tools/en_strings.tsv).
 const enStrings = <String, String>{
+  'Tekst utworu': 'Lyrics',
+  'Tekst utworu niedostępny': 'Lyrics unavailable',
+  'Wklej tekst lub LRC': 'Paste lyrics or LRC',
+  'Zwykły tekst lub znaczniki czasu [00:12.34]': 'Plain text or timestamps [00:12.34]',
+  'Dodaj tekst utworu': 'Add lyrics',
+  'Nie udało się odczytać tekstu': 'Could not load lyrics',
+  'Nie udało się zapisać tekstu': 'Could not save lyrics',
+  'Śledź tekst': 'Follow lyrics',
+  'Tekst na pełnym ekranie': 'Fullscreen lyrics',
   'Bez DSP i regulacji głośności': 'No DSP or volume processing',
   'Wymaga zgodnego PCM stereo 16/24/32 bit, 100% głośności Mytify oraz wyłączonego EQ, ReplayGain i Crossfeed.': 'Requires compatible stereo PCM 16/24/32 bit, 100% Mytify volume and EQ, ReplayGain and crossfeed off.',
   'Łagodzi skrajne rozdzielenie stereo w słuchawkach. Włącz tylko przy słuchaniu na słuchawkach.': 'Softens hard stereo separation on headphones. Enable only when listening on headphones.',

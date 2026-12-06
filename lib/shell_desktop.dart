@@ -10,6 +10,7 @@ import 'main.dart';
 import 'radio.dart';
 import 'model.dart';
 import 'player_ui.dart';
+import 'lyrics_ui.dart';
 import 'playlists.dart';
 import 'views.dart';
 import 'widgets.dart';
@@ -142,7 +143,7 @@ class _DesktopShellState extends State<DesktopShell> {
   /// Queue or track details; the old "now playing" tab is the player bar now.
   String get panelTab {
     final t = app.prefs.get<String>('panel.tab', 'queue');
-    return t == 'info' ? 'info' : 'queue';
+    return t == 'info' || t == 'lyrics' ? t : 'queue';
   }
   void setPanel(bool open, [String? tab]) => app.refresh(() {
     if (_utility) {
@@ -158,6 +159,8 @@ class _DesktopShellState extends State<DesktopShell> {
       // Too narrow for a third column: queue opens as a sheet, now playing full screen.
       if (tab == 'queue') {
         showQueueSheet(app);
+      } else if (tab == 'lyrics') {
+        openLyrics(app, context);
       } else {
         app.openNowPlaying();
       }
