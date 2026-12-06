@@ -1,0 +1,124 @@
+package pl.mytify.mytify
+
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+/** Experimental read-only connector. Not registered as a source until playback works. */
+internal class JellyfinClient(address:String,token:String,private val user:String,device:String){
+    companion object{
+        private const val PAGE=200
+        private const val MAX_JSON=8*1024*1024
+        private val idPattern=Regex("[A-Za-z0-9_-]{1,128}")
+        internal fun validId(s:String)=idPattern.matches(s)
+        internal fun parse(v:JSONObject):Song?{
+            val id=v.optString("Id")
+            if(!validId(id)||v.optString("Type")!="Audio")return null
+            val sources=v.optJSONArray("MediaSources")
+            val source=if(sources?.length()==1)sources.optJSONObject(0) else null
+            val streams=source?.optJSONArray("MediaStreams")
+            val stream=(0 until (streams?.length()?:0)).mapNotNull{streams?.optJSONObject(it)}.firstOrNull{it.optString("Type")=="Audio"}
+            val codec=stream?.optString("Codec")?.lowercase().orEmpty()
+            val container=source?.optString("Container")?.lowercase().orEmpty()
+            val format=when(codec){
+                "flac"->"FLAC";"alac"->"ALAC";"mp3"->"MP3";"aac"->"AAC";"opus"->"OPUS";"vorbis"->"OGG"
+                else->when{
+                    codec.startsWith("pcm_")&&container=="wav"->"WAV"
+                    codec.startsWith("pcm_")&&container in listOf("aif","aiff")->"AIFF"
+                    else->"AUDIO"
+                }
+            }
+            fun names(key:String):String{
+                val list=v.optJSONArray(key)?:return ""
+                return (0 until minOf(16,list.length())).mapNotNull{list.opt(it) as? String}.joinToString(", ").take(2048)
+            }
+            val albumId=v.optString("AlbumId")
+            val art=when{
+                !v.optJSONObject("ImageTags")?.optString("Primary").isNullOrEmpty()->id
+                validId(albumId)&&v.optString("AlbumPrimaryImageTag").isNotEmpty()->albumId
+                else->null
+            }
+            return Song(id,v.optString("Name").take(2048),v.optString("Album").take(2048),names("Artists"),
+                names("AlbumArtists").ifEmpty{v.optString("AlbumArtist").take(2048)},
+                v.optLong("RunTimeTicks").coerceAtLeast(0)/10000,
+                v.optInt("IndexNumber").coerceIn(0,9999),v.optInt("ParentIndexNumber").coerceIn(0,9999),
+                v.optInt("ProductionYear").takeIf{it in 1000..9999}?:0,
+                source?.optLong("Size")?.coerceAtLeast(0)?:0,format,
+                stream?.optInt("SampleRate")?.takeIf{it in 1..768000}?:0,
+                if(format in setOf("FLAC","ALAC","WAV","AIFF"))stream?.optInt("BitDepth")?.takeIf{it in 1..64}?:0 else 0,
+                v.optJSONObject("UserData")?.optBoolean("IsFavorite")?:false,art)
+        }
+    }
+    data class Song(val id:String,val title:String,val album:String,val artist:String,val albumArtist:String,
+        val durationMs:Long,val track:Int,val disc:Int,val year:Int,val size:Long,val format:String,
+        val sampleRate:Int,val bitDepth:Int,val favorite:Boolean,val artwork:String?)
+    data class Page(val tracks:List<Song>,val rawCount:Int,val total:Int)
+    private val base:HttpUrl
+    private val auth:String
+    private val client=OkHttpClient.Builder().connectTimeout(8,TimeUnit.SECONDS).callTimeout(25,TimeUnit.SECONDS)
+        .followRedirects(false).followSslRedirects(false).build()
+    init{
+        val u=address.trim().toHttpUrlOrNull() ?: error("Invalid Jellyfin address")
+        require(u.scheme=="https"&&u.username.isEmpty()&&u.password.isEmpty()&&u.query==null&&u.fragment==null){"Jellyfin requires HTTPS without credentials in URL"}
+        require(validId(token)&&validId(user)&&validId(device)){"Invalid Jellyfin credentials"}
+        base=u
+        auth="MediaBrowser Client=\"Mytify\", Device=\"Android\", DeviceId=\"$device\", Version=\"0.30\", Token=\"$token\""
+    }
+    private fun endpoint(vararg parts:String):HttpUrl.Builder{
+        val b=base.newBuilder().encodedPath("/")
+        base.pathSegments.filter{it.isNotEmpty()}.forEach{b.addPathSegment(it)}
+        parts.forEach{b.addPathSegment(it)}
+        return b
+    }
+    private fun get(url:HttpUrl,accept:String,range:String?=null):Response{
+        val b=Request.Builder().url(url).header("Authorization",auth).header("Accept",accept).header("Accept-Encoding","identity")
+        if(range!=null)b.header("Range",range)
+        val r=try{client.newCall(b.build()).execute()}catch(_:java.io.IOException){error("Jellyfin connection failed")}
+        if(!r.isSuccessful){val code=r.code;r.close();error("Jellyfin HTTP $code")}
+        return r
+    }
+    private fun bytes(response:Response,limit:Int):ByteArray=response.use{r->
+        val stream=r.body?.byteStream()?:error("Empty Jellyfin response")
+        val out=java.io.ByteArrayOutputStream()
+        val buffer=ByteArray(16384)
+        while(true){
+            val n=stream.read(buffer,0,minOf(buffer.size,limit+1-out.size()))
+            if(n<0)break
+            if(n==0)error("Jellyfin response stalled")
+            out.write(buffer,0,n)
+            check(out.size()<=limit){"Jellyfin response too large"}
+        }
+        out.toByteArray()
+    }
+    fun page(offset:Int):Page{
+        require(offset in 0..1000000)
+        val url=endpoint("Items").addQueryParameter("UserId",user).addQueryParameter("Recursive","true")
+            .addQueryParameter("IncludeItemTypes","Audio").addQueryParameter("Fields","MediaSources,MediaStreams")
+            .addQueryParameter("SortBy","Id").addQueryParameter("SortOrder","Ascending")
+            .addQueryParameter("StartIndex",offset.toString()).addQueryParameter("Limit",PAGE.toString()).build()
+        val v=JSONObject(String(bytes(get(url,"application/json"),MAX_JSON),Charsets.UTF_8))
+        val items=v.getJSONArray("Items")
+        val total=v.getInt("TotalRecordCount")
+        require(items.length()<=PAGE&&total in 0..1000000&&v.getInt("StartIndex")==offset){"Invalid Jellyfin page"}
+        return Page((0 until items.length()).mapNotNull{items.optJSONObject(it)?.let(::parse)},items.length(),total)
+    }
+    fun artwork(id:String):ByteArray{
+        require(validId(id))
+        val url=endpoint("Items",id,"Images","Primary").addQueryParameter("maxWidth","600").addQueryParameter("maxHeight","600").build()
+        val r=get(url,"image/*")
+        if(r.header("Content-Type")?.startsWith("image/")!=true){r.close();error("Invalid Jellyfin artwork")}
+        return bytes(r,4*1024*1024)
+    }
+    /** Caller owns response; Content-Range verification and decoder integration follow. */
+    fun range(id:String,from:Long,to:Long):Response{
+        require(validId(id)&&from>=0&&to>=from&&to-from<8*1024*1024)
+        val url=endpoint("Audio",id,"stream").addQueryParameter("static","true").addQueryParameter("UserId",user).build()
+        val r=get(url,"audio/*, application/octet-stream","bytes=$from-$to")
+        if(r.code!=206){r.close();error("Jellyfin original byte ranges unavailable")}
+        return r
+    }
+}

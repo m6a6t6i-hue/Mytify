@@ -26,3 +26,7 @@ pub mod store_art;
 pub mod ingest;
 
 pub mod transfer;
+
+// Experimental connector, not advertised as a source until playback is wired.
+#[allow(dead_code)]
+mod jellyfin;
