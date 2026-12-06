@@ -935,6 +935,9 @@ fn handle(app: Arc<App>, mut request: Request) -> Result<()> {
             }
             // Network calls can take a while; this request has its own thread.
             let result = match path.as_str() {
+                "/api/sources/test" if config.protocol == "plex" => {
+                    crate::sources::plex(id.as_deref(),&config).and_then(|c|c.sections()).map(|sections|json!({"ok":true,"folders":[],"message":format!("Plex: {} music libraries",sections.len())}))
+                }
                 "/api/sources/test" if config.protocol == "jellyfin" => {
                     crate::sources::jellyfin(id.as_deref(),&config).and_then(|c|c.ping())
                         .map(|_|json!({"ok":true,"folders":[],"message":"Połączono z Jellyfin."}))

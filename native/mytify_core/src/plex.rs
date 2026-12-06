@@ -94,6 +94,17 @@ impl Plex{
         let v:Value=serde_json::from_slice(&Self::bytes(self.get(url,"application/json",None)?,8*1024*1024)?).map_err(|_|anyhow!("Invalid Plex JSON"))?;
         ensure!(v["MediaContainer"].is_object(),"Missing Plex MediaContainer");Ok(v["MediaContainer"].clone())
     }
+    pub fn identity(&self)->Result<String>{
+        let id=field(&self.json(self.url("/identity"))?,"machineIdentifier");
+        ensure!(opaque(&id,128),"Invalid Plex server identity");Ok(id)
+    }
+    pub fn track(&self,id:&str)->Result<Track>{
+        ensure!(numeric(id),"Invalid Plex track ID");
+        let v=self.json(self.url(&format!("/library/metadata/{id}")))?;
+        let rows=v["Metadata"].as_array().filter(|a|a.len()==1).ok_or_else(||anyhow!("Missing Plex track"))?;
+        let song=Track::parse(&rows[0]).ok_or_else(||anyhow!("Unsupported Plex track version"))?;
+        ensure!(song.id==id,"Unexpected Plex track ID");Ok(song)
+    }
     pub fn sections(&self)->Result<Vec<Section>>{
         let v=self.json(self.url("/library/sections"))?;
         let empty=Vec::new();
