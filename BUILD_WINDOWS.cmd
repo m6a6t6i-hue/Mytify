@@ -47,7 +47,11 @@ set MYTIFY_TEST_DART=false
 if "%MYTIFY_TEST_BUILD%"=="1" set MYTIFY_TEST_DART=true
 call flutter build web --release --no-pub --no-web-resources-cdn --no-wasm-dry-run --dart-define=MYTIFY_TEST_BUILD=%MYTIFY_TEST_DART%
 if errorlevel 1 goto failed
-cmake -S native\network -B native\network\build-win -A x64 -DMYTIFY_NETWORK_TESTS=ON
+if "%CMAKE_GENERATOR%"=="Ninja Multi-Config" (
+  cmake -S native\network -B native\network\build-win -G "Ninja Multi-Config" -DMYTIFY_NETWORK_TESTS=ON
+) else (
+  cmake -S native\network -B native\network\build-win -A x64 -DMYTIFY_NETWORK_TESTS=ON
+)
 if errorlevel 1 goto failed
 cmake --build native\network\build-win --config Release
 if errorlevel 1 goto failed
