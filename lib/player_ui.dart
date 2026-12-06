@@ -12,6 +12,8 @@ import 'model.dart';
 import 'radio.dart';
 import 'widgets.dart';
 import 'l10n.dart';
+import 'signal_path.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
 
 /// Rebuilds on every player snapshot (position, state, device).
 class PlayerListener extends StatelessWidget {
@@ -439,8 +441,6 @@ class TrackFacts extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = track;
     final live = snapshot.currentId == t.id;
-    final out = snapshot.output;
-    final outRate = (out?['sampleRate'] as num? ?? 0).toInt();
     final added = t.addedAt > 0 ? DateTime.fromMillisecondsSinceEpoch(t.addedAt) : null;
     // Lossy files: bit rate is estimated from size and length (the cover counts too).
     final quality = [
@@ -458,9 +458,6 @@ class TrackFacts extends StatelessWidget {
       (tr('Rozmiar'), '${(t.size / 1024 / 1024).toStringAsFixed(1).replaceAll('.', ',')} MB'),
       (tr('Plik'), t.remote ? (t.offline ? tr('{0}\nz serwera, pobrany na urządzenie', [t.fileName]) : tr('{0}\nna serwerze w sieci', [t.fileName])) : t.fileName),
       if (added != null) (tr('Dodano'), '${added.day}.${added.month.toString().padLeft(2, '0')}.${added.year}'),
-      // Only when the PC engine really converts the signal for the output device.
-      if (live && outRate > 0 && t.sampleRate > 0 && outRate != t.sampleRate)
-        (tr('Odtwarzanie'), tr('konwersja {0} → {1}', [sampleRateLabel(t.sampleRate), sampleRateLabel(outRate)])),
     ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -476,6 +473,10 @@ class TrackFacts extends StatelessWidget {
               ],
             ),
           ),
+        if(live&&snapshot.output!=null) ...[
+          Divider(height:Sp.xl,color:softBorder),
+          SignalPathView(path:SignalPath.from(snapshot,track:t,android:defaultTargetPlatform==TargetPlatform.android)),
+        ],
       ],
     );
   }

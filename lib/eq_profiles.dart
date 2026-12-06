@@ -2,7 +2,7 @@
 class EqDeviceProfiles {
   final Map<String,dynamic> _bindings;
   EqDeviceProfiles(Map<dynamic,dynamic> source):_bindings=Map<String,dynamic>.from(source);
-  static bool supports(String id) => id.isNotEmpty && id!='auto' && !id.startsWith('dlna:') && !id.startsWith('test-') && !id.startsWith('android-usb:');
+  static bool supports(String id) => id.isNotEmpty && id!='auto' && !id.startsWith('dlna:') && !id.startsWith('cast:') && !id.startsWith('test-') && !id.startsWith('android-usb:');
   /// Only use an observed hardware identity, not a connected-device list or name.
   static String routeKey(String selected,Map<String,dynamic>? output){
     if(selected!='auto')return selected;

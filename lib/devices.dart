@@ -9,6 +9,7 @@ import 'model.dart';
 import 'player_ui.dart';
 import 'widgets.dart';
 import 'l10n.dart';
+import 'signal_path.dart';
 
 /// Kind of output, derived from the id the engine gives it.
 enum DeviceKind { local, airplay, dlna, cast, test }
@@ -76,7 +77,7 @@ class OutputDevices extends ChangeNotifier {
   void _syncProfile(){
     if(!_prefsReady || !_snapshotReady || connecting!=null || !app.mounted)return;
     final s=app.player.state;
-    if(!s.available || s.equalizer==null || EqDeviceProfiles.directLocked(s.output))return;
+    if(!s.available || s.equalizer==null || SignalPath.receiver(s.selectedDevice) || EqDeviceProfiles.directLocked(s.output))return;
     final selected=profileDevice(s);
     if(_startupSynced && _observedDevice==selected)return;
     _startupSynced=true;
@@ -136,8 +137,8 @@ class OutputDevices extends ChangeNotifier {
     notifyListeners();
     try {
       final before = app.player.state;
-      final castSwitch=kindOf(id)==DeviceKind.cast || kindOf(before.selectedDevice)==DeviceKind.cast;
-      final eq = castSwitch||EqDeviceProfiles.directLocked(before.output)?null:eqProfiles.transition(profileDevice(before), id);
+      final remoteSwitch=SignalPath.receiver(id)||SignalPath.receiver(before.selectedDevice);
+      final eq = remoteSwitch||EqDeviceProfiles.directLocked(before.output)?null:eqProfiles.transition(profileDevice(before), id);
       // A profile transition is explicit. Pause before switching, so no old
       // headphone correction is played through the newly selected device.
       if (eq != null && before.playing) await app.player.command({'action':'pause'});
@@ -329,7 +330,7 @@ class _DevicePanelState extends State<DevicePanel> {
       }
       final current = all.firstWhere((d) => d.id == selected);
       final others = all.where((d) => d.id != selected).toList();
-      final currentMissing = !searching && !devices.any((d) => d.id == selected);
+      final currentMissing = out.searched && !searching && selected!='auto' && !devices.any((d) => d.id == selected);
       final yamaha = kindOf(selected) == DeviceKind.dlna &&
           '${current.name} ${s.output?['name'] ?? ''}'.toLowerCase().contains('yamaha');
       return ListView(
@@ -368,6 +369,8 @@ class _DevicePanelState extends State<DevicePanel> {
                 : tr('Połączono'),
             onTap: null,
           ),
+          if(s.currentId!=null && s.output!=null)
+            SignalPathView(path:SignalPath.from(s,track:app.index.byId[s.currentId],android:app.isPhone),compact:true),
           if (s.pairingRequired) ...[
             const SizedBox(height: Sp.s),
             Row(
@@ -449,13 +452,17 @@ class _DevicePanelState extends State<DevicePanel> {
               padding: EdgeInsets.symmetric(vertical: Sp.m),
               child: Text(tr('Nie znaleziono innych urządzeń w tej sieci'), style: Txt.sub),
             ),
-          for (final d in others)
+          for(final group in [false,true]) ...[
+            if(others.any((d)=> (kindOf(d.id)!=DeviceKind.local && kindOf(d.id)!=DeviceKind.test)==group))
+              Padding(padding:const EdgeInsets.only(top:Sp.m,bottom:Sp.xs),child:Text(tr(group?'Sieć lokalna':'Wyjścia lokalne'),style:Txt.meta)),
+            for (final d in others.where((d)=>(kindOf(d.id)!=DeviceKind.local&&kindOf(d.id)!=DeviceKind.test)==group))
             _DeviceTile(
               device: d,
               active: false,
               status: connecting == d.id ? tr('Łączenie…') : null,
               onTap: connecting == null ? () => unawaited(out.choose(d.id)) : null,
             ),
+          ],
           if (searching && others.isEmpty)
             Padding(
               padding: EdgeInsets.symmetric(vertical: Sp.m),

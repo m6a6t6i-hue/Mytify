@@ -12,6 +12,7 @@ import 'model.dart';
 import 'player_ui.dart';
 import 'widgets.dart';
 import 'l10n.dart';
+import 'signal_path.dart';
 
 /// Settings → Audio: output, volume and mute in place, details folded below.
 /// Uses the same state as the player's device popover. Opening it changes nothing.
@@ -262,11 +263,14 @@ class _AudioSettingsViewState extends State<AudioSettingsView> {
                   await out.command({'action':'usbPcm32','enabled':v});
                 },
               )),
-            if (s.equalizer != null) ...[
+            if(s.currentId!=null&&s.output!=null) SignalPathView(path:SignalPath.from(s,track:app.index.byId[s.currentId],android:android)),
+            if (SignalPath.receiver(selected))
+              Text(tr('Korekcję dźwięku ustawia odbiornik.'),style:Ctl.label),
+            if (s.equalizer != null && !SignalPath.receiver(selected)) ...[
               SectionTitle(tr('Barwa dźwięku')),
               EqualizerModePanel(app: app, snapshot: s),
             ],
-            if (s.crossfeed != null && kindOf(selected) != DeviceKind.dlna && (s.output?['usbDirectState'] == null || s.output?['usbDirectState'] == 'off')) ...[
+            if (s.crossfeed != null && !SignalPath.receiver(selected) && (s.output?['usbDirectState'] == null || s.output?['usbDirectState'] == 'off')) ...[
               _labelled(tr('Crossfeed słuchawek'), narrow: narrow, DropdownButtonFormField<int>(
                 key: ValueKey(s.crossfeed), initialValue: s.crossfeed,
                 items: [DropdownMenuItem(value:0,child:Text(tr('Wyłączony'))),DropdownMenuItem(value:1,child:Text(tr('Delikatny'))),DropdownMenuItem(value:2,child:Text(tr('Naturalny'))),DropdownMenuItem(value:3,child:Text(tr('Mocny')))],
@@ -274,7 +278,7 @@ class _AudioSettingsViewState extends State<AudioSettingsView> {
               )),
               Text(tr('Łagodzi skrajne rozdzielenie stereo w słuchawkach. Włącz tylko przy słuchaniu na słuchawkach.'),style:Ctl.label),
             ],
-            if (s.replayGain != null && kindOf(selected) != DeviceKind.dlna) ...[
+            if (s.replayGain != null && !SignalPath.receiver(selected)) ...[
               _labelled('ReplayGain', narrow: narrow, DropdownButtonFormField<String>(
                 key: ValueKey(s.replayGain), initialValue: s.replayGain,
                 items: [DropdownMenuItem(value:'off',child:Text(tr('Wyłączony'))),DropdownMenuItem(value:'track',child:Text(tr('Utwór'))),DropdownMenuItem(value:'album',child:Text(tr('Album')))],
@@ -338,8 +342,8 @@ class _AudioSettingsViewState extends State<AudioSettingsView> {
           InfoRow(tr('Wyjście'), '${o['name'] ?? ''}'),
           if(o['physicalRouteKind'] case final String routeKind) InfoRow(tr('Rzeczywista trasa audio'), routeKind),
           if (o['testSink'] == true) InfoRow(tr('Uwaga'), tr('Wyjście testowe, bez dźwięku'), color: warningText),
-          if (kind == DeviceKind.dlna)
-            InfoRow(tr('Dekodowanie'), tr('Odbiornik DLNA, z oryginalnego pliku'))
+          if (SignalPath.receiver(s.selectedDevice))
+            InfoRow(tr('Dekodowanie'), tr('Dekodowanie w odbiorniku · bez lokalnego DSP'))
           else if (android && kind == DeviceKind.local)
             InfoRow(tr('Silnik'), tr('Media3 / AudioTrack, format wyjścia wybiera Android'))
           else ...[
@@ -412,6 +416,7 @@ class _AudioSettingsViewState extends State<AudioSettingsView> {
           tr('DLNA i Yamaha MusicCast'),
           tr('Odbiornik sam dekoduje plik. Grupy MusicCast ustawisz w aplikacji Yamahy.'),
         ),
+        item('Google Cast',tr('Odbiornik dekoduje plik. Na Windowsie połączenie eksperymentalne, wymaga weryfikacji certyfikatu.')),
         item(
           'AirPlay',
           tr('Stereo 16 bit / 44,1 kHz bez strat, kilka sekund opóźnienia.'),
