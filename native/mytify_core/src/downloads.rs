@@ -140,7 +140,7 @@ impl Downloads {
         for id in ids {
             let row: Option<(bool, bool, i64)> = db
                 .query_row(
-                    "SELECT MAX(CASE WHEN s.kind='downloads' AND l.available=1 THEN 1 ELSE 0 END),MAX(CASE WHEN s.kind IN ('smb','webdav','subsonic') THEN 1 ELSE 0 END),MAX(l.size) FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?1",
+                    "SELECT MAX(CASE WHEN s.kind='downloads' AND l.available=1 THEN 1 ELSE 0 END),MAX(CASE WHEN s.kind IN ('smb','webdav','subsonic','jellyfin') THEN 1 ELSE 0 END),MAX(l.size) FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?1",
                     [id],
                     |r| Ok((r.get::<_, Option<bool>>(0)?.unwrap_or(false), r.get::<_, Option<bool>>(1)?.unwrap_or(false), r.get::<_, Option<i64>>(2)?.unwrap_or(0))),
                 )
@@ -166,7 +166,7 @@ impl Downloads {
             let db = self.catalog.db()?;
             for id in ids {
                 let remote: bool = db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?1 AND s.kind IN ('smb','webdav','subsonic'))",
+                    "SELECT EXISTS(SELECT 1 FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?1 AND s.kind IN ('smb','webdav','subsonic','jellyfin'))",
                     [id],
                     |r| r.get(0),
                 )?;
@@ -317,7 +317,7 @@ impl Downloads {
             .catalog
             .db()?
             .query_row(
-                "SELECT s.id,s.kind,l.path,l.size,l.modified,l.display_name FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?1 AND s.kind IN ('smb','webdav','subsonic') ORDER BY l.available DESC,CASE s.kind WHEN 'smb' THEN 0 WHEN 'subsonic' THEN 1 ELSE 2 END LIMIT 1",
+                "SELECT s.id,s.kind,l.path,l.size,l.modified,l.display_name FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?1 AND s.kind IN ('smb','webdav','subsonic','jellyfin') ORDER BY l.available DESC,CASE s.kind WHEN 'smb' THEN 0 WHEN 'subsonic' THEN 1 ELSE 2 END LIMIT 1",
                 [id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
             )
@@ -325,6 +325,12 @@ impl Downloads {
         let Some((source, kind, path, size, version, name)) = location else {
             bail!("Utwór nie ma już źródła sieciowego.");
         };
+        // Probe the real length before disk-space checks. Without a pinned
+        // server revision a partial Jellyfin file must never be resumed.
+        let mut jellyfin=if kind=="jellyfin"{
+            Some(self.catalog.jellyfin_client(&source)?.stream(&path,size.max(0) as u64)?)
+        }else{None};
+        let size=match jellyfin.as_ref(){Some(reader)=>i64::try_from(reader.len())?,None=>size};
         let ext = Path::new(&name)
             .extension()
             .and_then(|e| e.to_str())
@@ -335,7 +341,7 @@ impl Downloads {
         let partial = self.dir.join(format!("{id}{ext}.part"));
         let marker = self.dir.join(format!("{id}{ext}.part.json"));
         // A partial file of another version of the source file is never continued.
-        let resumable = fs::read_to_string(&marker).ok().is_some_and(|v| v == version) && partial.is_file();
+        let resumable = kind!="jellyfin" && fs::read_to_string(&marker).ok().is_some_and(|v| v == version) && partial.is_file();
         if !resumable {
             let _ = fs::remove_file(&partial);
             fs::write(&marker, &version)?;
@@ -375,6 +381,13 @@ impl Downloads {
                     self.copy(id, &mut response, &mut out, 0)?
                 }
             }
+            "jellyfin" => {
+                let reader=jellyfin.as_mut().ok_or_else(||anyhow!("Missing Jellyfin stream"))?;
+                anyhow::ensure!(start==0,"Jellyfin download must start at zero");
+                let done=self.copy(id,reader,&mut out,0)?;
+                anyhow::ensure!(done==reader.len(),"Incomplete Jellyfin download");
+                done
+            }
             _ => {
                 let client = self.catalog.subsonic_client(&source)?;
                 // The download API gives the original file, never a conversion.
@@ -399,6 +412,8 @@ impl Downloads {
         let length = fs::metadata(&partial)?.len();
         let ok = if kind == "smb" {
             hash_file(&partial)? == id
+        } else if kind=="jellyfin" {
+            size>0 && length==size as u64
         } else {
             size <= 0 || length == size as u64
         };

@@ -132,6 +132,41 @@ internal class JellyfinClient(address:String,token:String,private val user:Strin
         require(expected==0L||expected==block.total){"Jellyfin file size changed"}
         return block.total
     }
+    /** Bounded sequential reader shared by downloads and local network relay.
+     * Each block is independently checked against the initial size probe.
+     */
+    fun input(id:String,total:Long,offset:Long=0):java.io.InputStream{
+        require(total>0&&offset in 0..total)
+        return object:java.io.InputStream(){
+            private var position=offset
+            private var block=ByteArray(0)
+            private var blockStart=offset
+            private var closed=false
+            override fun read():Int{
+                val b=ByteArray(1)
+                return if(read(b,0,1)<0)-1 else b[0].toInt() and 255
+            }
+            override fun read(b:ByteArray,off:Int,len:Int):Int{
+                if(off<0||len<0||off>b.size-len)throw IndexOutOfBoundsException()
+                if(closed)throw java.io.IOException("Jellyfin stream closed")
+                if(len==0)return 0
+                if(position==total)return -1
+                if(position-blockStart>=block.size){
+                    val want=minOf(524288L,total-position).toInt()
+                    block=try{readBytes(id,position,want,total).bytes}catch(e:Exception){
+                        throw java.io.IOException("Jellyfin audio read failed",e)
+                    }
+                    blockStart=position
+                }
+                val at=(position-blockStart).toInt()
+                val n=minOf(len,block.size-at)
+                System.arraycopy(block,at,b,off,n)
+                position+=n
+                return n
+            }
+            override fun close(){closed=true;block=ByteArray(0)}
+        }
+    }
     internal fun readBytes(id:String,start:Long,length:Int,expected:Long?):Block{
         require(start>=0&&length in 1..524288&&start<=Long.MAX_VALUE-length)
         val end=start+length-1

@@ -616,7 +616,7 @@ impl Catalog {
 
 
 impl Catalog{
-    fn jellyfin_client(&self,id:&str)->Result<Arc<crate::jellyfin::Jellyfin>>{
+    pub(crate) fn jellyfin_client(&self,id:&str)->Result<Arc<crate::jellyfin::Jellyfin>>{
         let config=self.network_settings(id)?.ok_or_else(||anyhow!("Missing Jellyfin settings"))?;
         anyhow::ensure!(config.protocol=="jellyfin","Wrong source protocol");
         crate::sources::jellyfin(Some(id),&config)

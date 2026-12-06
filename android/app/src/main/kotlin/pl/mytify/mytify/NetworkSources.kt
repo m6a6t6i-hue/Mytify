@@ -98,6 +98,13 @@ object NetworkSources {
 
     /** Sequential stream from [offset], for serving a NAS track to a DLNA renderer. */
     fun stream(context: Context, uri: Uri, offset: Long): InputStream {
+        if(uri.scheme=="jellyfin"){
+            val source=uri.authority?:throw SourceException("Invalid Jellyfin source")
+            val item=uri.pathSegments.singleOrNull()?:throw SourceException("Invalid Jellyfin item")
+            val client=jellyfin(context,source)
+            val total=client.size(item)
+            return client.input(item,total,offset)
+        }
         if (uri.scheme == "subsonic") {
             val id = uri.authority ?: throw SourceException("Nieprawidłowy adres pliku.")
             val url = catalog(context).server(id).streamUrl(context, uri.pathSegments.first())
