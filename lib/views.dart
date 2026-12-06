@@ -25,6 +25,7 @@ import 'radio.dart';
 import 'shop.dart';
 import 'player_ui.dart';
 import 'playlists.dart';
+import 'm3u_ui.dart';
 import 'smart_playlists_ui.dart';
 import 'track_table.dart';
 import 'widgets.dart';
@@ -1065,6 +1066,10 @@ class _LibraryPageState extends State<LibraryPage> {
               ],
             ),
           ),
+          if(f=='playlists' && app.playlistRepo!=null)
+            Align(alignment:Alignment.centerLeft,child:TextButton.icon(
+              onPressed:()=>unawaited(importM3u(app,context)),
+              icon:const Icon(Icons.file_upload_outlined,size:18),label:Text(tr('Import M3U / M3U8')))),
           if(f=='tracks'||f=='downloaded')
             Align(alignment:Alignment.centerLeft,child:TextButton.icon(
               onPressed:()=>unawaited(_advanced()),

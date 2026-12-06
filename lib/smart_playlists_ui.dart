@@ -7,6 +7,7 @@ import 'library_rules.dart';
 import 'library_rules_ui.dart';
 import 'main.dart';
 import 'smart_playlists.dart';
+import 'm3u_ui.dart';
 import 'views.dart';
 import 'widgets.dart';
 
@@ -78,6 +79,7 @@ class SmartPlaylistPage extends StatelessWidget{
             PlayButton(playing:false,size:48,onPressed:list.isEmpty?null:()=>unawaited(app.playTracks(list))),
             IconAction(Icons.shuffle_rounded,tr('Odtwórz losowo'),list.isEmpty?null:()=>unawaited(app.playTracks(list,shuffle:true))),
             IconAction(Icons.tune_rounded,tr('Edytuj reguły'),()=>unawaited(editSmartPlaylist(app,context,p))),
+            IconAction(Icons.file_download_outlined,tr('Eksport M3U / M3U8'),list.isEmpty?null:()=>unawaited(exportM3u(app,context,p.name,list))),
             const Spacer(),
             IconAction(Icons.delete_outline,tr('Usuń playlistę'),()=>unawaited(deleteSmartPlaylist(app,context,p))),
           ]),

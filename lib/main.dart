@@ -19,6 +19,7 @@ import 'metadata_ui.dart';
 import 'model.dart';
 import 'player_ui.dart';
 import 'playlists.dart';
+import 'm3u_ui.dart';
 import 'smart_playlists.dart';
 import 'queue.dart';
 import 'radio.dart';
@@ -1203,6 +1204,7 @@ class LibraryScreenState extends State<LibraryScreen> {
       MenuEntry(tr('Dodaj do kolejki'), icon: Icons.queue_rounded, onTap: list.isEmpty ? null : () => unawaited(enqueue(list))),
       MenuEntry(prefs.pinned(pinId) ? tr('Odepnij') : tr('Przypnij'), icon: Icons.push_pin_outlined, onTap: () => togglePin(pinId)),
       MenuEntry(tr('Zmień nazwę'), icon: Icons.edit_outlined, onTap: () => unawaited(renamePlaylist(p))),
+      MenuEntry(tr('Eksport M3U / M3U8'),icon:Icons.file_download_outlined,onTap:list.isEmpty?null:()=>unawaited(exportM3u(this,context,p.name,list))),
       ...downloads.entries(list, title: tr('Pobrać playlistę offline?')),
       if (list.any((t) => t.remote))
         MenuEntry(
