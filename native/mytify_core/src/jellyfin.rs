@@ -254,14 +254,14 @@ impl Jellyfin{
 
 const BLOCK:usize=512*1024;
 /// Strict inclusive byte range validation, including a stable known total.
-fn validate_range(header:&str,start:u64,end:u64,expected:Option<u64>)->Result<u64>{
+pub(crate) fn validate_range(header:&str,start:u64,end:u64,expected:Option<u64>)->Result<u64>{
     let (interval,total)=header.strip_prefix("bytes ").and_then(|s|s.split_once('/')).ok_or_else(||anyhow!("Invalid Jellyfin Content-Range"))?;
     let (first,last)=interval.split_once('-').ok_or_else(||anyhow!("Invalid Jellyfin Content-Range"))?;
     let total=total.parse::<u64>().map_err(|_|anyhow!("Unknown Jellyfin stream size"))?;
     ensure!(first.parse::<u64>().ok()==Some(start)&&last.parse::<u64>().ok()==Some(end)&&start<=end&&end<total&&expected.is_none_or(|n|n==total),"Unexpected Jellyfin byte range or size");
     Ok(total)
 }
-trait ByteSource:Send+Sync{
+pub(crate) trait ByteSource:Send+Sync{
     fn read(&self,start:u64,len:usize,total:u64)->Result<Vec<u8>>;
 }
 struct JellyfinFile{client:Arc<Jellyfin>,id:String}
@@ -277,7 +277,7 @@ pub struct JellyfinReader{
     source:Arc<dyn ByteSource>,size:u64,pos:u64,block_start:u64,block:Vec<u8>,
 }
 impl JellyfinReader{
-    fn new(source:Arc<dyn ByteSource>,size:u64)->Self{
+    pub(crate) fn new(source:Arc<dyn ByteSource>,size:u64)->Self{
         Self{source,size,pos:0,block_start:0,block:Vec::new()}
     }
     pub fn len(&self)->u64{self.size}

@@ -30,3 +30,6 @@ pub mod transfer;
 // Experimental connector, not advertised as a source until playback is wired.
 #[allow(dead_code)]
 mod jellyfin;
+
+#[allow(dead_code)]
+mod plex;

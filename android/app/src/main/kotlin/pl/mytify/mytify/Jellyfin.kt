@@ -11,7 +11,7 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /** Experimental read-only connector. Not registered as a source until playback works. */
-internal class JellyfinClient(address:String,token:String,private val user:String,device:String){
+internal class JellyfinClient(address:String,token:String,private val user:String,device:String):OriginalAudioSource{
     companion object{
         private const val PAGE=200
         private const val MAX_JSON=8*1024*1024
@@ -218,9 +218,8 @@ internal class JellyfinClient(address:String,token:String,private val user:Strin
         return r
     }
 
-    internal data class Block(val bytes:ByteArray,val total:Long)
     /** Probe the actual static file size. Do not rely on catalog metadata alone. */
-    fun size(id:String,expected:Long=0):Long{
+    override fun size(id:String,expected:Long):Long{
         val block=readBytes(id,0,1,null)
         require(expected==0L||expected==block.total){"Jellyfin file size changed"}
         return block.total
@@ -260,7 +259,7 @@ internal class JellyfinClient(address:String,token:String,private val user:Strin
             override fun close(){closed=true;block=ByteArray(0)}
         }
     }
-    internal fun readBytes(id:String,start:Long,length:Int,expected:Long?):Block{
+    override fun readBytes(id:String,start:Long,length:Int,expected:Long?):OriginalAudioBlock{
         require(start>=0&&length in 1..524288&&start<=Long.MAX_VALUE-length)
         val end=start+length-1
         val response=range(id,start,end)
@@ -273,7 +272,7 @@ internal class JellyfinClient(address:String,token:String,private val user:Strin
             require(declared==null||declared.toLongOrNull()==length.toLong()){"Wrong Jellyfin Content-Length"}
             val data=bytes(r,length)
             require(data.size==length){"Truncated Jellyfin audio response"}
-            return Block(data,total)
+            return OriginalAudioBlock(data,total)
         }
     }
 }

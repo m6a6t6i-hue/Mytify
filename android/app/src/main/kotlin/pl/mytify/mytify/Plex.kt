@@ -1,0 +1,139 @@
+package pl.mytify.mytify
+
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+/** Experimental Plex PMS client. Only same-origin requests, token header, no redirects. */
+internal class PlexClient(address:String,private val token:String,private val device:String):OriginalAudioSource{
+    companion object{
+        private const val PAGE=200
+        private val numeric=Regex("[0-9]{1,20}")
+        private val opaque=Regex("[A-Za-z0-9_.-]{1,128}")
+        internal fun partKey(s:String):Boolean{
+            val p=s.split('/')
+            return p.size==6&&p[0].isEmpty()&&p[1]=="library"&&p[2]=="parts"&&numeric.matches(p[3])&&numeric.matches(p[4])&&opaque.matches(p[5])&&p[5]!="."&&p[5]!=".."
+        }
+        internal fun artKey(s:String):Boolean{
+            val p=s.split('/')
+            return p.size in 5..6&&p[0].isEmpty()&&p[1]=="library"&&p[2]=="metadata"&&numeric.matches(p[3])&&p[4]=="thumb"&&(p.size==5||numeric.matches(p[5]))
+        }
+        internal fun parse(v:JSONObject):Song?{
+            val id=v.optString("ratingKey")
+            if(!numeric.matches(id)||v.optString("type")!="track")return null
+            val media=v.optJSONArray("Media")?.takeIf{it.length()==1}?.optJSONObject(0)?:return null
+            val part=media.optJSONArray("Part")?.takeIf{it.length()==1}?.optJSONObject(0)?:return null
+            val key=part.optString("key")
+            if(!partKey(key))return null
+            val codec=media.optString("audioCodec").lowercase()
+            val container=media.optString("container").lowercase()
+            val format=when(codec){
+                "flac"->"FLAC";"alac"->"ALAC";"mp3"->"MP3";"aac"->"AAC";"opus"->"OPUS";"vorbis"->"OGG"
+                else->when{
+                    codec.startsWith("pcm_")&&container=="wav"->"WAV"
+                    codec.startsWith("pcm_")&&container in listOf("aif","aiff")->"AIFF"
+                    else->"AUDIO"
+                }
+            }
+            val streams=part.optJSONArray("Stream")
+            val stream=(0 until (streams?.length()?:0)).mapNotNull{streams?.optJSONObject(it)}.filter{it.optInt("streamType")==2}.singleOrNull()
+            val art=v.optString("parentThumb").takeIf{artKey(it)}?:v.optString("thumb").takeIf{artKey(it)}
+            val albumArtist=v.optString("grandparentTitle").take(2048)
+            return Song(id,v.optString("title").take(2048),v.optString("parentTitle").take(2048),
+                v.optString("originalTitle").take(2048).ifEmpty{albumArtist},albumArtist,v.optLong("duration").coerceAtLeast(0),
+                v.optInt("index").coerceIn(0,9999),v.optInt("parentIndex").coerceIn(0,9999),v.optInt("year").takeIf{it in 1000..9999}?:0,
+                part.optLong("size").coerceAtLeast(0),format,stream?.optInt("samplingRate")?.takeIf{it in 1..768000}?:0,
+                if(format in setOf("FLAC","ALAC","WAV","AIFF"))stream?.optInt("bitDepth")?.takeIf{it in 1..64}?:0 else 0,key,art)
+        }
+    }
+    data class Section(val id:String,val name:String)
+    data class Song(val id:String,val title:String,val album:String,val artist:String,val albumArtist:String,
+        val durationMs:Long,val track:Int,val disc:Int,val year:Int,val size:Long,val format:String,
+        val sampleRate:Int,val bitDepth:Int,val part:String,val artwork:String?)
+    data class Page(val tracks:List<Song>,val rawCount:Int,val total:Int)
+    private val base:HttpUrl
+    private val client=OkHttpClient.Builder().connectTimeout(8,TimeUnit.SECONDS).callTimeout(25,TimeUnit.SECONDS)
+        .followRedirects(false).followSslRedirects(false).build()
+    init{
+        val u=address.trim().toHttpUrlOrNull()?:error("Invalid Plex address")
+        require(u.scheme=="https"&&u.username.isEmpty()&&u.password.isEmpty()&&u.query==null&&u.fragment==null&&u.encodedPath=="/"){"Plex requires an HTTPS server origin"}
+        require(Regex("[A-Za-z0-9_.-]{1,8192}").matches(token)&&opaque.matches(device)){"Invalid Plex credentials"}
+        base=u
+    }
+    private fun url(path:String)=base.newBuilder().encodedPath(path)
+    private fun get(url:HttpUrl,accept:String,range:String?=null):Response{
+        val b=Request.Builder().url(url).header("X-Plex-Token",token).header("X-Plex-Client-Identifier",device)
+            .header("X-Plex-Product","Mytify").header("X-Plex-Platform","Android").header("Accept",accept).header("Accept-Encoding","identity")
+        if(range!=null)b.header("Range",range)
+        val r=try{client.newCall(b.build()).execute()}catch(_:java.io.IOException){error("Plex connection failed")}
+        if(!r.isSuccessful){val code=r.code;r.close();error("Plex HTTP "+code)}
+        return r
+    }
+    private fun bytes(response:Response,max:Int):ByteArray=response.use{r->
+        val input=r.body?.byteStream()?:error("Empty Plex response")
+        val out=java.io.ByteArrayOutputStream()
+        val buffer=ByteArray(16384)
+        while(true){
+            val n=input.read(buffer,0,minOf(buffer.size,max+1-out.size()))
+            if(n<0)break
+            check(n>0&&out.size()+n<=max){"Invalid or oversized Plex response"}
+            out.write(buffer,0,n)
+        }
+        out.toByteArray()
+    }
+    private fun json(url:HttpUrl)=JSONObject(String(bytes(get(url,"application/json"),8*1024*1024),Charsets.UTF_8)).getJSONObject("MediaContainer")
+    fun sections():List<Section>{
+        val v=json(url("/library/sections").build())
+        val rows=v.optJSONArray("Directory")?:org.json.JSONArray()
+        require(rows.length()<=1000&&v.getInt("size")==rows.length()){"Incomplete Plex sections"}
+        val seen=HashSet<String>()
+        return (0 until rows.length()).mapNotNull{i->
+            val row=rows.getJSONObject(i)
+            if(row.optString("type")!="artist")null else{
+                val id=row.optString("key")
+                require(numeric.matches(id)&&seen.add(id)){"Invalid Plex section"}
+                Section(id,row.optString("title").take(2048))
+            }
+        }
+    }
+    fun page(section:String,offset:Int):Page{
+        require(numeric.matches(section)&&offset in 0..1000000)
+        val v=json(url("/library/sections/"+section+"/all").addQueryParameter("type","10")
+            .addQueryParameter("X-Plex-Container-Start",offset.toString()).addQueryParameter("X-Plex-Container-Size",PAGE.toString()).build())
+        val rows=v.optJSONArray("Metadata")?:org.json.JSONArray()
+        val total=v.getInt("totalSize")
+        require(total in 0..1000000&&rows.length()<=PAGE&&v.optInt("offset",0)==offset&&v.getInt("size")==rows.length()&&offset+rows.length()<=total){"Incomplete Plex track page"}
+        return Page((0 until rows.length()).mapNotNull{parse(rows.getJSONObject(it))},rows.length(),total)
+    }
+    fun artwork(key:String):ByteArray{
+        require(artKey(key))
+        val r=get(url(key).build(),"image/*")
+        if(r.header("Content-Type")?.startsWith("image/")!=true){r.close();error("Invalid Plex artwork")}
+        return bytes(r,4*1024*1024)
+    }
+    override fun size(id:String,expected:Long):Long{
+        val total=readBytes(id,0,1,null).total
+        require(expected==0L||total==expected){"Plex file size changed"}
+        return total
+    }
+    override fun readBytes(id:String,start:Long,length:Int,expected:Long?):OriginalAudioBlock{
+        require(partKey(id)&&start>=0&&length in 1..524288&&start<=Long.MAX_VALUE-length)
+        val end=start+length-1
+        val r=get(url(id).build(),"audio/*, application/octet-stream","bytes="+start+"-"+end)
+        r.use{
+            require(r.code==206){"Plex original byte ranges unavailable"}
+            val total=JellyfinRanges.validate(r.header("Content-Range"),start,end,expected)
+            require(r.header("Content-Encoding").let{it==null||it.equals("identity",true)}){"Encoded Plex response"}
+            val kind=r.header("Content-Type").orEmpty().lowercase()
+            require(!kind.contains("json")&&!kind.contains("xml")&&!kind.contains("html")&&!kind.startsWith("text/")){"Plex returned non-audio"}
+            require(r.header("Content-Length").let{it==null||it.toLongOrNull()==length.toLong()}){"Wrong Plex Content-Length"}
+            val data=bytes(r,length)
+            require(data.size==length){"Truncated Plex file"}
+            return OriginalAudioBlock(data,total)
+        }
+    }
+}

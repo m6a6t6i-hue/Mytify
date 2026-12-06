@@ -13,7 +13,7 @@ import java.io.IOException
  */
 @UnstableApi
 internal class JellyfinDataSource(
-    private val client:JellyfinClient,
+    private val client:OriginalAudioSource,
     private val itemId:String,
     private val expectedSize:Long=0,
 ):BaseDataSource(true){
