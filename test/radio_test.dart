@@ -303,7 +303,7 @@ void main() {
     app.searchText.text = 'Kwartet Zimowa';
     await settle(tester);
     await settle(tester);
-    expect(find.text('Nie masz tego w bibliotece. Kup muzykę'), findsOneWidget);
+    expect(find.text('Kup muzykę'), findsOneWidget);
     expect(shopCalls.single['query'], 'kwartet zimowa');
     expect(shopCalls.single['country'], 'PL');
     expect(find.text('39,99 zł'), findsOneWidget);
@@ -313,7 +313,7 @@ void main() {
     // Something in the library: only the store links, nothing is sent anywhere.
     app.searchText.text = 'So What';
     await settle(tester);
-    expect(find.text('Nie ma tego, czego szukasz? Kup muzykę'), findsOneWidget);
+    expect(find.text('Kup muzykę'), findsOneWidget);
     expect(shopCalls, hasLength(1));
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());

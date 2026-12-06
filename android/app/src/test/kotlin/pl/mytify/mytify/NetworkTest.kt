@@ -37,5 +37,11 @@ class NetworkTest {
   for(host in listOf("8.8.8.8","127.0.0.1","localhost","10.1.2.999","192.168.1.2.3"))assertFalse(NetworkDevices.privateHost(host))
   assertTrue(NetworkDevices.privateHost("192.168.1.2"));assertThrows(IllegalArgumentException::class.java){NetworkDevices.localUrl("http://8.8.8.8/")};assertThrows(Exception::class.java){NetworkDevices.document("<!DOCTYPE x [<!ENTITY ext SYSTEM 'file:///not-readable'>]><x>&ext;</x>")}
  }
+ @Test fun oneMissedAnswerIsNotALostReceiver(){assertFalse(DlnaPlayer.lost(1,60_000));assertFalse(DlnaPlayer.lost(5,6_000));assertTrue(DlnaPlayer.lost(3,12_000))}
+ @Test fun onlyStreamsKeepWifiAwake(){
+  fun item(id:String,uri:String)=androidx.media3.common.MediaItem.Builder().setMediaId(id).setUri(uri).build()
+  for(i in listOf(item("radio:a","https://s.example/live"),item("a","smb://source/a.flac"),item("a","jellyfin://source/a")))assertTrue(PlaybackService.streamed(i))
+  assertFalse(PlaybackService.streamed(item("a","content://media/a")));assertFalse(PlaybackService.streamed(null))
+ }
  @Test fun rangesAndClockAreBounded(){assertEquals(7L to 9L,NetworkFileServer.parseRange("bytes=-3",10));assertNull(NetworkFileServer.parseRange("bytes=10-",10));assertNull(NetworkFileServer.parseRange("bytes=0-1,5-6",10));assertEquals(3723000L,DlnaPlayer.parseClock("1:02:03"))}
 }

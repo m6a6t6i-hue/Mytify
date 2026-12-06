@@ -41,6 +41,13 @@ class PlaybackService : MediaLibraryService() {
     companion object {
         var instance: PlaybackService? = null
             private set
+        private val NETWORK_SCHEMES = setOf("smb", "dav", "subsonic", "jellyfin", "plex")
+        /** Media3 input/output errors: the file or server could not be read. */
+        private val IO_ERRORS = 2000..2999
+
+        fun streamed(item: MediaItem?): Boolean =
+            item?.mediaId?.startsWith("radio:") == true ||
+                item?.localConfiguration?.uri?.scheme.let { it in NETWORK_SCHEMES || it == "http" || it == "https" }
     }
 
     /** Level copy of the local speaker output; null for AirPlay and DLNA. */
@@ -94,6 +101,7 @@ class PlaybackService : MediaLibraryService() {
     private val networkSaver =
         object : Runnable {
             override fun run() {
+                receiverLocks.hold(networkTarget?.kind in setOf("dlna", "cast") && session?.player?.playWhenReady == true)
                 if(usbDirect.armed)usbDirect.pollStartup(session?.player?.playWhenReady==true)
                 airplay?.let { a ->
                     a.persist()
@@ -123,6 +131,8 @@ class PlaybackService : MediaLibraryService() {
     @Volatile private var radioBitrate = 0
     private var lastTitle: String? = null
     private var radioRetries = 0
+    private var skippedFiles = 0
+    private val receiverLocks by lazy { StreamLocks(this) }
     /** A NAS file failed to open: the share is being reached again (the app shows a spinner). */
     @Volatile var reconnecting = false
         private set
@@ -250,7 +260,7 @@ class PlaybackService : MediaLibraryService() {
                 true,
             )
             setHandleAudioBecomingNoisy(true)
-            setWakeMode(C.WAKE_MODE_LOCAL)
+            setWakeMode(if (a == null) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK)
             volume = getSharedPreferences("player", 0).getFloat("volume", 0.8f)
             addListener(
                 object : Player.Listener {
@@ -294,7 +304,7 @@ class PlaybackService : MediaLibraryService() {
                         // A file on a NAS that does not open yet: reach the share again and retry
                         // for up to 15 s (NAS waking up, Wi-Fi not ready after the screen was off).
                         val uri = currentMediaItem?.localConfiguration?.uri
-                        if (id != null && !onAir(this@apply) && uri?.scheme in setOf("smb", "dav", "subsonic", "jellyfin", "plex")) {
+                        if (id != null && !onAir(this@apply) && uri?.scheme in NETWORK_SCHEMES && error.errorCode in IO_ERRORS) {
                             val now = android.os.SystemClock.elapsedRealtime()
                             if (networkRetryId != id) {
                                 networkRetryId = id
@@ -323,6 +333,18 @@ class PlaybackService : MediaLibraryService() {
                             }
                         }
                         reconnecting = false
+                        // One damaged or missing file must not end the music (least of all in the car).
+                        // A server that does not answer would fail every track, so that one still stops.
+                        val serverDown = uri?.scheme in NETWORK_SCHEMES && error.errorCode in IO_ERRORS
+                        if (!onAir(this@apply) && !serverDown && !usbDirect.armed && hasNextMediaItem() && skippedFiles < minOf(mediaItemCount, 20)) {
+                            skippedFiles++
+                            errorMessage = "Pominięto plik, którego nie da się odtworzyć: ${mediaMetadata.title ?: ""}"
+                            errorSerial++
+                            revision++
+                            seekToNextMediaItem()
+                            prepare()
+                            return
+                        }
                         errorMessage =
                             if (onAir(this@apply))
                                 Lang.t("Nie można odtworzyć stacji ({0}). Sprawdź internet lub wybierz inną stację.").replace("{0}", error.errorCodeName)
@@ -334,6 +356,8 @@ class PlaybackService : MediaLibraryService() {
 
                     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                         val radio = mediaItem?.mediaId?.startsWith("radio:") == true
+                        // Streams need Wi-Fi awake with the screen off, files on the phone do not.
+                        setWakeMode(if (a != null || streamed(mediaItem)) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL)
                         // Stations go round in a circle; the user's repeat setting comes back with music.
                         val saved = getSharedPreferences("player", 0)
                         if (radio && !saved.contains("repeatBeforeRadio")) {
@@ -368,6 +392,7 @@ class PlaybackService : MediaLibraryService() {
                     override fun onIsPlayingChanged(isPlaying: Boolean) {
                         if (isPlaying) {
                             radioRetries = 0
+                            skippedFiles = 0
                             reconnecting = false
                             networkRetryId = null
                         }
@@ -763,6 +788,7 @@ class PlaybackService : MediaLibraryService() {
         prober.shutdown()
         handler.removeCallbacks(saver)
         handler.removeCallbacks(networkSaver)
+        receiverLocks.close()
         save()
         session?.run {
             player.release()

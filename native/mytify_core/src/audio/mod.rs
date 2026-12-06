@@ -15,7 +15,7 @@ use anyhow::{anyhow, bail, Result};
 use decoder::SourceInfo;
 use output::{OutputHandle, OutputInfo};
 use render::{Feeder, Signals, BLOCK};
-use sequence::{SequenceSource, TaggedFrame};
+use sequence::{Cancel, Decode, Supply, TaggedFrame};
 use serde::{Deserialize, Serialize};
 use std::{
     path::PathBuf,
@@ -454,7 +454,7 @@ struct Worker {
     output: Option<OutputHandle>,
     feeder: Option<Feeder>,
     rate: u32,
-    source: Option<SequenceSource>,
+    source: Option<Decode>,
     pending_frame: Option<TaggedFrame>,
     rate_switch_pending: bool,
     ended: bool,
@@ -677,6 +677,7 @@ impl Worker {
         {
             {
                 self.ensure_output()?;
+                self.source = None;
                 {
                     let mut data = self.data.lock().unwrap();
                     data.ids = vec![id.clone()];
@@ -712,6 +713,8 @@ impl Worker {
                     bail!("W kolejce jest utwór spoza biblioteki. Odśwież listę.");
                 }
                 self.ensure_output()?;
+                // The reader of the old queue stops before the queue changes.
+                self.source = None;
                 {
                     let mut data = self.data.lock().unwrap();
                     data.infos = ids
@@ -1066,9 +1069,10 @@ impl Worker {
             || self.signals.drained.load(Ordering::Acquire) != epoch {
             return Ok(false);
         }
+        let cancel = Cancel::default();
         let (cursor, index, mut next) = self.source.as_mut()
-            .ok_or_else(|| anyhow!("Missing rate transition source"))?
-            .take_rate_transition()?.ok_or_else(|| anyhow!("Missing next rate segment"))?;
+            .ok_or_else(|| anyhow!("Nie można przejść do następnego utworu."))?
+            .take_rate_transition(cancel.clone())?.ok_or_else(|| anyhow!("Nie można przejść do następnego utworu."))?;
         let id = self.settings.device_id.clone();
         let preferred = next.initial_rate();
         // Commit the next track identity before reopening. On failure, a retry
@@ -1077,7 +1081,7 @@ impl Worker {
         self.reset(index, 0);
         self.open_output_rate(&id, Some(preferred))?;
         next = next.with_initial_output_rate(self.rate)?;
-        self.source = Some(next);
+        self.source = Some(Decode::resume(next, cancel));
         Ok(true)
     }
 
@@ -1095,39 +1099,50 @@ impl Worker {
                     return Ok(false);
                 }
             }
-            match SequenceSource::open(
-                self.catalog.clone(),
-                self.data.clone(),
-                self.cursor,
-                self.seek_ms,
-                self.rate,
-                true,
-            )? {
-                sequence::Opening::Ready(mut source) => {
+            let exclusive = self.settings.device_id.starts_with("exclusive:");
+            self.source = Some(Decode::open(self.catalog.clone(), self.data.clone(), self.cursor, self.seek_ms, self.rate, exclusive));
+        }
+        if self.pending_frame.is_none() && !self.ended {
+            match self.source.as_mut().unwrap().next()? {
+                Supply::Wait => {
+                    // The sound ran out before the server answered: show it as buffering.
+                    let feeder = self.feeder.as_mut().unwrap();
+                    if feeder.pushed > 0 && feeder.drained() {
+                        feeder.pushed = 0;
+                        self.signals.ready.store(false, Ordering::Release);
+                    }
+                    return Ok(false);
+                }
+                Supply::Frame(frame) => self.pending_frame = Some(frame),
+                Supply::Opened(native_rate) => {
                     // A fresh sequence has not emitted samples, so the endpoint can be
                     // reopened without discarding buffered music. Same-rate playback
                     // and the existing shared/network paths are unchanged.
-                    let native_rate = source.initial_rate();
+                    self.waiting = None;
                     if self.settings.device_id.starts_with("exclusive:") && native_rate != self.rate {
                         let id = self.settings.device_id.clone();
+                        // Reopening resets the player, which must not abandon this reader.
+                        let source = self.source.take();
                         self.open_output_rate(&id, Some(native_rate))?;
-                        source = source.with_initial_output_rate(self.rate)?;
+                        self.source = source;
                     }
-                    self.source = Some(source);
-                    self.waiting = None;
+                    let rate = self.rate;
+                    self.source.as_mut().unwrap().begin(rate);
+                    return Ok(true);
                 }
-                sequence::Opening::Ended => {
+                Supply::Nothing => {
                     self.ended = true;
                     self.waiting = None;
                 }
-                sequence::Opening::Unreachable(reason) => {
+                Supply::Unreachable(reason) => {
                     // A NAS often needs a moment (waking up, Wi-Fi after sleep): reach it again
                     // and retry for up to 15 s; the app shows a spinner, since nothing is ready.
+                    self.source = None;
                     let now = Instant::now();
                     let deadline = self.waiting.as_ref().map(|w| w.deadline).unwrap_or(now + Duration::from_secs(15));
                     if now >= deadline {
                         self.waiting = None;
-                            anyhow::bail!("Serwer z muzyką nie odpowiada ({reason}). Sprawdź, czy NAS jest włączony i w tej samej sieci.");
+                        anyhow::bail!("Serwer z muzyką nie odpowiada ({reason}). Sprawdź, czy NAS jest włączony i w tej samej sieci.");
                     }
                     let probing = Arc::new(std::sync::atomic::AtomicBool::new(true));
                     let flag = probing.clone();
@@ -1139,40 +1154,26 @@ impl Worker {
                     self.waiting = Some(Waiting { deadline, next: now + Duration::from_millis(1500), probing });
                     return Ok(false);
                 }
+                Supply::End(error) => self.track_ended(error),
             }
         }
         let Some(mut block) = self.feeder.as_mut().unwrap().take() else {
             return Ok(false);
         };
-        block.len = 0;
-        block.terminal = false;
         block.epoch = self.signals.epoch.load(Ordering::Acquire);
         while block.len < BLOCK {
-            let next = if let Some(frame) = self.pending_frame.take() {
-                Some(frame)
-            } else if !self.ended {
-                let source = self.source.as_mut().unwrap();
-                let result = if self.settings.device_id.starts_with("exclusive:") {
-                    source.next_until_rate_change()
-                } else { source.next() };
-                match result {
-                    Ok(v) => {
-                        if v.is_none() {
-                            self.ended = true;
-                        }
-                        v
+            let frame = match self.pending_frame.take() {
+                Some(frame) => frame,
+                None if self.ended => break,
+                None => match self.source.as_mut().unwrap().next()? {
+                    Supply::Frame(frame) => frame,
+                    Supply::End(error) => {
+                        self.track_ended(error);
+                        break;
                     }
-                    Err(e) => {
-                        self.error(format!("Błąd odtwarzania: {e:#}"));
-                        self.ended = true;
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-            let Some(frame) = next else {
-                break;
+                    // Nothing more yet: what is decoded goes out now.
+                    _ => break,
+                },
             };
             if block.len == 0 {
                 block.track = frame.index;
@@ -1189,7 +1190,7 @@ impl Worker {
             block.len += 1;
         }
         if block.len == 0 && self.ended {
-            if self.settings.device_id.starts_with("exclusive:") && self.source.as_ref().and_then(SequenceSource::pending_rate).is_some() {
+            if self.settings.device_id.starts_with("exclusive:") && self.source.as_ref().and_then(Decode::pending_rate).is_some() {
                 block.drain = true;
                 self.rate_switch_pending = true;
             } else {
@@ -1202,6 +1203,12 @@ impl Worker {
             self.signals.ready.store(true, Ordering::Release);
         }
         Ok(true)
+    }
+    fn track_ended(&mut self, error: Option<String>) {
+        if let Some(e) = error {
+            self.error(format!("Błąd odtwarzania: {e}"));
+        }
+        self.ended = true;
     }
     fn save_settings(&mut self) {
         if !self.dirty {
@@ -1219,8 +1226,10 @@ impl Worker {
             loop {
                 match rx.try_recv() {
                     Ok(request) => {
+                        // A refused analysis has nothing to do with the music that is playing.
+                        let analysis = matches!(request.action, Action::AnalyzeLoudness | Action::AnalyzeAlbumLoudness { .. } | Action::CancelLoudness);
                         let result = self.apply(request.action);
-                        if let Err(e) = &result {
+                        if let (Err(e), false) = (&result, analysis) {
                             self.error(e);
                             self.signals.paused.store(true, Ordering::Release);
                         }

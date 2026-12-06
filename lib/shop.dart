@@ -160,7 +160,7 @@ class _BuyMusicState extends State<BuyMusic> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SectionHeader(
-          widget.prices ? tr('Nie masz tego w bibliotece. Kup muzykę') : tr('Nie ma tego, czego szukasz? Kup muzykę'),
+          tr('Kup muzykę'),
           padding: EdgeInsets.fromLTRB(desktop ? Sp.xl : Sp.l, 20, Sp.s, Sp.xs),
         ),
         if (waiting) const Padding(padding: EdgeInsets.all(Sp.l), child: Center(child: CircularProgressIndicator())),

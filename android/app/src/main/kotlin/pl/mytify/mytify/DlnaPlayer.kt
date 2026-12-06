@@ -29,6 +29,9 @@ class DlnaPlayer(
     private var repeat = Player.REPEAT_MODE_OFF
     private var loudness = 0f
     private var seenPlaying = false
+    /** Answers missed in a row, and since when. */
+    private var misses = 0
+    private var silentSince = 0L
     @Volatile private var closed = false
     private var failure: PlaybackException? = null
     var volumeKnown = false
@@ -73,6 +76,7 @@ class DlnaPlayer(
                             .onSuccess { (state, pos, vol) ->
                                 main.post {
                                     if (!closed && loaded) {
+                                        misses = 0
                                         volumeKnown = vol != null
                                         if (vol != null) loudness = vol.coerceIn(0f, 1f)
                                         val previous = position
@@ -92,10 +96,17 @@ class DlnaPlayer(
                                                 index + 1 < items.size ||
                                                     repeat == Player.REPEAT_MODE_ALL
                                             ) {
-                                                val next =
-                                                    if (index + 1 < items.size) index + 1 else 0
-                                                seekTo(next, 0)
-                                                play()
+                                                // A file that is gone is skipped; with none left the current error stays visible.
+                                                val order = (index + 1 until items.size) + (if (repeat == Player.REPEAT_MODE_ALL) 0..index else IntRange.EMPTY)
+                                                val next = order.firstOrNull { i ->
+                                                    val id = items[i].mediaItem.mediaId
+                                                    id.startsWith("radio:") || runCatching { catalog.uri(id) }.isSuccess
+                                                }
+                                                if (next == null) report("Nie ma już dostępnych utworów w kolejce.")
+                                                else {
+                                                    seekTo(next, 0)
+                                                    play()
+                                                }
                                             }
                                         }
                                         invalidateState()
@@ -104,7 +115,12 @@ class DlnaPlayer(
                             }
                             .onFailure { e ->
                                 main.post {
-                                    if (!closed) {
+                                    // Receivers miss an answer now and then (Wi-Fi, loading a track) and
+                                    // keep playing: only a longer silence means the connection is gone.
+                                    val now = android.os.SystemClock.elapsedRealtime()
+                                    if (misses++ == 0) silentSince = now
+                                    if (!closed && loaded && lost(misses, now - silentSince)) {
+                                        misses = 0
                                         wants = false
                                         volumeKnown = false
                                         seenPlaying=false
@@ -401,6 +417,8 @@ class DlnaPlayer(
     }
 
     companion object {
+        fun lost(misses: Int, silentMs: Long) = misses >= 3 && silentMs >= 12_000
+
         fun clock(ms: Long): String {
             val s = maxOf(0, ms) / 1000
             return "%d:%02d:%02d".format(java.util.Locale.ROOT, s / 3600, (s / 60) % 60, s % 60)

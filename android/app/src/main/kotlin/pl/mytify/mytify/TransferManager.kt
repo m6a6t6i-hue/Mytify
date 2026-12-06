@@ -84,10 +84,10 @@ internal class TransferManager(
 
     fun manifest(id: String): JSONObject {
         val p = peer(id)
-        val j = client.json(p, "/manifest")
+        val j = client.json(p, "/manifest", limit = 24 * 1024 * 1024)
         require(j.getInt("v") == 1 && j.getString("identity") == id)
         val tracks = j.getJSONArray("tracks")
-        require(tracks.length() <= 10000)
+        require(tracks.length() <= 30000)
         for (i in 0 until tracks.length()) {
             val t = tracks.getJSONObject(i)
             require(
@@ -114,7 +114,7 @@ internal class TransferManager(
                 ids.addAll(p.getJSONArray("ids").strings())
             }
         }
-        require(ids.isNotEmpty() && ids.size <= 10000)
+        require(ids.isNotEmpty() && ids.size <= 30000)
         val byId =
             (0 until m.getJSONArray("tracks").length())
                 .map { m.getJSONArray("tracks").getJSONObject(it) }

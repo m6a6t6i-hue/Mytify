@@ -212,6 +212,9 @@ pub fn discover() -> Vec<Target> {
     std::thread::spawn(move||{
         if let Ok(receivers)=crate::cast::discover(){
             for r in receivers{
+                // Pairing needs a certificate fingerprint nobody can read off a Chromecast:
+                // only receivers trusted before are offered until pairing is usable.
+                if !crate::cast::trusted(&r){continue;}
                 let _=cast_tx.send(Target{id:format!("cast:{}",r.id),name:r.name,host:r.address.ip().to_string(),port:r.address.port(),kind:"cast".into(),..Default::default()});
             }
         }
@@ -377,6 +380,8 @@ pub fn soap(t: &Target, action: &str, args: &[(&str, String)], render: bool) -> 
         anyhow!("Odbiornik nie wykonał {action}: {e}. Sprawdź DMC Control i zgodność formatu.")
     })
 }
+const LOST_AFTER: Duration = Duration::from_secs(12);
+const LOST_AFTER_MISSES: u32 = 3;
 #[derive(Default)]
 struct Remote {
     target: Option<Target>,
@@ -392,6 +397,8 @@ struct Remote {
     volume: f64,
     volume_known: bool,
     seen_playing: bool,
+    /// Since when the receiver does not answer, and how many times in a row.
+    silent: Option<(Instant, u32)>,
     error: Option<String>,
     serial: u64,
     revision: u64,
@@ -539,7 +546,7 @@ impl Network {
             let ids:Vec<String>=serde_json::from_value(local["queueIds"].clone())?;
             let index=local["index"].as_u64().unwrap_or(0)as usize;
             anyhow::ensure!(ids.len()<=10000&&(ids.is_empty()||index<ids.len()),"Invalid Cast queue");
-            for id in &ids{self.catalog.check_playable(id)?;}
+            if let Some(id)=ids.get(index){self.catalog.check_playable(id)?;}
             let token=hex(getrandom_bytes()?);
             let link=crate::cast::Link::open(&receiver)?;
             *self.cast.lock().unwrap()=Some(link);
@@ -633,20 +640,8 @@ impl Network {
             )
         };
         self.catalog.check_playable(&id)?;
-        let path = PathBuf::from(
-            self.catalog
-                .tracks()?
-                .into_iter()
-                .find(|v| v.id == id)
-                .map(|t| t.file_name)
-                .unwrap_or_default(),
-        );
-        let track = self
-            .catalog
-            .tracks()?
-            .into_iter()
-            .find(|v| v.id == id)
-            .ok_or_else(|| anyhow!("Brak utworu"))?;
+        let track = self.catalog.track(&id)?.ok_or_else(|| anyhow!("Brak utworu"))?;
+        let path = PathBuf::from(&track.file_name);
         let ip: IpAddr = t.host.parse()?;
         let route = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
         route.connect(SocketAddr::new(ip, t.port))?;
@@ -759,9 +754,8 @@ impl Network {
                     if ids.is_empty() || ids.len() > 10000 || i >= ids.len() {
                         bail!("Nieprawidłowa kolejka")
                     };
-                    for id in &ids {
-                        self.catalog.check_playable(id)?;
-                    }
+                    // Others are checked when their turn comes; a missing one is skipped.
+                    self.catalog.check_playable(&ids[i])?;
                     let mut d = self.data.lock().unwrap();
                     d.ids = ids;
                     d.index = i;
@@ -891,6 +885,34 @@ impl Network {
         }
         Ok(())
     }
+    /// The track ended: the next one that has a file, or a visible reason why it is quiet.
+    fn advance(&self) {
+        let (ids, repeat, mut index) = {
+            let d = self.data.lock().unwrap();
+            (d.ids.clone(), d.repeat, d.index)
+        };
+        let mut problem = None;
+        for _ in 0..ids.len() {
+            index = if index + 1 < ids.len() { index + 1 } else if repeat { 0 } else { break };
+            if let Err(e) = self.catalog.check_playable(&ids[index]) {
+                problem = Some(format!("Pominięto utwór: {e}"));
+                continue;
+            }
+            self.data.lock().unwrap().index = index;
+            if let Err(e) = self.load_current(true, 0) {
+                let mut d = self.data.lock().unwrap();
+                d.playing = false;
+                problem = Some(e.to_string());
+            }
+            break;
+        }
+        let mut d = self.data.lock().unwrap();
+        d.revision += 1;
+        if problem.is_some() {
+            d.error = problem;
+            d.serial += 1;
+        }
+    }
     fn poll_cast(&self)->Result<()>{
         let result={let mut slot=self.cast.lock().unwrap();match slot.as_mut(){Some(link)=>link.poll(),None=>return Ok(())}};
         match result{
@@ -901,8 +923,7 @@ impl Network {
                 d.volume_known=s.volume.is_some();if let Some(v)=s.volume{d.volume=v;}
                 if s.finished&&!d.completed&&!d.allowed.is_empty(){
                     d.completed=true;d.playing=false;d.buffering=false;d.allowed.clear();
-                    if d.index+1<d.ids.len(){d.index+=1;drop(d);self.load_current(true,0)?;}
-                    else if d.repeat&&!d.ids.is_empty(){d.index=0;drop(d);self.load_current(true,0)?;}
+                    drop(d);self.advance();
                 }
             }
             Err(e)=>{
@@ -945,6 +966,7 @@ impl Network {
             Ok((state, pos, volume)) => {
                 {
                     let mut d = self.data.lock().unwrap();
+                    d.silent = None;
                     d.volume_known = volume.is_some();
                     if let Some(v) = volume {
                         d.volume = v;
@@ -961,19 +983,20 @@ impl Network {
                 d.seen_playing |= d.playing;
                 if advance {
                     d.seen_playing = false;
-                    if d.index + 1 < d.ids.len() {
-                        d.index += 1;
-                        drop(d);
-                        self.load_current(true, 0)?;
-                    } else if d.repeat && !d.ids.is_empty() {
-                        d.index = 0;
-                        drop(d);
-                        self.load_current(true, 0)?;
-                    }
+                    drop(d);
+                    self.advance();
                 }
             }
             Err(e) => {
                 let mut d = self.data.lock().unwrap();
+                // Receivers miss an answer now and then (Wi-Fi, loading a track) and keep
+                // playing: only a longer silence means the connection is gone.
+                let (since, misses) = d.silent.map_or((Instant::now(), 1), |(t, n)| (t, n + 1));
+                d.silent = Some((since, misses));
+                if misses < LOST_AFTER_MISSES || since.elapsed() < LOST_AFTER {
+                    return Ok(());
+                }
+                d.silent = None;
                 if d.error.is_none() {
                     d.serial += 1
                 }
@@ -1297,5 +1320,112 @@ mod airplay_id_tests {
         assert_eq!(raop.as_deref(), Some("00:A0:DE:DA:4A:79"));
         assert_eq!(raop, air);
         assert_eq!(airplay_device_id("Kuchnia", ""), None);
+    }
+}
+
+#[cfg(test)]
+mod receiver_queue {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    struct Setup {
+        _temp: tempfile::TempDir,
+        network: Network,
+        files: Vec<PathBuf>,
+    }
+    fn setup(count: usize, control: Control) -> Setup {
+        let temp = tempfile::tempdir().unwrap();
+        let music = temp.path().join("music");
+        std::fs::create_dir(&music).unwrap();
+        let files: Vec<PathBuf> = (0..count).map(|i| music.join(format!("{i}.wav"))).collect();
+        for (i, p) in files.iter().enumerate() {
+            let mut wav = crate::ingest::wav::Wav::create(p, 44100, 2, 16).unwrap();
+            wav.write(&vec![i as u8; 44100 * 4 * 3]).unwrap();
+            wav.finish().unwrap();
+        }
+        let catalog = Arc::new(Catalog::open(temp.path().join("catalog")).unwrap());
+        let request = crate::catalog::ScanRequest { paths: vec![music.to_string_lossy().into()], folder: true, ..Default::default() };
+        catalog.scan(request, &AtomicBool::new(false), |_| {}).unwrap();
+        let mut tracks = catalog.tracks().unwrap();
+        tracks.sort_by(|a, b| a.file_name.cmp(&b.file_name));
+        let ids: Vec<String> = tracks.into_iter().map(|t| t.id).collect();
+        // No background poll: the tests call it themselves.
+        let network = Network {
+            control,
+            cast: Default::default(),
+            data: Default::default(),
+            io: Default::default(),
+            catalog,
+            port: Default::default(),
+        };
+        let t = Target { id: "dlna:fake".into(), name: "R".into(), host: "127.0.0.1".into(), port: 7000, kind: "dlna".into(), ..Default::default() };
+        network.select(t, &json!({"queueIds":ids,"index":0,"positionMs":0,"playing":true})).unwrap();
+        Setup { _temp: temp, network, files }
+    }
+    #[test]
+    fn a_missed_answer_does_not_stop_the_music() {
+        let fail = Arc::new(AtomicUsize::new(0));
+        let left = fail.clone();
+        let s = setup(1, Arc::new(move |_, action, _, _| {
+            if action == "GetTransportInfo" && left.load(Ordering::SeqCst) > 0 {
+                left.fetch_sub(1, Ordering::SeqCst);
+                bail!("timeout")
+            }
+            Ok(match action {
+                "GetTransportInfo" => "<CurrentTransportState>PLAYING</CurrentTransportState>",
+                "GetPositionInfo" => "<RelTime>0:00:01</RelTime>",
+                _ => "",
+            }
+            .into())
+        }));
+        s.network.poll().unwrap();
+        fail.store(2, Ordering::SeqCst);
+        for _ in 0..3 {
+            s.network.poll().unwrap();
+            let state = s.network.state(json!({}));
+            assert_eq!(state["playing"], true);
+            assert!(state["error"].is_null());
+            assert!(!s.network.data.lock().unwrap().allowed.is_empty());
+        }
+        // Silent for long: reported, and the file is no longer served.
+        fail.store(usize::MAX, Ordering::SeqCst);
+        s.network.data.lock().unwrap().silent = Some((Instant::now() - LOST_AFTER, LOST_AFTER_MISSES));
+        s.network.poll().unwrap();
+        let state = s.network.state(json!({}));
+        assert_eq!(state["playing"], false);
+        assert!(state["error"].as_str().unwrap().starts_with("Utracono łączność"));
+        assert!(s.network.data.lock().unwrap().allowed.is_empty());
+    }
+    #[test]
+    fn a_missing_file_is_skipped_and_reported() {
+        let ended = Arc::new(AtomicBool::new(false));
+        let stop = ended.clone();
+        let loads = Arc::new(AtomicUsize::new(0));
+        let loaded = loads.clone();
+        let s = setup(3, Arc::new(move |_, action, _, _| {
+            if action == "SetAVTransportURI" {
+                loaded.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(match action {
+                "GetTransportInfo" if stop.swap(false, Ordering::SeqCst) => "<CurrentTransportState>STOPPED</CurrentTransportState>",
+                "GetTransportInfo" => "<CurrentTransportState>PLAYING</CurrentTransportState>",
+                "GetPositionInfo" => "<RelTime>0:00:03</RelTime>",
+                _ => "",
+            }
+            .into())
+        }));
+        s.network.poll().unwrap();
+        std::fs::remove_file(&s.files[1]).unwrap();
+        ended.store(true, Ordering::SeqCst);
+        s.network.poll().unwrap();
+        let state = s.network.state(json!({}));
+        assert_eq!(state["index"], 2);
+        assert_eq!(loads.load(Ordering::SeqCst), 2);
+        assert!(state["error"].as_str().unwrap().starts_with("Pominięto utwór"));
+        s.network.poll().unwrap();
+        std::fs::remove_file(&s.files[0]).unwrap();
+        ended.store(true, Ordering::SeqCst);
+        s.network.poll().unwrap();
+        assert_eq!(loads.load(Ordering::SeqCst), 2);
+        assert_eq!(s.network.state(json!({}))["index"], 2);
     }
 }

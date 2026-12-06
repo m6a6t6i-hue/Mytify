@@ -3,6 +3,17 @@ import 'dart:math';
 import 'model.dart';
 import 'l10n.dart';
 
+/// The engines take queues up to this long: about a month of music without a break.
+const maxQueue = 10000;
+
+/// The part of a longer list that is played: a little of what came before [current],
+/// the rest from there on.
+List<String> queueWindow(List<String> ids, String current, {int limit = maxQueue}) {
+  if (ids.length <= limit) return ids;
+  final from = (ids.indexOf(current) - limit ~/ 10).clamp(0, ids.length - limit);
+  return ids.sublist(from, from + limit);
+}
+
 class PlaybackQueue {
   List<Track> items = [];
   List<Track> _original = [];

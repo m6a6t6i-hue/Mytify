@@ -17,6 +17,8 @@ use std::{
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+/// Songs one phone can browse at once (the phone has the same limit).
+const MAX_SHARED: usize = 30000;
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -249,7 +251,10 @@ impl Transfer {
                 s.peers.retain(|p| Some(p.id.as_str()) != v["id"].as_str());
                 self.persist(&s)?;
             }
-            "playlistList" => return Ok(json!(self.saved.lock().unwrap().playlists)),
+            "playlistList" => {
+                self.follow_renames();
+                return Ok(json!(self.saved.lock().unwrap().playlists));
+            }
             "playlistSave" => {
                 let name = v["name"].as_str().unwrap_or("").trim();
                 ensure!(
@@ -295,8 +300,38 @@ impl Transfer {
         };
         Ok(self.status())
     }
+    /// Songs whose tags were edited outside Mytify have a new id: playlists keep them in place.
+    fn follow_renames(&self) {
+        let Ok(renamed) = self.catalog.renamed_tracks() else { return };
+        if renamed.is_empty() {
+            return;
+        }
+        {
+            let mut s = self.saved.lock().unwrap();
+            let before = s.playlists.clone();
+            for p in &mut s.playlists {
+                let ids: Vec<String> = serde_json::from_value(p["ids"].clone()).unwrap_or_default();
+                if !ids.iter().any(|i| renamed.contains_key(i)) {
+                    continue;
+                }
+                let mut seen = HashSet::new();
+                let ids: Vec<String> = ids
+                    .into_iter()
+                    .map(|i| renamed.get(&i).cloned().unwrap_or(i))
+                    .filter(|i| seen.insert(i.clone()))
+                    .collect();
+                p["ids"] = json!(ids);
+            }
+            if s.playlists != before && self.persist(&s).is_err() {
+                s.playlists = before;
+                return;
+            }
+        }
+        let _ = self.catalog.renames_applied(&renamed);
+    }
     /// Playlists as (id, name, track ids), for syncing with a music server.
     pub fn playlist_entries(&self) -> Vec<(String, String, Vec<String>)> {
+        self.follow_renames();
         self.saved
             .lock()
             .unwrap()
@@ -365,31 +400,35 @@ impl Transfer {
             .any(|p| equal(&p.token_hash, &h))
     }
     fn manifest(&self) -> Result<Value> {
+        self.follow_renames();
+        // Only songs with a file here: /file cannot send what lives on a music server.
+        let files = self.catalog.file_backed()?;
         let mut tracks = self.catalog.tracks()?;
-        tracks.retain(|t| t.available);
+        tracks.retain(|t| t.available && files.contains(&t.id));
         ensure!(
-            tracks.len() <= 10000,
-            "Maks. 10000 utworów w udostępnionej bibliotece"
+            tracks.len() <= MAX_SHARED,
+            "Maks. {MAX_SHARED} utworów w udostępnionej bibliotece"
         );
+        let short = |s: &str, n: usize| s.chars().take(n).collect::<String>();
         let items: Vec<_> = tracks
-            .into_iter()
-            .map(|mut t| {
-                t.title = t.title.chars().take(512).collect();
-                t.artist = t.artist.chars().take(512).collect();
-                t.album = t.album.chars().take(512).collect();
-                t.album_artist = t.album_artist.chars().take(512).collect();
-                t.file_name = std::path::PathBuf::from(&t.file_name)
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .chars()
-                    .take(256)
-                    .collect();
-                serde_json::to_value(t).unwrap()
+            .iter()
+            .map(|t| {
+                let name = std::path::Path::new(&t.file_name).file_name().unwrap_or_default().to_string_lossy();
+                json!({"id":t.id,"title":short(&t.title,512),"artist":short(&t.artist,512),"album":short(&t.album,512),
+                    "albumArtist":short(&t.album_artist,512),"fileName":short(&name,256),"format":t.format,"size":t.size,
+                    "durationMs":t.duration_ms,"trackNumber":t.track_number,"discNumber":t.disc_number,"sampleRate":t.sample_rate,
+                    "bitDepth":t.bit_depth,"addedAt":t.added_at,"year":t.year,"cover":t.cover,"liked":t.liked,"available":true})
             })
             .collect();
+        let shared: HashSet<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
+        let mut playlists = self.saved.lock().unwrap().playlists.clone();
+        for p in &mut playlists {
+            if let Some(ids) = p["ids"].as_array_mut() {
+                ids.retain(|i| i.as_str().is_some_and(|i| shared.contains(i)));
+            }
+        }
         Ok(
-            json!({"v":1,"identity":self.fingerprint(),"name":std::env::var("COMPUTERNAME").unwrap_or_else(|_|"Mytify PC".into()),"tracks":items,"playlists":self.saved.lock().unwrap().playlists}),
+            json!({"v":1,"identity":self.fingerprint(),"name":std::env::var("COMPUTERNAME").unwrap_or_else(|_|"Mytify PC".into()),"tracks":items,"playlists":playlists}),
         )
     }
     fn serve(
@@ -497,7 +536,7 @@ impl Transfer {
         }
         if method == "GET" && path == "/manifest" {
             let b = serde_json::to_vec(&self.manifest()?)?;
-            ensure!(b.len() <= 8 * 1024 * 1024, "Manifest za duży");
+            ensure!(b.len() <= 24 * 1024 * 1024, "Manifest za duży");
             return respond(&mut stream, 200, &[], &b, None);
         }
         let file = if method == "GET" && path.starts_with("/file/") {

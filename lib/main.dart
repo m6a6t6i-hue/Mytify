@@ -433,7 +433,10 @@ class LibraryScreenState extends State<LibraryScreen> {
         message(
           isRadio(player.state.currentId)
               ? tr('Radio: {0}', [trMessage(error)])
-              : tr('Nie udało się odtworzyć pliku: {0}', [error]),
+              // A skipped file or a lost receiver says it all itself.
+              : error.startsWith('Pominięto') || error.startsWith('Utracono')
+              ? error
+              : tr('Nie udało się odtworzyć pliku: {0}', [trMessage(error)]),
         );
       }),
     );
@@ -640,7 +643,7 @@ class LibraryScreenState extends State<LibraryScreen> {
     try {
       await operation();
     } catch (e) {
-      message(tr('Odtwarzanie: {0}', [e]));
+      message(tr('Odtwarzanie: {0}', [readableError(e)]));
     }
   }
 
@@ -700,7 +703,12 @@ class LibraryScreenState extends State<LibraryScreen> {
 
   Future<void> _openTracks(List<Track> playable, Track first, bool shuffle) async {
     {
-      final ids = playable.map((t) => t.id).toList();
+      var ids = playable.map((t) => t.id).toList();
+      if (shuffle && ids.length > maxQueue) {
+        // A random part of a very large library, not its first albums.
+        ids = [first.id, ...(ids..remove(first.id)..shuffle()).take(maxQueue - 1)];
+      }
+      ids = queueWindow(ids, first.id);
       if (listEquals(ids, player.state.queueIds) && !shuffle) {
         await player.jump(first.id);
         if (!player.state.playing) await player.play();
@@ -787,7 +795,7 @@ class LibraryScreenState extends State<LibraryScreen> {
   Future<void> _rearrange(List<String> ids) async {
     final currentId = queue.current?.id;
     if (currentId == null || !ids.contains(currentId)) return;
-    await audioOperation(() => player.rearrange(ids, currentId));
+    await audioOperation(() => player.rearrange(queueWindow(ids, currentId), currentId));
   }
 
   Future<void> playNext(List<Track> list) async {

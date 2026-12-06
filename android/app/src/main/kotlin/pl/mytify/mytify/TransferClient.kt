@@ -154,7 +154,7 @@ internal class TransferClient(private val allowLoopback: Boolean = false) {
         return c
     }
 
-    fun json(peer: TransferPeer, path: String, body: JSONObject? = null): JSONObject {
+    fun json(peer: TransferPeer, path: String, body: JSONObject? = null, limit: Int = 8 * 1024 * 1024): JSONObject {
         val c = open(peer, path, body)
         try {
             require(c.responseCode == 200) {
@@ -163,7 +163,7 @@ internal class TransferClient(private val allowLoopback: Boolean = false) {
                 else "PC zwrócił błąd ${c.responseCode}"
             }
             return JSONObject(
-                c.inputStream.use { readLimited(it, 8 * 1024 * 1024) }.toString(Charsets.UTF_8)
+                c.inputStream.use { readLimited(it, limit) }.toString(Charsets.UTF_8)
             )
         } finally {
             c.disconnect()

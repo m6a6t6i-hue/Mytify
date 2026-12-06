@@ -176,18 +176,18 @@ impl Catalog {
     ) -> Result<()> {
         let key = e.href.clone();
         let id = remote_id(source, &e.href);
-        let prior: Option<(String, i64, String)> = self
+        let prior: Option<(String, i64, String, bool)> = self
             .db()?
             .query_row(
-                "SELECT track_id,size,modified FROM locations WHERE source_id=?1 AND path_key=?2",
+                "SELECT l.track_id,l.size,l.modified,t.year_read FROM locations l JOIN tracks t ON t.id=l.track_id WHERE l.source_id=?1 AND l.path_key=?2",
                 params![source, key],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
         if !force {
-            if let Some((_, size, version)) = &prior {
-                // Same size and ETag (or date): the file is not read again.
-                if *size == e.size as i64 && *version == e.version && !version.is_empty() {
+            if let Some((_, size, version, year_read)) = &prior {
+                // Same size and ETag (or date): the file is not read again (once more for the year).
+                if *year_read && *size == e.size as i64 && *version == e.version && !version.is_empty() {
                     self.db()?.execute(
                         "UPDATE locations SET available=1,seen=?1 WHERE source_id=?2 AND path_key=?3",
                         params![generation, source, key],
@@ -272,7 +272,7 @@ impl Catalog {
             )?;
         }
         let year=crate::catalog::tag_year(tag);
-        tx.execute("UPDATE tracks SET year=?2 WHERE id=?1 AND year<>?2",params![id,year])?;
+        tx.execute("UPDATE tracks SET year=?2,year_read=1 WHERE id=?1 AND (year<>?2 OR year_read=0)",params![id,year])?;
         tx.execute("INSERT INTO locations(source_id,path_key,path,track_id,size,modified,seen,available,display_name) VALUES(?1,?2,?3,?4,?5,?6,?7,1,?8) ON CONFLICT(source_id,path_key) DO UPDATE SET path=excluded.path,track_id=excluded.track_id,size=excluded.size,modified=excluded.modified,seen=excluded.seen,available=1,display_name=excluded.display_name",
             params![source,key,e.href,id,e.size as i64,e.version,generation,e.name])?;
         tx.commit()?;

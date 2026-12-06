@@ -203,6 +203,9 @@ pub fn parse_pin(value:&str)->Result<[u8;32]>{
     ensure!(s.len()==64&&s.bytes().all(|b|b.is_ascii_hexdigit()),"Invalid Cast SHA-256 fingerprint");
     let mut pin=[0u8;32];for(i,b)in pin.iter_mut().enumerate(){*b=u8::from_str_radix(&s[i*2..i*2+2],16)?;}Ok(pin)
 }
+pub fn trusted(receiver:&Receiver)->bool{
+    crate::secrets::load(&format!("cast-cert:{}",receiver.id)).is_ok_and(|p|p.is_some())
+}
 /// The trust pin must come from an independently verified device certificate.
 /// Verify proof of possession before saving; do not launch anything at pairing time.
 pub fn trust(receiver:&Receiver,value:&str)->Result<()>{

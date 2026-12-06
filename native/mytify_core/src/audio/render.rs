@@ -91,6 +91,10 @@ pub struct Feeder {
     pub pushed: usize,
 }
 impl Feeder {
+    /// Everything sent so far was taken by the output.
+    pub fn drained(&self) -> bool {
+        self.ready.slots() == self.ready.buffer().capacity()
+    }
     pub fn take(&mut self) -> Option<Box<AudioBlock>> {
         let mut block=self.spare.take().or_else(|| self.free.pop().ok())?;
         block.len=0;

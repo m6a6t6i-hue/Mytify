@@ -17,9 +17,9 @@ String readableError(Object e) {
     StateError(:final message) => message,
     _ => e.toString(),
   };
-  return text
+  return trMessage(text
       .replaceFirst(RegExp(r'^(Exception|Error|Bad state|JSError|TypeError): ?'), '')
-      .trim()
+      .trim())
       .ifEmptyThen(tr('Operacja nie powiodła się.'));
 }
 
@@ -249,7 +249,7 @@ class _NetworkSourceFormState extends State<NetworkSourceForm> {
           ),
           const SizedBox(height: 4),
           Text(
-            plex ? tr('Połączono z kontem Plex. Aby zmienić konto, dodaj nowe źródło.') : jellyfin ? tr('Zaloguj się na swoje konto Jellyfin przez HTTPS.') : server
+            plex ? tr('Połączono z kontem Plex. Aby zmienić konto, dodaj nowe źródło.') : jellyfin ? tr('Zaloguj się na swoje konto Jellyfin.') : server
                 ? tr('OpenSubsonic, np. Navidrome.')
                 : dav
                 ? tr('Folder przez HTTPS, np. NAS z WebDAV.')
@@ -265,7 +265,7 @@ class _NetworkSourceFormState extends State<NetworkSourceForm> {
               field(
                 url,
                 tr('Adres serwera'),
-                hint: server ? 'https://music.example.com' : 'https://nas.example.com:5006/music',
+                hint: jellyfin ? 'http://192.168.1.20:8096' : server ? 'https://music.example.com' : 'https://nas.example.com:5006/music',
                 type: TextInputType.url,
               )
             else ...[
@@ -294,7 +294,7 @@ class _NetworkSourceFormState extends State<NetworkSourceForm> {
               quality(tr('Jakość przez Wi-Fi'), qualityWifi, (v) => setState(() => qualityWifi = v)),
               quality(tr('Jakość w sieci komórkowej'), qualityMobile, (v) => setState(() => qualityMobile = v)),
             ],
-            if (server && !jellyfin && !plex && url.text.trim().startsWith('http://'))
+            if (server && !plex && url.text.trim().startsWith('http://'))
               Padding(
                 padding: EdgeInsets.only(bottom: Sp.m),
                 child: Text(tr('Połączenie bez HTTPS nie jest szyfrowane. Używaj go tylko w sieci domowej.'), style: Txt.meta),

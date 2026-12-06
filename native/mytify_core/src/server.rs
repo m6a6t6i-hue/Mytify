@@ -109,6 +109,7 @@ pub fn start_with_audio(
             let _ = photos.artists.refresh(&photos.catalog, &photos.metadata, false, None);
             // Covers the library shows go next to the albums in the music folder.
             let _ = crate::ingest::write_folder_covers(&photos.catalog);
+            let _ = photos.catalog.fill_missing_years(None, &AtomicBool::new(false), &mut |_| {});
         });
         thread::spawn(move || loop {
             let _ = catalog.probe_network_sources();
@@ -305,7 +306,7 @@ fn handle(app: Arc<App>, mut request: Request) -> Result<()> {
         return send_json(
             request,
             200,
-            json!({"version":"0.9.0","token":app.token,"base":app.origin,"canPick":cfg!(windows),"dataDirectory":app.catalog.root.to_string_lossy(),"protocols":crate::sources::protocols()}),
+            json!({"version":env!("CARGO_PKG_VERSION"),"token":app.token,"base":app.origin,"canPick":cfg!(windows),"dataDirectory":app.catalog.root.to_string_lossy(),"protocols":crate::sources::protocols()}),
         );
     }
     if path.starts_with("/api/") {

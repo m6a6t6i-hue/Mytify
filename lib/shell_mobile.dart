@@ -19,7 +19,7 @@ class MobileShell extends StatelessWidget {
   Widget build(BuildContext context) {
     final route = app.route;
     final showMini = app.current != null &&
-        !(app.tab == 0 && route.page == 'home' && app.homePlayerVisible);
+        !(app.tab == 0 && route.page == 'home' && app.homePlayerVisible && homePlayerFits(MediaQuery.sizeOf(context)));
     return PopScope(
       canPop: !app.canGoBack && app.tab == 0,
       onPopInvokedWithResult: (didPop, _) {

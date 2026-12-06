@@ -55,9 +55,29 @@ impl Track {
             favorite:v["UserData"]["IsFavorite"].as_bool().unwrap_or(false),favorite_known:v["UserData"]["IsFavorite"].is_boolean(),artwork})
     }
 }
+/// Addresses that do not leave the home network (or a Tailscale one): the password may travel
+/// without TLS there, as with Navidrome. Anything on the internet needs HTTPS.
+pub(crate) fn home_host(url:&Url)->bool{
+    match url.host(){
+        Some(url::Host::Ipv4(ip))=>ip.is_private()||ip.is_link_local()||ip.is_loopback()||(ip.octets()[0]==100&&ip.octets()[1]&0xc0==64),
+        Some(url::Host::Ipv6(ip))=>ip.is_loopback()||ip.segments()[0]&0xfe00==0xfc00||ip.segments()[0]&0xffc0==0xfe80,
+        Some(url::Host::Domain(name))=>{
+            let name=name.trim_end_matches('.').to_ascii_lowercase();
+            !name.is_empty()&&(!name.contains('.')||[".local",".lan",".home",".home.arpa",".internal"].iter().any(|s|name.ends_with(s)))
+        }
+        None=>false,
+    }
+}
 pub(crate) fn clean_address(address:&str)->Result<Url>{
-    let mut base=Url::parse(address.trim()).map_err(|_|anyhow!("Invalid Jellyfin address"))?;
-    ensure!(base.scheme()=="https"&&base.host_str().is_some()&&base.username().is_empty()&&base.password().is_none()&&base.query().is_none()&&base.fragment().is_none(),"Jellyfin requires an HTTPS server URL without credentials");
+    let address=address.trim();
+    let with_scheme=if address.contains("://"){address.to_owned()}else{
+        // Typed without a scheme: a home server normally has no certificate.
+        let home=Url::parse(&format!("http://{address}")).ok().is_some_and(|u|home_host(&u));
+        format!("{}://{address}",if home{"http"}else{"https"})
+    };
+    let mut base=Url::parse(&with_scheme).map_err(|_|anyhow!("Adres serwera jest nieprawidłowy."))?;
+    ensure!(base.scheme()!="http"||home_host(&base),"Jellyfin poza siecią domową wymaga adresu https://.");
+    ensure!(matches!(base.scheme(),"https"|"http")&&base.host_str().is_some()&&base.username().is_empty()&&base.password().is_none()&&base.query().is_none()&&base.fragment().is_none(),"Adres serwera jest nieprawidłowy.");
     let path=format!("{}/",base.path().trim_end_matches('/'));base.set_path(&path);
     Ok(base)
 }
@@ -65,7 +85,7 @@ pub struct PlaylistSnapshot{pub id:String,pub name:String,pub items:Vec<String>}
 pub struct Jellyfin{client:Client,base:Url,auth:String,user:String}
 impl Jellyfin{
     /// Token is issued to a regular Jellyfin user, not an administrative API key.
-    /// Require TLS; explicit local HTTP policy is a future UI decision.
+    /// TLS, or plain HTTP inside the home network (see clean_address).
     pub fn new(address:&str,token:&str,user:&str,device:&str)->Result<Self>{
         let base=clean_address(address)?;
         ensure!(id_ok(user)&&id_ok(device)&&id_ok(token),"Invalid Jellyfin credentials");
@@ -369,6 +389,12 @@ mod tests{
         let c=Jellyfin::new("https://nas.example/jellyfin","token","user","device").unwrap();
         assert_eq!(c.endpoint(&["Audio","abc","stream"]).unwrap().as_str(),"https://nas.example/jellyfin/Audio/abc/stream");
         assert!(Jellyfin::new("http://nas.example","token","user","device").is_err());
+        for (typed,url) in [("http://192.168.1.20:8096","http://192.168.1.20:8096/"),("192.168.1.20:8096","http://192.168.1.20:8096/"),
+            ("nas.local:8096/jellyfin","http://nas.local:8096/jellyfin/"),("jellyfin","http://jellyfin/"),("http://100.100.1.2","http://100.100.1.2/"),
+            ("music.example.com","https://music.example.com/"),("https://10.0.0.5","https://10.0.0.5/")]{
+            assert_eq!(clean_address(typed).unwrap().as_str(),url);
+        }
+        for bad in ["http://8.8.8.8","http://100.128.0.1","http://local.example.com","http://172.32.0.1","ftp://nas","http://u:p@nas",""]{assert!(clean_address(bad).is_err(),"{bad}");}
         assert!(Jellyfin::new("https://nas.example","bad\"token","user","device").is_err());
     }
 }

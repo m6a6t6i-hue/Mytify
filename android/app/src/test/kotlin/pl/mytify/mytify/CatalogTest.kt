@@ -83,6 +83,20 @@ class CatalogTest {
     @Test fun changedContentKeepsManualMetadataAndLikes() {
         val id=add();catalog.like(id,true);catalog.edit(JSONArray().put(obj("id" to id,"patch" to obj("title" to "My title"))));provider.put(one,"changed audio data");assertEquals(1,catalog.scan(null) { _,_,_-> }.getInt("updated"));val t=catalog.load().getJSONObject(0);assertNotEquals(id,t.getString("id"));assertEquals("My title",t.getString("title"));assertTrue(t.getBoolean("liked"));assertEquals(1,catalog.load().length())
     }
+    @Test fun tagsEditedElsewhereKeepPlaylistAndDate() {
+        val id=add();val added=catalog.track(id).getLong("addedAt");val lists=PlaylistStore(catalog);val list=lists.save(null,"Lista",listOf(id))
+        provider.put(one,"same song, new tags");assertEquals(1,catalog.scan(null) { _,_,_-> }.getInt("updated"))
+        val now=catalog.load().getJSONObject(0).getString("id");assertNotEquals(id,now);assertEquals(listOf(now),lists.ids(list));assertEquals(added,catalog.track(now).getLong("addedAt"))
+    }
+    @Test fun oldTracksGetTheirYearOnce() {
+        val id=add()
+        fun raw()=catalog.readableDatabase.rawQuery("SELECT raw FROM tracks WHERE id=?",arrayOf(id)).use { it.moveToFirst();org.json.JSONObject(it.getString(0)) }
+        val old=raw();old.remove("year");catalog.writableDatabase.execSQL("UPDATE tracks SET raw=? WHERE id=?",arrayOf(old.toString(),id))
+        catalog.scan(null) { _,_,_-> };assertFalse("unreadable tags are tried again",raw().has("year"))
+        val source=org.robolectric.shadows.util.DataSource.toDataSource(context,one)
+        org.robolectric.shadows.ShadowMediaMetadataRetriever.addMetadata(source,android.media.MediaMetadataRetriever.METADATA_KEY_YEAR,"1995")
+        catalog.scan(null) { _,_,_-> };assertEquals(1995,raw().getInt("year"));assertEquals("one",raw().getString("title"))
+    }
     @Test fun cancellationNeverMarksUnseenTracksMissing() { val id=add();catalog.cancelled.set(true);assertTrue(catalog.scan(null) { _,_,_-> }.getBoolean("cancelled"));assertTrue(catalog.track(id).getBoolean("available")) }
     @Test fun metadataBatchRollsBackOnInvalidField() {
         val id=add();val edits=JSONArray().put(obj("id" to id,"patch" to obj("title" to "changed"))).put(obj("id" to id,"patch" to obj("uri" to "malicious")));assertThrows(IllegalArgumentException::class.java) { catalog.edit(edits) };assertEquals("one",catalog.track(id).getString("title"))

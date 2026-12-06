@@ -19,8 +19,7 @@ internal class JellyfinClient(address:String,token:String,private val user:Strin
         internal fun validId(s:String)=idPattern.matches(s)
         internal fun authenticate(address:String,username:String,password:String,device:String):Pair<String,String>{
             require(username.trim().isNotEmpty()&&username.length<=512&&password.length<=4096&&validId(device)){"Invalid Jellyfin login"}
-            val u=address.toHttpUrlOrNull()?:error("Invalid Jellyfin address")
-            require(u.scheme=="https"&&u.username.isEmpty()&&u.password.isEmpty()&&u.query==null&&u.fragment==null)
+            val u=JellyfinSettings.url(address)
             val url=u.newBuilder().addPathSegment("Users").addPathSegment("AuthenticateByName").build()
             val auth="MediaBrowser Client=\"Mytify\", Device=\"Android\", DeviceId=\"$device\", Version=\"0.30\""
             val client=OkHttpClient.Builder().connectTimeout(8,TimeUnit.SECONDS).callTimeout(25,TimeUnit.SECONDS)
@@ -93,8 +92,7 @@ internal class JellyfinClient(address:String,token:String,private val user:Strin
     private val client=OkHttpClient.Builder().connectTimeout(8,TimeUnit.SECONDS).callTimeout(25,TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).build()
     init{
-        val u=address.trim().toHttpUrlOrNull() ?: error("Invalid Jellyfin address")
-        require(u.scheme=="https"&&u.username.isEmpty()&&u.password.isEmpty()&&u.query==null&&u.fragment==null){"Jellyfin requires HTTPS without credentials in URL"}
+        val u=JellyfinSettings.url(address)
         require(validId(token)&&validId(user)&&validId(device)){"Invalid Jellyfin credentials"}
         base=u
         auth="MediaBrowser Client=\"Mytify\", Device=\"Android\", DeviceId=\"$device\", Version=\"0.30\", Token=\"$token\""
@@ -293,9 +291,28 @@ internal object JellyfinRanges{
 internal data class JellyfinSettings(val name:String,val url:String,val user:String,val device:String=""){
     fun json()=obj("protocol" to "jellyfin","name" to name,"url" to url,"user" to user,"domain" to device)
     companion object{
+        /** Addresses that stay in the home network (or Tailscale): no TLS needed there, as with Navidrome. */
+        fun homeHost(host:String):Boolean{
+            val name=host.trimEnd('.').lowercase()
+            if(name.contains(':'))return name=="::1"||name.startsWith("fc")||name.startsWith("fd")||Regex("fe[89ab].*").matches(name)
+            val o=name.split('.').map{it.toIntOrNull()}
+            if(o.size==4&&o.all{it!=null&&it in 0..255}){
+                val a=o[0]!!;val b=o[1]!!
+                return a==10||a==127||a==192&&b==168||a==172&&b in 16..31||a==169&&b==254||a==100&&b in 64..127
+            }
+            return name.isNotEmpty()&&(!name.contains('.')||listOf(".local",".lan",".home",".home.arpa",".internal").any{name.endsWith(it)})
+        }
+        fun url(address:String):HttpUrl{
+            val typed=address.trim()
+            // Typed without a scheme: a home server normally has no certificate.
+            val full=if(typed.contains("://"))typed else (if("http://$typed".toHttpUrlOrNull()?.let{homeHost(it.host)}==true)"http://" else "https://")+typed
+            val u=full.toHttpUrlOrNull()
+            require(u!=null&&u.username.isEmpty()&&u.password.isEmpty()&&u.query==null&&u.fragment==null){"Adres serwera jest nieprawidłowy."}
+            require(u.isHttps||homeHost(u.host)){"Jellyfin poza siecią domową wymaga adresu https://."}
+            return u
+        }
         fun cleanAddress(address:String):String{
-            val u=address.trim().toHttpUrlOrNull() ?: error("Invalid Jellyfin address")
-            require(u.scheme=="https"&&u.username.isEmpty()&&u.password.isEmpty()&&u.query==null&&u.fragment==null){"Jellyfin requires HTTPS without credentials in URL"}
+            val u=url(address)
             return u.newBuilder().encodedPath(u.encodedPath.trimEnd('/')+"/").build().toString()
         }
         fun parse(j:JSONObject):JellyfinSettings{

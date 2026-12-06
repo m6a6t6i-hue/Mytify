@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -1044,8 +1045,12 @@ class MiniPlayer extends StatelessWidget {
   }
 }
 
+/// Landscape phones and scaled-up small windows: the mini player stays instead.
+bool homePlayerFits(Size size) => size.height >= 520;
+
 double homeArtSize(Size size) {
-  final cap = size.height * .36;
+  // Room for the title, the seek bar and the buttons above the tabs.
+  final cap = math.min(size.height * .36, size.height - 380);
   return (size.width - Sp.xxl).clamp(120.0, cap < 120 ? 120.0 : cap);
 }
 

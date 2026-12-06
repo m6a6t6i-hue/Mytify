@@ -300,11 +300,15 @@ impl Catalog {
           CREATE TABLE IF NOT EXISTS remote_art(source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,art_id TEXT NOT NULL,cover TEXT,PRIMARY KEY(source_id,art_id));
           CREATE TABLE IF NOT EXISTS pending_sync(id INTEGER PRIMARY KEY AUTOINCREMENT,source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,kind TEXT NOT NULL,item TEXT NOT NULL,value TEXT NOT NULL,created INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS plex_user_state(source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,item TEXT NOT NULL,rating REAL,view_count INTEGER,last_viewed_at INTEGER,PRIMARY KEY(source_id,item));
+          CREATE TABLE IF NOT EXISTS renamed_tracks(old_id TEXT PRIMARY KEY,new_id TEXT NOT NULL);
           CREATE TABLE IF NOT EXISTS remote_playlists(source_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,remote_id TEXT NOT NULL,local_id TEXT NOT NULL,server_hash TEXT NOT NULL,local_hash TEXT NOT NULL,PRIMARY KEY(source_id,remote_id));
           PRAGMA user_version=4;
           UPDATE sources SET state='partial' WHERE state='scanning';")?;
         let has_year:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('tracks') WHERE name='year')",[],|r|r.get(0))?;
         if !has_year{db.execute_batch("ALTER TABLE tracks ADD COLUMN year INTEGER NOT NULL DEFAULT 0;")?;}
+        // Tracks scanned before the year was stored get it once, from their tags.
+        let has_mark:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('tracks') WHERE name='year_read')",[],|r|r.get(0))?;
+        if !has_mark{db.execute_batch("ALTER TABLE tracks ADD COLUMN year_read INTEGER NOT NULL DEFAULT 0; UPDATE tracks SET year_read=1 WHERE year>0;")?;}
         // Additive schema: all catalog writers, including scan/download, participate.
         db.execute_batch(r#"CREATE TABLE IF NOT EXISTS ui_catalog_revision(id INTEGER PRIMARY KEY CHECK(id=1),rev INTEGER NOT NULL,floor INTEGER NOT NULL);
           INSERT OR IGNORE INTO ui_catalog_revision VALUES(1,0,0);
@@ -1188,6 +1192,9 @@ impl Catalog {
             if complete && !report.cancelled && source.kind != "files" {
                 report.missing+=self.db()?.execute("UPDATE locations SET available=0 WHERE source_id=?1 AND seen<>?2 AND available=1",params![source.id,generation])? as u32;
             }
+            if !report.cancelled {
+                self.fill_missing_years(Some(&source.id), cancel, &mut progress)?;
+            }
             self.db()?.execute(
                 "UPDATE sources SET state=?1,last_scan=?2 WHERE id=?3",
                 params![
@@ -1207,6 +1214,66 @@ impl Catalog {
             });
         }
         Ok(report)
+    }
+    /// Reads the year of tracks added before it was stored. Only tags are read, once per track;
+    /// files that cannot be opened now are left for the next time.
+    pub fn fill_missing_years(
+        &self,
+        source: Option<&str>,
+        cancel: &AtomicBool,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<usize> {
+        let rows: Vec<(String, String)> = {
+            let db = self.db()?;
+            let mut stmt = db.prepare("SELECT t.id,MIN(l.path) FROM tracks t JOIN locations l ON l.track_id=t.id JOIN sources s ON s.id=l.source_id WHERE t.year_read=0 AND l.available=1 AND s.state<>'offline' AND s.kind NOT IN ('webdav','subsonic','jellyfin','plex') AND (?1 IS NULL OR s.id=?1) GROUP BY t.id")?;
+            let rows = stmt.query_map([source], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        let mut filled = 0;
+        for (n, chunk) in rows.chunks(64).enumerate() {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            progress(Progress { done: n * 64, total: rows.len(), name: "Rok wydania".into() });
+            let mut years = Vec::with_capacity(chunk.len());
+            for (id, path) in chunk {
+                let Ok(probe) = Probe::open(path).and_then(|p| Ok(p.guess_file_type()?)) else { continue };
+                let options = lofty::config::ParseOptions::new().read_properties(false).read_cover_art(false);
+                let year = probe.options(options).read().ok().map_or(0, |f| tag_year(f.primary_tag().or_else(|| f.first_tag())));
+                years.push((id, year));
+            }
+            let mut db = self.db()?;
+            let tx = db.transaction()?;
+            for (id, year) in years {
+                tx.execute("UPDATE tracks SET year=?2,year_read=1 WHERE id=?1", params![id, year])?;
+                filled += usize::from(year > 0);
+            }
+            tx.commit()?;
+        }
+        Ok(filled)
+    }
+    /// Tracks with a file this computer can send (not only on a music server or WebDAV).
+    pub fn file_backed(&self) -> Result<std::collections::HashSet<String>> {
+        let db = self.db()?;
+        let mut stmt = db.prepare("SELECT DISTINCT l.track_id FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.available=1 AND s.state<>'offline' AND s.kind NOT IN ('webdav','subsonic','jellyfin','plex')")?;
+        let ids = stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+    /// Content ids that changed because tags were edited outside Mytify (old, new).
+    pub(crate) fn renamed_tracks(&self) -> Result<std::collections::HashMap<String, String>> {
+        let db = self.db()?;
+        let mut stmt = db.prepare("SELECT old_id,new_id FROM renamed_tracks")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+    pub(crate) fn renames_applied(&self, done: &std::collections::HashMap<String, String>) -> Result<()> {
+        let mut db = self.db()?;
+        let tx = db.transaction()?;
+        for (old, new) in done {
+            tx.execute("DELETE FROM renamed_tracks WHERE old_id=?1 AND new_id=?2", params![old, new])?;
+        }
+        tx.commit()?;
+        Ok(())
     }
     fn ingest(
         &self,
@@ -1328,12 +1395,13 @@ impl Catalog {
             [&hash],
             |r| r.get(0),
         )?;
-        let old_liked: bool = if let Some((id, _, _, _)) = &prior {
-            tx.query_row("SELECT liked FROM tracks WHERE id=?", [id], |r| r.get(0))
+        // Tags edited outside Mytify change the content id: the song keeps its heart and date.
+        let (old_liked, added_at): (bool, i64) = match &prior {
+            Some((id, _, _, _)) => tx
+                .query_row("SELECT liked,added_at FROM tracks WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?)))
                 .optional()?
-                .unwrap_or(false)
-        } else {
-            false
+                .unwrap_or((false, now_ms())),
+            None => (false, now_ms()),
         };
         let format = match file.file_type() {
             FileType::Flac => "FLAC",
@@ -1346,9 +1414,9 @@ impl Catalog {
             FileType::Vorbis => "OGG",
             _ => "AUDIO",
         };
-        tx.execute("INSERT OR IGNORE INTO tracks(id,title,artist,album,album_artist,file_name,format,size,duration_ms,track_number,disc_number,sample_rate,bit_depth,added_at,cover,liked) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",params![hash,title,artist,album,album_artist,name,format,size,properties.duration().as_millis() as i64,tag.and_then(|t|t.track()).unwrap_or(0),tag.and_then(|t|t.disk()).unwrap_or(0),properties.sample_rate().unwrap_or(0),properties.bit_depth().unwrap_or(0),now_ms(),cover,old_liked])?;
+        tx.execute("INSERT OR IGNORE INTO tracks(id,title,artist,album,album_artist,file_name,format,size,duration_ms,track_number,disc_number,sample_rate,bit_depth,added_at,cover,liked) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)",params![hash,title,artist,album,album_artist,name,format,size,properties.duration().as_millis() as i64,tag.and_then(|t|t.track()).unwrap_or(0),tag.and_then(|t|t.disk()).unwrap_or(0),properties.sample_rate().unwrap_or(0),properties.bit_depth().unwrap_or(0),added_at,cover,old_liked])?;
         let year=tag_year(tag);
-        tx.execute("UPDATE tracks SET year=?2 WHERE id=?1 AND year<>?2",params![hash,year])?;
+        tx.execute("UPDATE tracks SET year=?2,year_read=1 WHERE id=?1 AND (year<>?2 OR year_read=0)",params![hash,year])?;
         if old_liked {
             tx.execute("UPDATE tracks SET liked=1 WHERE id=?", [&hash])?;
         }
@@ -1368,6 +1436,11 @@ impl Catalog {
             }
         }
         tx.execute("INSERT INTO locations(source_id,path_key,path,track_id,size,modified,seen,available,display_name) VALUES(?1,?2,?3,?4,?5,?6,?7,1,?8) ON CONFLICT(source_id,path_key) DO UPDATE SET path=excluded.path,track_id=excluded.track_id,size=excluded.size,modified=excluded.modified,seen=excluded.seen,available=1,display_name=excluded.display_name",params![source.id,key,canonical.to_string_lossy(),hash,size,modified,generation,name])?;
+        if let Some((old_id, _, _, _)) = &prior {
+            if old_id != &hash {
+                record_rename(&tx, old_id, &hash)?;
+            }
+        }
         tx.commit()?;
         match prior {
             Some((id, _, _, _)) if id != hash => report.updated += 1,
@@ -1415,6 +1488,19 @@ impl Catalog {
         tx.commit()?;
         Ok(report)
     }
+}
+
+/// Playlists keep content ids, so they follow a song whose tags changed. Only when no other
+/// copy of the old content is left; editing back and forth leaves no loops.
+fn record_rename(db: &Connection, old: &str, new: &str) -> Result<()> {
+    let left: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM locations WHERE track_id=?)", [old], |r| r.get(0))?;
+    if left {
+        return Ok(());
+    }
+    db.execute("DELETE FROM renamed_tracks WHERE old_id=?", [new])?;
+    db.execute("UPDATE renamed_tracks SET new_id=?1 WHERE new_id=?2", params![new, old])?;
+    db.execute("INSERT INTO renamed_tracks(old_id,new_id) VALUES(?1,?2) ON CONFLICT(old_id) DO UPDATE SET new_id=excluded.new_id", params![old, new])?;
+    Ok(())
 }
 
 pub fn getrandom_bytes() -> Result<[u8; 16]> {

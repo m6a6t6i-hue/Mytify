@@ -1,3 +1,4 @@
+import 'engine_messages.dart';
 import 'l10n_en.dart';
 
 /// App language: 'pl' (default) or 'en'. Read before the first frame; a change in the
@@ -21,7 +22,7 @@ final _patterns = <(RegExp, String)>[];
 /// Messages that come from the engine or Android at run time: exact text first, then
 /// the known messages with a variable part.
 String trMessage(String message) {
-  if (lang != 'en') return message;
+  if (lang != 'en') return plainMessage(message);
   final exact = enStrings[message];
   if (exact != null) return exact;
   if (_patterns.isEmpty) {

@@ -124,7 +124,7 @@ class HomePage extends StatelessWidget {
     final stations = app.radio == null ? const <Station>[] : app.recentStations.take(12).toList();
     final sections = <Widget>[
       if (desktop && app.current != null) _ContinueHero(app: app),
-      if (!desktop && app.current != null) HomePlayer(app: app),
+      if (!desktop && app.current != null && homePlayerFits(MediaQuery.sizeOf(context))) HomePlayer(app: app),
       _Shortcuts(app: app),
       if (recentAlbums.isNotEmpty) ...[
         SectionHeader(tr('Ostatnio słuchane'), padding: _hp(desktop),

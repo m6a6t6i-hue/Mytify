@@ -591,7 +591,7 @@ class Catalog(private val context: Context) :
         return null
     }
 
-    data class Doc(val uri: Uri, val name: String, val size: Long)
+    data class Doc(val uri: Uri, val name: String, val size: Long, val modified: Long = 0)
 
     private fun document(uri: Uri): Doc {
         if (uri.scheme == "file") {
@@ -635,6 +635,7 @@ class Catalog(private val context: Context) :
                         DC.Document.COLUMN_DISPLAY_NAME,
                         DC.Document.COLUMN_MIME_TYPE,
                         DC.Document.COLUMN_SIZE,
+                        DC.Document.COLUMN_LAST_MODIFIED,
                     ),
                     null,
                     null,
@@ -652,6 +653,7 @@ class Catalog(private val context: Context) :
                                 DC.buildDocumentUriUsingTree(tree, child),
                                 name,
                                 if (c.isNull(3)) 0 else c.getLong(3),
+                                if (c.isNull(4)) 0 else c.getLong(4),
                             )
                         )
                 }
@@ -1635,6 +1637,34 @@ class Catalog(private val context: Context) :
         return if (old == hash) { if (repaired) "updated" else "unchanged" } else if (old != null) "updated" else if (exists) "duplicates" else "added"
     }
 
+    /** Tracks added before the year was stored get it once, from their tags; nothing else changes. */
+    private fun fillYears(source: String, progress: (Int, Int, String) -> Unit, read: (Uri, String, Long) -> JSONObject) {
+        class Row(val track: String, val uri: Uri, val name: String, val size: Long)
+        val rows = ArrayList<Row>()
+        readableDatabase.rawQuery("SELECT t.id,t.raw,MIN(l.uri),l.name,l.size FROM tracks t JOIN locations l ON l.track=t.id WHERE l.source=? AND l.available=1 GROUP BY t.id", arrayOf(source)).use { c ->
+            while (c.moveToNext()) if (!JSONObject(c.getString(1)).has("year")) rows.add(Row(c.getString(0), Uri.parse(c.getString(2)), c.getString(3), c.getLong(4)))
+        }
+        var failed = 0
+        for ((i, row) in rows.withIndex()) {
+            checkCancel()
+            progress(i, rows.size, "Rok wydania")
+            val tags =
+                try {
+                    read(row.uri, row.name, row.size).also { failed = 0 }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // The server went away: the rest waits for the next scan.
+                    if (++failed >= 3) return
+                    continue
+                }
+            // Nothing could be read at all: not the same as a file without a year.
+            if (tags.optInt("year") == 0 && tags.optLong("durationMs") <= 0) continue
+            val raw = rawNasTrack(row.track) ?: continue
+            writableDatabase.update("tracks", cv("raw" to raw.put("year", tags.optInt("year")).toString()), "id=?", arrayOf(row.track))
+        }
+    }
+
     private fun rawNasTrack(id: String): JSONObject? =
         readableDatabase.rawQuery("SELECT raw FROM tracks WHERE id=?", arrayOf(id)).use { c ->
             if (c.moveToFirst()) JSONObject(c.getString(0)) else null
@@ -1866,6 +1896,11 @@ class Catalog(private val context: Context) :
         } finally {
             db.endTransaction()
         }
+        fillYears(id, progress) { uri, title, size ->
+            Smb.with(id, s, password) { share ->
+                Smb.openFile(share, uri.pathSegments.joinToString("/")).use { readTags(Doc(uri, title, size), SmbMediaDataSource(it, size)) }
+            }
+        }
         progress(entries.size, entries.size, "Gotowe")
     }
 
@@ -1992,6 +2027,11 @@ class Catalog(private val context: Context) :
         } finally {
             db.endTransaction()
         }
+        fillYears(id, progress) { uri, title, size ->
+            DavMediaDataSource(s, password, WebDav.https(s, uri), size, File(context.cacheDir, "dav-tags-${System.nanoTime()}")).use {
+                readTags(Doc(uri, title, size), it)
+            }
+        }
         progress(files.size, files.size, "Gotowe")
     }
 
@@ -2092,6 +2132,11 @@ class Catalog(private val context: Context) :
                     continue
                 }
                 val seen = HashSet<String>()
+                // Same size and date as at the last scan: the file is not read again.
+                val known = HashMap<String, Triple<String, Long, Long>>()
+                readableDatabase.rawQuery("SELECT uri,track,size,modified FROM locations WHERE source=?", arrayOf(id)).use { c ->
+                    while (c.moveToNext()) known[c.getString(0)] = Triple(c.getString(1), c.getLong(2), c.getLong(3))
+                }
                 for ((i, d) in docs.withIndex()) {
                     checkCancel()
                     val u = d.uri.toString()
@@ -2108,6 +2153,12 @@ class Catalog(private val context: Context) :
                             bump("ignored")
                             continue
                         }
+                        val prior = known[u]
+                        if (prior != null && d.modified > 0 && d.size > 0 && prior.second == d.size && prior.third == d.modified) {
+                            writableDatabase.update("locations", cv("available" to 1), "uri=? AND source=?", arrayOf(u, id))
+                            bump("unchanged")
+                            continue
+                        }
                         val digest = MessageDigest.getInstance("SHA-256")
                         var size = 0L
                         (resolver.openInputStream(d.uri) ?: error("Nie można otworzyć pliku"))
@@ -2122,75 +2173,10 @@ class Catalog(private val context: Context) :
                                 }
                             }
                         val hash = digest.digest().joinToString("") { "%02x".format(it) }
-                        val old =
-                            readableDatabase
-                                .rawQuery(
-                                    "SELECT track FROM locations WHERE uri=? AND source=?",
-                                    arrayOf(u, id),
-                                )
-                                .use { if (it.moveToFirst()) it.getString(0) else null }
-                        val exists =
-                            readableDatabase
-                                .rawQuery("SELECT id FROM tracks WHERE id=?", arrayOf(hash))
-                                .use { it.moveToFirst() }
+                        val exists = rawNasTrack(hash) != null
                         val raw = if (!exists) readTags(d.copy(size = size)) else null
-                        val db = writableDatabase
-                        db.beginTransaction()
-                        try {
-                            if (raw != null) {
-                                var patch = "{}"
-                                var liked = 0
-                                var added = System.currentTimeMillis()
-                                if (old != null)
-                                    db.rawQuery(
-                                            "SELECT patch,liked,added FROM tracks WHERE id=?",
-                                            arrayOf(old),
-                                        )
-                                        .use { c ->
-                                            if (c.moveToFirst()) {
-                                                patch = c.getString(0)
-                                                liked = c.getInt(1)
-                                                added = c.getLong(2)
-                                            }
-                                        }
-                                db.insertOrThrow(
-                                    "tracks",
-                                    null,
-                                    cv(
-                                        "id" to hash,
-                                        "raw" to raw.toString(),
-                                        "patch" to patch,
-                                        "liked" to liked,
-                                        "added" to added,
-                                    ),
-                                )
-                            }
-                            db.insertWithOnConflict(
-                                "locations",
-                                null,
-                                cv(
-                                    "uri" to u,
-                                    "source" to id,
-                                    "track" to hash,
-                                    "name" to d.name,
-                                    "available" to 1,
-                                ),
-                                SQLiteDatabase.CONFLICT_REPLACE,
-                            )
-                            if (old != null && old != hash)
-                                db.execSQL(
-                                    "DELETE FROM tracks WHERE id=? AND id NOT IN (SELECT track FROM locations)",
-                                    arrayOf(old),
-                                )
-                            db.setTransactionSuccessful()
-                        } finally {
-                            db.endTransaction()
-                        }
-                        bump(
-                            if (old == hash) "unchanged"
-                            else if (old != null) "updated"
-                            else if (exists) "duplicates" else "added"
-                        )
+                        // Playlists, heart and date follow a song whose tags were edited elsewhere.
+                        bump(record(id, u, d.name, hash, size, d.modified, prior?.first, exists, raw))
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
@@ -2231,6 +2217,7 @@ class Catalog(private val context: Context) :
                 } finally {
                     db.endTransaction()
                 }
+                fillYears(id, progress) { uri, name, size -> readTags(Doc(uri, name, size)) }
                 progress(docs.size, docs.size, "Gotowe")
             }
         } catch (e: CancellationException) {

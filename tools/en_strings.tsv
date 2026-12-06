@@ -1115,3 +1115,12 @@ Tajski	Thai
 Ceny z iTunes Store · {0}.	iTunes Store prices · {0}.
 Polska	Poland
 Stany Zjednoczone	United States
+Zaloguj się na swoje konto Jellyfin.	Sign in to your Jellyfin account.
+Kup muzykę	Buy music
+Pominięto utwór: {0}	Skipped a track: {0}
+Pominięto plik, którego nie da się odtworzyć: {0}	Skipped a file that cannot be played: {0}
+Jellyfin poza siecią domową wymaga adresu https://.	Outside your home network Jellyfin needs an https:// address.
+Adres serwera jest nieprawidłowy.	The server address is not valid.
+Nie ma już dostępnych utworów w kolejce.	No more available tracks in the queue.
+Nie można przejść do następnego utworu.	Cannot move on to the next track.
+Odczyt utworu został przerwany.	Reading the track was interrupted.
