@@ -33,9 +33,9 @@ pub struct NetworkConfig {
 /// Protocols that really work in this build. The UI shows nothing else.
 pub fn protocols() -> Vec<&'static str> {
     if cfg!(windows) {
-        vec!["smb", "webdav", "subsonic"]
+        vec!["smb", "webdav", "subsonic", "jellyfin"]
     } else {
-        vec!["webdav", "subsonic"]
+        vec!["webdav", "subsonic", "jellyfin"]
     }
 }
 

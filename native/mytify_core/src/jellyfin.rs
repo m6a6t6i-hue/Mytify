@@ -100,7 +100,7 @@ impl Jellyfin{
         let mut u=self.endpoint(&["Items"])?;
         u.query_pairs_mut().append_pair("UserId",&self.user).append_pair("Recursive","true")
             .append_pair("IncludeItemTypes","Audio").append_pair("Fields","MediaSources,MediaStreams")
-            .append_pair("SortBy","Id").append_pair("SortOrder","Ascending")
+            .append_pair("SortBy","AlbumArtist,Album,SortName").append_pair("EnableTotalRecordCount","true").append_pair("SortOrder","Ascending")
             .append_pair("StartIndex",&offset.to_string()).append_pair("Limit",&PAGE.to_string());
         let bytes=Self::bytes(self.get(u,"application/json",None)?,MAX_JSON)?;
         let value:Value=serde_json::from_slice(&bytes).map_err(|_|anyhow!("Invalid Jellyfin catalog response"))?;
@@ -111,10 +111,10 @@ impl Jellyfin{
         Ok((rows.iter().filter_map(Track::parse).collect(),rows.len(),total as usize))
     }
     pub fn ping(&self)->Result<()>{
-        let url=self.endpoint(&["Users",&self.user])?;
+        let url=self.endpoint(&["Users","Me"])?;
         let bytes=Self::bytes(self.get(url,"application/json",None)?,1024*1024)?;
         let value:Value=serde_json::from_slice(&bytes).map_err(|_|anyhow!("Invalid Jellyfin user response"))?;
-        ensure!(value["Id"].as_str()==Some(self.user.as_str()),"Jellyfin user does not match");
+        ensure!(value["Id"].as_str().is_some_and(|id|id.replace("-","").eq_ignore_ascii_case(&self.user.replace("-",""))),"Jellyfin user does not match");
         Ok(())
     }
     pub fn artwork(&self,id:&str)->Result<Vec<u8>>{

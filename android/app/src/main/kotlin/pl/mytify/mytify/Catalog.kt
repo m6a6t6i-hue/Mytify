@@ -161,12 +161,13 @@ class Catalog(private val context: Context) :
                         .use { n ->
                             n.moveToFirst()
                             val kind = c.getString(3)
-                            val network = if (kind == "smb" || kind == "webdav" || kind == "subsonic") sourceSettings(id) else null
+                            val network = if (kind == "smb" || kind == "webdav" || kind == "subsonic" || kind == "jellyfin") sourceSettings(id) else null
                             val address =
                                 network?.let {
                                     when (kind) {
                                         "smb" -> SmbSettings.parse(it).address
                                         "webdav" -> DavSettings.parse(it).address
+                                        "jellyfin" -> JellyfinSettings.parse(it).url
                                         else -> ServerSettings.parse(it).url
                                     }
                                 }
@@ -179,6 +180,7 @@ class Catalog(private val context: Context) :
                                         JSONArray(
                                             if (kind == "subsonic")
                                                 listOf("search", "tags", "artwork", "stream", "seek", "refresh", "syncLikes", "syncPlaylists", "scrobble")
+                                            else if(kind=="jellyfin")listOf("search","tags","artwork","stream","seek","refresh")
                                             else if (kind == "smb" || kind == "webdav" || kind == "folder")
                                                 listOf("browse", "scan", "tags", "artwork", "stream", "seek", "refresh")
                                             else listOf("tags", "artwork", "stream", "seek")
@@ -209,7 +211,7 @@ class Catalog(private val context: Context) :
                 "SELECT t.id,t.raw,t.patch,t.liked,t.added,COUNT(DISTINCT l.uri)," +
                     "COALESCE(MAX(CASE WHEN l.available=1 AND COALESCE(s.state,'online')<>'offline' THEN 1 ELSE 0 END),0)," +
                     "COALESCE(MAX(CASE WHEN l.source LIKE 'offline:%' AND l.available=1 THEN 1 ELSE 0 END),0)," +
-                    "COALESCE(MAX(CASE WHEN l.uri LIKE 'smb:%' OR l.uri LIKE 'dav:%' OR l.uri LIKE 'subsonic:%' THEN 1 ELSE 0 END),0) " +
+                    "COALESCE(MAX(CASE WHEN l.uri LIKE 'smb:%' OR l.uri LIKE 'dav:%' OR l.uri LIKE 'subsonic:%' OR l.uri LIKE 'jellyfin:%' THEN 1 ELSE 0 END),0) " +
                     "FROM tracks t LEFT JOIN locations l ON l.track=t.id LEFT JOIN sources s ON s.id=l.source " +
                     (if (id == null) "" else "WHERE t.id=? ") +
                     "GROUP BY t.id" + (if (id == null) " ORDER BY t.added DESC,t.id" else ""),
@@ -283,7 +285,7 @@ class Catalog(private val context: Context) :
 
     internal fun localLyrics(id:String):JSONObject?{
         val locations=readableDatabase.rawQuery(
-            "SELECT l.uri FROM locations l LEFT JOIN sources s ON s.id=l.source WHERE l.track=? AND l.available=1 AND COALESCE(s.kind,'local') NOT IN ('webdav','subsonic') AND COALESCE(s.state,'online')<>'offline' ORDER BY CASE WHEN l.uri LIKE 'smb:%' THEN 1 ELSE 0 END,l.uri",
+            "SELECT l.uri FROM locations l LEFT JOIN sources s ON s.id=l.source WHERE l.track=? AND l.available=1 AND COALESCE(s.kind,'local') NOT IN ('webdav','subsonic','jellyfin') AND COALESCE(s.state,'online')<>'offline' ORDER BY CASE WHEN l.uri LIKE 'smb:%' THEN 1 ELSE 0 END,l.uri",
             arrayOf(id)).use { c->buildList { while(c.moveToNext())add(Uri.parse(c.getString(0))) } }
         for(uri in locations){
             val result=runCatching {
@@ -357,7 +359,7 @@ class Catalog(private val context: Context) :
             .rawQuery(
                 // Local copies first, the NAS last; a share known to be offline is skipped
                 // at once, so Android Auto never waits for an unreachable server.
-                "SELECT l.uri FROM locations l LEFT JOIN sources s ON s.id=l.source WHERE l.track=? AND l.available=1 AND COALESCE(s.state,'online')<>'offline' ORDER BY CASE WHEN l.source LIKE 'offline:%' THEN 0 WHEN l.uri LIKE 'smb:%' THEN 2 WHEN l.uri LIKE 'dav:%' OR l.uri LIKE 'subsonic:%' THEN 3 ELSE 1 END,l.uri LIMIT 1",
+                "SELECT l.uri FROM locations l LEFT JOIN sources s ON s.id=l.source WHERE l.track=? AND l.available=1 AND COALESCE(s.state,'online')<>'offline' ORDER BY CASE WHEN l.source LIKE 'offline:%' THEN 0 WHEN l.uri LIKE 'smb:%' THEN 2 WHEN l.uri LIKE 'dav:%' OR l.uri LIKE 'subsonic:%' OR l.uri LIKE 'jellyfin:%' THEN 3 ELSE 1 END,l.uri LIMIT 1",
                 arrayOf(id),
             )
             .use { if (it.moveToFirst()) return Uri.parse(it.getString(0)) }
@@ -368,7 +370,7 @@ class Catalog(private val context: Context) :
     fun waitsForNetwork(id: String): Boolean =
         readableDatabase
             .rawQuery(
-                "SELECT COUNT(*) FROM locations l JOIN sources s ON s.id=l.source WHERE l.track=? AND l.available=1 AND s.state='offline' AND s.kind IN ('smb','webdav','subsonic')",
+                "SELECT COUNT(*) FROM locations l JOIN sources s ON s.id=l.source WHERE l.track=? AND l.available=1 AND s.state='offline' AND s.kind IN ('smb','webdav','subsonic','jellyfin')",
                 arrayOf(id),
             )
             .use { it.moveToFirst() && it.getInt(0) > 0 }
@@ -692,7 +694,7 @@ class Catalog(private val context: Context) :
         }
 
     fun networkSourceIds(): List<String> =
-        readableDatabase.rawQuery("SELECT id FROM sources WHERE kind IN ('smb','webdav','subsonic')", null).use { c ->
+        readableDatabase.rawQuery("SELECT id FROM sources WHERE kind IN ('smb','webdav','subsonic','jellyfin')", null).use { c ->
             buildList { while (c.moveToNext()) add(c.getString(0)) }
         }
 
@@ -721,8 +723,127 @@ class Catalog(private val context: Context) :
         when (config.optString("protocol")) {
             "webdav" -> saveDav(existing, config)
             "subsonic" -> saveServer(existing, config)
+            "jellyfin" -> saveJellyfin(existing,config)
             else -> saveSmb(existing, config)
         }
+
+    internal fun jellyfin(id:String):JellyfinClient{
+        val settings=sourceSettings(id)?:error("Missing Jellyfin settings")
+        require(settings.optString("protocol")=="jellyfin")
+        return JellyfinSettings.parse(settings).client(Secrets.load(context,id)?:error("Missing Jellyfin token"),id)
+    }
+    private fun saveJellyfin(existing:String?,config:JSONObject):String{
+        val s=JellyfinSettings.parse(config)
+        val id=existing?:sha(("jellyfin\u0000"+s.url+"|"+s.user).toByteArray())
+        val db=writableDatabase
+        val old=sourceSettings(id)
+        if(existing==null)require(old==null){"Ten serwer jest już dodany."}
+        else{
+            require(old?.optString("protocol")=="jellyfin"){"Nie znaleziono źródła."}
+            val before=JellyfinSettings.parse(old!!)
+            require(before.url==s.url&&before.user==s.user){"Add a new Jellyfin source for a different server or account"}
+        }
+        val token=if(config.has("password")&&!config.isNull("password"))config.getString("password")
+            else Secrets.load(context,id)?:error("Missing Jellyfin token")
+        s.client(token,id).ping()
+        if(config.has("password")&&!config.isNull("password"))Secrets.store(context,id,token)
+        db.beginTransaction()
+        try{
+            if(existing==null)db.insertOrThrow("sources",null,cv("id" to id,"uri" to "jellyfin://"+id,"name" to s.name,"kind" to "jellyfin","state" to "partial","scanned" to 0))
+            else db.update("sources",cv("name" to s.name),"id=?",arrayOf(id))
+            db.insertWithOnConflict("source_settings",null,cv("source" to id,"protocol" to "jellyfin","settings" to s.json().toString()),SQLiteDatabase.CONFLICT_REPLACE)
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        return id
+    }
+
+    private fun scanJellyfin(id:String,name:String,report:JSONObject,bump:(String)->Unit,progress:(Int,Int,String)->Unit){
+        val db=writableDatabase
+        val errors=report.getJSONArray("errors")
+        progress(0,0,name)
+        val client=try{jellyfin(id).also{it.ping()}}catch(e:Exception){
+            db.update("sources",cv("state" to "offline"),"id=?",arrayOf(id))
+            bump("offlineSources");errors.put("$name: Jellyfin connection failed");return
+        }
+        db.update("sources",cv("state" to "scanning"),"id=?",arrayOf(id))
+        val seen=HashSet<String>()
+        val covers=HashMap<String,String>()
+        var total:Int?=null
+        var offset=0
+        var complete=false
+        try{
+            while(true){
+                checkCancel()
+                val page=client.page(offset)
+                require(total==null||total==page.total){"Jellyfin catalog changed during scan"}
+                total=page.total
+                require(page.tracks.size==page.rawCount&&offset+page.rawCount<=page.total){"Incomplete Jellyfin page"}
+                if(page.rawCount==0){require(offset==page.total);break}
+                for(song in page.tracks){
+                    checkCancel()
+                    val uri=Uri.Builder().scheme("jellyfin").authority(id).appendPath(song.id).build().toString()
+                    require(seen.add(uri)){"Repeated Jellyfin item"}
+                    val cover=song.artwork?.let{art->covers.getOrPut(art){
+                        val cached=readableDatabase.rawQuery("SELECT cover FROM remote_art WHERE source=? AND art=?",arrayOf(id,art)).use{if(it.moveToFirst())it.getString(0) else null}
+                        cached?.takeIf{it.isNotEmpty()}?:runCatching{
+                            storeCover(client.artwork(art)).getString("hash").also{hash->
+                                db.insertWithOnConflict("remote_art",null,cv("source" to id,"art" to art,"cover" to hash),SQLiteDatabase.CONFLICT_REPLACE)
+                            }
+                        }.getOrDefault("")
+                    }}?:""
+                    val track=sha(("mytify-remote-v1\u0000"+id+"\u0000"+song.id).toByteArray())
+                    val suffix=when(song.format){"FLAC"->"flac";"ALAC"->"m4a";"MP3"->"mp3";"AAC"->"aac";"OPUS"->"opus";"OGG"->"ogg";"WAV"->"wav";"AIFF"->"aiff";else->"audio"}
+                    val fileName=song.title.ifEmpty{song.id}+"."+suffix
+                    val raw=obj("title" to song.title.ifEmpty{song.id},"artist" to song.artist,"album" to song.album,
+                        "albumArtist" to song.albumArtist,"fileName" to fileName,"format" to song.format,"size" to song.size,
+                        "durationMs" to song.durationMs,"trackNumber" to song.track,"discNumber" to song.disc,"sampleRate" to song.sampleRate,
+                        "bitDepth" to song.bitDepth,"year" to song.year,"managed" to false,"metadataSource" to "","cover" to cover)
+                    val version=raw.toString().hashCode().toLong()
+                    val prior=readableDatabase.rawQuery("SELECT track,modified FROM locations WHERE uri=? AND source=?",arrayOf(uri,id)).use{
+                        if(it.moveToFirst())it.getString(0) to it.getLong(1) else null
+                    }
+                    val exists=readableDatabase.rawQuery("SELECT id FROM tracks WHERE id=?",arrayOf(track)).use{it.moveToFirst()}
+                    db.beginTransaction()
+                    try{
+                        if(exists){
+                            if(cover.isEmpty()){
+                                val before=db.rawQuery("SELECT raw FROM tracks WHERE id=?",arrayOf(track)).use{if(it.moveToFirst())JSONObject(it.getString(0)) else null}
+                                raw.put("cover",before?.optString("cover").orEmpty())
+                            }
+                            db.update("tracks",cv("raw" to raw.toString()),"id=?",arrayOf(track))
+                        }
+                        record(id,uri,fileName,track,song.size,version,prior?.first,exists,raw)
+                        if(!exists&&song.favorite)db.update("tracks",cv("liked" to 1),"id=?",arrayOf(track))
+                        db.setTransactionSuccessful()
+                    }finally{db.endTransaction()}
+                    bump(if(prior==null)"added" else if(prior.second==version)"unchanged" else "updated")
+                    progress(seen.size,page.total,song.title)
+                }
+                offset+=page.rawCount
+                if(offset==page.total)break
+            }
+            checkCancel()
+            complete=true
+        }catch(e:CancellationException){
+            throw e
+        }catch(e:Exception){
+            if(errors.length()<100)errors.put("$name: Jellyfin scan incomplete")
+        }finally{
+            db.beginTransaction()
+            try{
+                if(complete){
+                    val missing=mutableListOf<String>()
+                    db.rawQuery("SELECT uri FROM locations WHERE source=? AND available=1",arrayOf(id)).use{cur->
+                        while(cur.moveToNext())if(cur.getString(0) !in seen)missing.add(cur.getString(0))
+                    }
+                    for(u in missing){db.update("locations",cv("available" to 0),"source=? AND uri=?",arrayOf(id,u));bump("missing")}
+                }
+                db.update("sources",cv("state" to if(complete)"online" else "partial","scanned" to System.currentTimeMillis()),"id=?",arrayOf(id))
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+        progress(seen.size,total?:seen.size,name)
+    }
 
     private fun saveServer(existing: String?, config: JSONObject): String {
         val s = ServerSettings.parse(config)
@@ -1651,6 +1772,10 @@ class Catalog(private val context: Context) :
                 }
                 if (source.getString("kind") == "webdav") {
                     scanDav(id, source.getString("name"), report, ::bump, progress)
+                    continue
+                }
+                if(source.getString("kind")=="jellyfin"){
+                    scanJellyfin(id,source.getString("name"),report,::bump,progress)
                     continue
                 }
                 if (source.getString("kind") == "subsonic") {

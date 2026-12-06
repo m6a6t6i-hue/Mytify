@@ -1,5 +1,9 @@
 // English UI texts keyed by the Polish source text (generated from tools/en_strings.tsv).
 const enStrings = <String, String>{
+'Jellyfin przez HTTPS. Wymaga identyfikatora użytkownika i tokenu sesji (nie klucza administracyjnego).':'Jellyfin over HTTPS. Requires a user ID and session token (not an administrative API key).',
+'Identyfikator użytkownika':'User ID',
+'Token (bez zmian)':'Token (unchanged)',
+'Token sesji':'Session token',
   'Oscyloskop': 'Oscilloscope',
   'Animacja okładki': 'Artwork motion',
   'Brak próbek PCM': 'No PCM samples',

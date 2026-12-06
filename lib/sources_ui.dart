@@ -30,6 +30,8 @@ extension on String {
 List<({String protocol, String label, IconData icon})> networkKinds(List<String> protocols) => [
   if (protocols.contains('smb')) (protocol: 'smb', label: tr('Folder sieciowy SMB'), icon: Icons.lan_outlined),
   if (protocols.contains('webdav')) (protocol: 'webdav', label: tr('WebDAV (HTTPS)'), icon: Icons.cloud_outlined),
+  if (protocols.contains('jellyfin'))
+    (protocol:'jellyfin',label:'Jellyfin',icon:Icons.dns_outlined),
   if (protocols.contains('subsonic'))
     (protocol: 'subsonic', label: tr('Serwer muzyczny OpenSubsonic / Navidrome'), icon: Icons.dns_outlined),
 ];
@@ -84,11 +86,12 @@ class _NetworkSourceFormState extends State<NetworkSourceForm> {
   Map<String, dynamic> original = const {};
 
   LibraryScreenState get app => widget.app;
-  bool get server => widget.protocol == 'subsonic';
+  bool get jellyfin=>widget.protocol=='jellyfin';
+  bool get server => widget.protocol == 'subsonic'||jellyfin;
   bool get dav => widget.protocol == 'webdav' || server;
 
   /// Conversion is offered only where a mobile network exists, and is off by default.
-  bool get mobileQuality => server && !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+  bool get mobileQuality => server && !jellyfin && !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
   String qualityWifi = 'original', qualityMobile = 'original';
   String? get id => widget.source?.id;
 
@@ -232,7 +235,7 @@ class _NetworkSourceFormState extends State<NetworkSourceForm> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            server
+            jellyfin ? 'Jellyfin' : server
                 ? (editing ? tr('Edytuj serwer muzyczny') : tr('Serwer muzyczny'))
                 : dav
                 ? (editing ? tr('Edytuj WebDAV') : tr('WebDAV'))
@@ -241,7 +244,7 @@ class _NetworkSourceFormState extends State<NetworkSourceForm> {
           ),
           const SizedBox(height: 4),
           Text(
-            server
+            jellyfin ? tr('Jellyfin przez HTTPS. Wymaga identyfikatora użytkownika i tokenu sesji (nie klucza administracyjnego).') : server
                 ? tr('OpenSubsonic, np. Navidrome.')
                 : dav
                 ? tr('Folder przez HTTPS, np. NAS z WebDAV.')
@@ -270,10 +273,10 @@ class _NetworkSourceFormState extends State<NetworkSourceForm> {
               hint: tr('cały udział'),
               suffix: IconButton(tooltip: tr('Wybierz folder'), icon: const Icon(Icons.folder_open_outlined), onPressed: busy ? null : pickFolder),
             ),
-            field(user, tr('Użytkownik')),
+            field(user, jellyfin?tr('Identyfikator użytkownika'):tr('Użytkownik')),
             field(
               password,
-              editing && hasPassword ? tr('Hasło (bez zmian)') : tr('Hasło'),
+              jellyfin?(editing&&hasPassword?tr('Token (bez zmian)'):tr('Token sesji')):(editing && hasPassword ? tr('Hasło (bez zmian)') : tr('Hasło')),
               secret: true,
               suffix: IconButton(
                 tooltip: hidden ? tr('Pokaż hasło') : tr('Ukryj hasło'),
@@ -285,7 +288,7 @@ class _NetworkSourceFormState extends State<NetworkSourceForm> {
               quality(tr('Jakość przez Wi-Fi'), qualityWifi, (v) => setState(() => qualityWifi = v)),
               quality(tr('Jakość w sieci komórkowej'), qualityMobile, (v) => setState(() => qualityMobile = v)),
             ],
-            if (server && url.text.trim().startsWith('http://'))
+            if (server && !jellyfin && url.text.trim().startsWith('http://'))
               Padding(
                 padding: EdgeInsets.only(bottom: Sp.m),
                 child: Text(tr('Połączenie bez HTTPS nie jest szyfrowane. Używaj go tylko w sieci domowej.'), style: Txt.meta),

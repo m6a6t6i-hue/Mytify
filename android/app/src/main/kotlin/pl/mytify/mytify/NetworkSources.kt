@@ -13,7 +13,7 @@ import org.json.JSONObject
  */
 object NetworkSources {
     /** Only protocols that really work in this build. The UI offers nothing else. */
-    val protocols = listOf("smb", "webdav", "subsonic")
+    val protocols = listOf("smb", "webdav", "subsonic", "jellyfin")
 
     @Volatile internal var shared: Catalog? = null
 
@@ -21,6 +21,7 @@ object NetworkSources {
         shared ?: synchronized(this) { shared ?: Catalog(context.applicationContext).also { shared = it } }
 
     fun server(context: Context, id: String): SubsonicClient = catalog(context).server(id)
+    internal fun jellyfin(context:Context,id:String):JellyfinClient=catalog(context).jellyfin(id)
 
     fun catalogOf(context: Context): Catalog = catalog(context)
 
@@ -38,6 +39,12 @@ object NetworkSources {
 
     /** Logs in and lists the chosen folder. Nothing is saved. */
     fun test(context: Context, id: String?, config: JSONObject): JSONObject {
+        if(config.optString("protocol")=="jellyfin"){
+            val s=JellyfinSettings.parse(config)
+            val key=id?:sha(("jellyfin\u0000"+s.url+"|"+s.user).toByteArray())
+            s.client(password(context,id,config),key).ping()
+            return obj("ok" to true,"folders" to JSONArray(),"message" to "Połączono z Jellyfin.")
+        }
         if (config.optString("protocol") == "subsonic") {
             val message = SubsonicClient(ServerSettings.parse(config), password(context, id, config)).describe()
             return obj("ok" to true, "folders" to JSONArray(), "message" to message)
@@ -137,7 +144,9 @@ object NetworkSources {
         for (id in c.networkSourceIds()) {
             val ok =
                 runCatching {
-                        if (c.sourceSettings(id)?.optString("protocol") == "subsonic") {
+                        if(c.sourceSettings(id)?.optString("protocol")=="jellyfin"){
+                            c.jellyfin(id).ping();true
+                        }else if (c.sourceSettings(id)?.optString("protocol") == "subsonic") {
                             c.server(id).describe()
                             runCatching { c.flushPending(id) }
                             true

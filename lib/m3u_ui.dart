@@ -9,7 +9,7 @@ import 'm3u.dart';
 Future<M3uIndex> _locations(LibraryScreenState app) async{
   final rows=<M3uLocation>[];
   for(final source in app.librarySources){
-    if(source.kind=='webdav'||source.kind=='subsonic'||source.protocol=='webdav'||source.protocol=='subsonic')continue;
+    if(const {'webdav','subsonic','jellyfin'}.contains(source.kind)||const {'webdav','subsonic','jellyfin'}.contains(source.protocol))continue;
     final items=await app.repository.folderLocations(source.id);
     for(final row in items){
       final id=row['id'] as String?;

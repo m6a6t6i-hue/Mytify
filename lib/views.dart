@@ -2364,7 +2364,7 @@ class SourcesList extends StatelessWidget {
       child: Row(
         children: [
           Icon(
-            source.protocol == 'subsonic'
+            (source.protocol == 'subsonic'||source.protocol=='jellyfin')
                 ? Icons.dns_outlined
                 : source.protocol == 'webdav'
                 ? (offline ? Icons.cloud_off_outlined : Icons.cloud_outlined)

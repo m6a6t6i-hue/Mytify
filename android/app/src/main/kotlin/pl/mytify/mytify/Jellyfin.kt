@@ -94,11 +94,15 @@ internal class JellyfinClient(address:String,token:String,private val user:Strin
         }
         out.toByteArray()
     }
+    fun ping(){
+        val v=JSONObject(String(bytes(get(endpoint("Users","Me").build(),"application/json"),1024*1024),Charsets.UTF_8))
+        require(v.optString("Id").replace("-","").equals(user.replace("-",""),true)){"Jellyfin user does not match"}
+    }
     fun page(offset:Int):Page{
         require(offset in 0..1000000)
         val url=endpoint("Items").addQueryParameter("UserId",user).addQueryParameter("Recursive","true")
             .addQueryParameter("IncludeItemTypes","Audio").addQueryParameter("Fields","MediaSources,MediaStreams")
-            .addQueryParameter("SortBy","Id").addQueryParameter("SortOrder","Ascending")
+            .addQueryParameter("SortBy","AlbumArtist,Album,SortName").addQueryParameter("EnableTotalRecordCount","true").addQueryParameter("SortOrder","Ascending")
             .addQueryParameter("StartIndex",offset.toString()).addQueryParameter("Limit",PAGE.toString()).build()
         val v=JSONObject(String(bytes(get(url,"application/json"),MAX_JSON),Charsets.UTF_8))
         val items=v.getJSONArray("Items")
@@ -156,4 +160,20 @@ internal object JellyfinRanges{
         require(first==start&&last==end&&start>=0&&start<=end&&end<total&&(expected==null||expected==total)){"Unexpected Jellyfin byte range or size"}
         return total
     }
+}
+
+
+internal data class JellyfinSettings(val name:String,val url:String,val user:String){
+    fun json()=obj("protocol" to "jellyfin","name" to name,"url" to url,"user" to user)
+    companion object{
+        fun parse(j:JSONObject):JellyfinSettings{
+            val u=j.optString("url").trim().toHttpUrlOrNull() ?: error("Invalid Jellyfin address")
+            require(u.scheme=="https"&&u.username.isEmpty()&&u.password.isEmpty()&&u.query==null&&u.fragment==null){"Jellyfin requires HTTPS without credentials in URL"}
+            val user=j.optString("user").trim()
+            require(JellyfinClient.validId(user)){"Invalid Jellyfin user ID"}
+            val root=u.newBuilder().encodedPath(u.encodedPath.trimEnd('/')+"/").build().toString()
+            return JellyfinSettings(j.optString("name").trim().take(80).ifEmpty{"Jellyfin"},root,user)
+        }
+    }
+    fun client(token:String,id:String)=JellyfinClient(url,token,user,sha(("mytify-jellyfin-android\u0000"+id).toByteArray()))
 }
