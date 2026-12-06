@@ -3,7 +3,7 @@
 use anyhow::{anyhow,ensure,Result};
 use reqwest::{blocking::{Client,Response},header::{AUTHORIZATION,ACCEPT,ACCEPT_ENCODING,RANGE},redirect,StatusCode};
 use serde_json::Value;
-use std::{io::Read,time::Duration};
+use std::{io::{self,Read,Seek,SeekFrom},sync::Arc,time::Duration};
 use url::Url;
 
 const PAGE:usize=200;
@@ -115,8 +115,7 @@ impl Jellyfin{
         Self::bytes(response,MAX_ART)
     }
     /// Original audio only. Never accept a full response in place of a range.
-    /// Caller must inspect Content-Range before passing bytes to the decoder.
-    pub fn range(&self,id:&str,from:u64,to:u64)->Result<Response>{
+    fn range(&self,id:&str,from:u64,to:u64)->Result<Response>{
         ensure!(id_ok(id)&&to>=from&&to-from<8*1024*1024,"Invalid Jellyfin range");
         let mut u=self.endpoint(&["Audio",id,"stream"])?;
         u.query_pairs_mut().append_pair("static","true").append_pair("UserId",&self.user);
@@ -124,12 +123,138 @@ impl Jellyfin{
         ensure!(response.status()==StatusCode::PARTIAL_CONTENT,"Jellyfin server does not support original byte ranges");
         Ok(response)
     }
+
+    /// Probe size from an actual one-byte response, never trust metadata alone.
+    pub fn stream(self:&Arc<Self>,id:&str,expected_size:u64)->Result<JellyfinReader>{
+        let (bytes,size)=self.read_bytes(id,0,1,None)?;
+        ensure!(bytes.len()==1 && (expected_size==0||expected_size==size),"Jellyfin file size changed");
+        Ok(JellyfinReader::new(Arc::new(JellyfinFile{client:self.clone(),id:id.to_owned()}),size))
+    }
+    fn read_bytes(&self,id:&str,start:u64,len:usize,expected:Option<u64>)->Result<(Vec<u8>,u64)>{
+        ensure!(len>0&&len<=BLOCK,"Invalid Jellyfin block length");
+        let end=start.checked_add(len as u64-1).ok_or_else(||anyhow!("Jellyfin range overflow"))?;
+        let response=self.range(id,start,end)?;
+        let header=response.headers().get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v|v.to_str().ok()).ok_or_else(||anyhow!("Missing Jellyfin Content-Range"))?;
+        let total=validate_range(header,start,end,expected)?;
+        let count=(end-start+1) as usize;
+        ensure!(!response.headers().get(reqwest::header::CONTENT_ENCODING).is_some_and(|v|v.as_bytes()!=b"identity"),"Encoded Jellyfin audio response");
+        let kind=response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v|v.to_str().ok()).unwrap_or("");
+        ensure!(!kind.contains("json")&&!kind.contains("xml")&&!kind.contains("html")&&!kind.starts_with("text/"),"Jellyfin returned a non-audio response");
+        if let Some(length)=response.headers().get(reqwest::header::CONTENT_LENGTH){
+            ensure!(length.to_str().ok().and_then(|s|s.parse::<usize>().ok())==Some(count),"Wrong Jellyfin Content-Length");
+        }
+        let bytes=Self::bytes(response,count)?;
+        ensure!(bytes.len()==count,"Truncated Jellyfin audio response");
+        Ok((bytes,total))
+    }
+}
+
+const BLOCK:usize=512*1024;
+/// Strict inclusive byte range validation, including a stable known total.
+fn validate_range(header:&str,start:u64,end:u64,expected:Option<u64>)->Result<u64>{
+    let (interval,total)=header.strip_prefix("bytes ").and_then(|s|s.split_once('/')).ok_or_else(||anyhow!("Invalid Jellyfin Content-Range"))?;
+    let (first,last)=interval.split_once('-').ok_or_else(||anyhow!("Invalid Jellyfin Content-Range"))?;
+    let total=total.parse::<u64>().map_err(|_|anyhow!("Unknown Jellyfin stream size"))?;
+    ensure!(first.parse::<u64>().ok()==Some(start)&&last.parse::<u64>().ok()==Some(end)&&start<=end&&end<total&&expected.is_none_or(|n|n==total),"Unexpected Jellyfin byte range or size");
+    Ok(total)
+}
+trait ByteSource:Send+Sync{
+    fn read(&self,start:u64,len:usize,total:u64)->Result<Vec<u8>>;
+}
+struct JellyfinFile{client:Arc<Jellyfin>,id:String}
+impl ByteSource for JellyfinFile{
+    fn read(&self,start:u64,len:usize,total:u64)->Result<Vec<u8>>{
+        Ok(self.client.read_bytes(&self.id,start,len,Some(total))?.0)
+    }
+}
+
+/// Seekable original audio input for Symphonia. One bounded read-ahead block,
+/// no temporary full-file download and no transcoding fallback.
+pub struct JellyfinReader{
+    source:Arc<dyn ByteSource>,size:u64,pos:u64,block_start:u64,block:Vec<u8>,
+}
+impl JellyfinReader{
+    fn new(source:Arc<dyn ByteSource>,size:u64)->Self{
+        Self{source,size,pos:0,block_start:0,block:Vec::new()}
+    }
+    pub fn len(&self)->u64{self.size}
+}
+impl Read for JellyfinReader{
+    fn read(&mut self,out:&mut [u8])->io::Result<usize>{
+        if self.pos>=self.size||out.is_empty(){return Ok(0);}
+        if self.pos<self.block_start||self.pos-self.block_start>=self.block.len() as u64{
+            // Align read-ahead blocks to improve backward seeks within a block.
+            let start=self.pos/BLOCK as u64*BLOCK as u64;
+            let want=(self.size-start).min(BLOCK as u64) as usize;
+            let data=self.source.read(start,want,self.size).map_err(|e|io::Error::other(e.to_string()))?;
+            if data.len()!=want{return Err(io::Error::new(io::ErrorKind::UnexpectedEof,"Incomplete Jellyfin block"));}
+            self.block=data;self.block_start=start;
+        }
+        let offset=(self.pos-self.block_start) as usize;
+        let n=out.len().min(self.block.len()-offset);
+        out[..n].copy_from_slice(&self.block[offset..offset+n]);
+        self.pos+=n as u64;Ok(n)
+    }
+}
+impl Seek for JellyfinReader{
+    fn seek(&mut self,to:SeekFrom)->io::Result<u64>{
+        let pos=match to{
+            SeekFrom::Start(n)=>n as i128,
+            SeekFrom::Current(n)=>self.pos as i128+n as i128,
+            SeekFrom::End(n)=>self.size as i128+n as i128,
+        };
+        if pos<0||pos>u64::MAX as i128{return Err(io::Error::new(io::ErrorKind::InvalidInput,"Invalid Jellyfin seek"));}
+        self.pos=pos as u64;Ok(self.pos)
+    }
+}
+impl symphonia::core::io::MediaSource for JellyfinReader{
+    fn is_seekable(&self)->bool{true}
+    fn byte_len(&self)->Option<u64>{Some(self.size)}
 }
 
 #[cfg(test)]
 mod tests{
     use super::*;
     use serde_json::json;
+    #[test] fn rejects_unexpected_ranges(){
+        assert_eq!(validate_range("bytes 0-0/123",0,0,None).unwrap(),123);
+        for header in ["bytes 1-3/123","bytes 0-2/123","bytes 0-3/*","bytes 0-3/124","bytes 0-3/3","items 0-3/123"]{
+            assert!(validate_range(header,0,3,Some(123)).is_err(),"{header}");
+        }
+        assert_eq!(validate_range("bytes 0-3/123",0,3,Some(123)).unwrap(),123);
+    }
+    struct Fake{data:Vec<u8>,calls:std::sync::atomic::AtomicUsize,short:bool}
+    impl ByteSource for Fake{
+        fn read(&self,start:u64,len:usize,_:u64)->Result<Vec<u8>>{
+            self.calls.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+            let len=if self.short{len-1}else{len};
+            Ok(self.data[start as usize..start as usize+len].to_vec())
+        }
+    }
+    #[test] fn seekable_blocks_and_eof(){
+        use std::sync::atomic::{AtomicUsize,Ordering};
+        let source=Arc::new(Fake{data:(0..BLOCK+17).map(|i|(i%251) as u8).collect(),calls:AtomicUsize::new(0),short:false});
+        let mut reader=JellyfinReader::new(source.clone(),source.data.len() as u64);
+        let mut b=[0;5];
+        reader.read_exact(&mut b).unwrap();
+        assert_eq!(&b,&source.data[..5]);
+        reader.seek(SeekFrom::Start(123)).unwrap();
+        reader.read_exact(&mut b).unwrap();
+        assert_eq!(&b,&source.data[123..128]);
+        assert_eq!(source.calls.load(Ordering::Relaxed),1);
+        reader.seek(SeekFrom::End(-5)).unwrap();
+        reader.read_exact(&mut b).unwrap();
+        assert_eq!(&b,&source.data[source.data.len()-5..]);
+        assert_eq!(reader.read(&mut b).unwrap(),0);
+        assert!(reader.seek(SeekFrom::Start(0)).is_ok());
+        assert!(reader.seek(SeekFrom::Current(-1)).is_err());
+    }
+    #[test] fn truncated_block_is_error_not_eof(){
+        let source=Arc::new(Fake{data:vec![0;64],calls:std::sync::atomic::AtomicUsize::new(0),short:true});
+        let mut reader=JellyfinReader::new(source,64);
+        assert_eq!(reader.read(&mut [0;1]).unwrap_err().kind(),io::ErrorKind::UnexpectedEof);
+    }
     #[test] fn audio_metadata_and_lossy_depth(){
         let mut v=json!({"Id":"abc","Type":"Audio","Name":"Track","Artists":["Artist"],"Album":"Album","ProductionYear":1995,"RunTimeTicks":1230000000u64,"MediaSources":[{"Container":"flac","Size":12345,"MediaStreams":[{"Type":"Audio","Codec":"flac","BitDepth":24,"SampleRate":96000}]}]});
         let t=Track::parse(&v).unwrap();

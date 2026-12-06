@@ -113,12 +113,47 @@ internal class JellyfinClient(address:String,token:String,private val user:Strin
         if(r.header("Content-Type")?.startsWith("image/")!=true){r.close();error("Invalid Jellyfin artwork")}
         return bytes(r,4*1024*1024)
     }
-    /** Caller owns response; Content-Range verification and decoder integration follow. */
-    fun range(id:String,from:Long,to:Long):Response{
+    private fun range(id:String,from:Long,to:Long):Response{
         require(validId(id)&&from>=0&&to>=from&&to-from<8*1024*1024)
         val url=endpoint("Audio",id,"stream").addQueryParameter("static","true").addQueryParameter("UserId",user).build()
         val r=get(url,"audio/*, application/octet-stream","bytes=$from-$to")
         if(r.code!=206){r.close();error("Jellyfin original byte ranges unavailable")}
         return r
+    }
+
+    internal data class Block(val bytes:ByteArray,val total:Long)
+    /** Probe the actual static file size. Do not rely on catalog metadata alone. */
+    fun size(id:String,expected:Long=0):Long{
+        val block=readBytes(id,0,1,null)
+        require(expected==0L||expected==block.total){"Jellyfin file size changed"}
+        return block.total
+    }
+    internal fun readBytes(id:String,start:Long,length:Int,expected:Long?):Block{
+        require(start>=0&&length in 1..524288&&start<=Long.MAX_VALUE-length)
+        val end=start+length-1
+        val response=range(id,start,end)
+        response.use{r->
+            val total=JellyfinRanges.validate(r.header("Content-Range"),start,end,expected)
+            require(r.header("Content-Encoding").let{it==null||it.equals("identity",true)}){"Encoded Jellyfin audio response"}
+            val kind=r.header("Content-Type").orEmpty().lowercase()
+            require(!kind.contains("json")&&!kind.contains("xml")&&!kind.contains("html")&&!kind.startsWith("text/")){"Jellyfin returned non-audio"}
+            val declared=r.header("Content-Length")
+            require(declared==null||declared.toLongOrNull()==length.toLong()){"Wrong Jellyfin Content-Length"}
+            val data=bytes(r,length)
+            require(data.size==length){"Truncated Jellyfin audio response"}
+            return Block(data,total)
+        }
+    }
+}
+
+internal object JellyfinRanges{
+    private val pattern=Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)")
+    fun validate(header:String?,start:Long,end:Long,expected:Long?):Long{
+        val match=header?.let{pattern.matchEntire(it)}?:error("Invalid Jellyfin Content-Range")
+        val first=match.groupValues[1].toLongOrNull()
+        val last=match.groupValues[2].toLongOrNull()
+        val total=match.groupValues[3].toLongOrNull()?:error("Unknown Jellyfin size")
+        require(first==start&&last==end&&start>=0&&start<=end&&end<total&&(expected==null||expected==total)){"Unexpected Jellyfin byte range or size"}
+        return total
     }
 }
