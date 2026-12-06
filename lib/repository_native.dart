@@ -55,6 +55,12 @@ class NativeLibraryRepository extends LibraryRepository
   Future<List<Map<String,dynamic>>> folderLocations(String sourceId) async =>
       [for(final v in (await _api('/api/folder-locations?source='+Uri.encodeQueryComponent(sourceId))) as List) Map<String,dynamic>.from(v as Map)];
   @override
+  Future<String> publishJellyfin(String source,String name,List<String> ids) async{
+    final args={'source':source,'name':name,'ids':ids};
+    final result=await _api('/api/playlist/jellyfin',method:'POST',body:args);
+    return (result as Map)['id'] as String;
+  }
+  @override
   Future<Map<String,dynamic>?> pickM3u() async {
     final v=await _api('/api/playlist/file',method:'POST',body:{'action':'open'});
     return v is Map?Map<String,dynamic>.from(v as Map):null;

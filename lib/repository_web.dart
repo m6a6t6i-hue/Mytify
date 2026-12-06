@@ -194,6 +194,12 @@ class WebLibraryRepository extends LibraryRepository
   Future<List<Map<String,dynamic>>> folderLocations(String sourceId) async =>
       [for(final v in (await _meta('folderLocations',sourceId)) as List) Map<String,dynamic>.from(v as Map)];
   @override
+  Future<String> publishJellyfin(String source,String name,List<String> ids) async{
+    final args={'source':source,'name':name,'ids':ids};
+    final result=await _meta('publishJellyfin',args);
+    return (result as Map)['id'] as String;
+  }
+  @override
   Future<Map<String,dynamic>?> pickM3u() async {
     final v=await _meta('playlistFile',{'action':'open'});
     return v is Map?Map<String,dynamic>.from(v as Map):null;

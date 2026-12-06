@@ -174,6 +174,18 @@ internal class JellyfinClient(address:String,token:String,private val user:Strin
             if(rows.size==n)return rows
         }
     }
+    fun createPlaylist(name:String,items:List<String>):String{
+        require(name.isNotBlank()&&name.length<=100&&items.isNotEmpty()&&items.size<=10000&&items.all{validId(it)}){"Invalid Jellyfin playlist"}
+        val body=obj("Name" to name,"Ids" to org.json.JSONArray(items),"UserId" to user,"MediaType" to "Audio","IsPublic" to false)
+            .toString().toRequestBody("application/json".toMediaType())
+        val request=Request.Builder().url(endpoint("Playlists").build()).header("Authorization",auth)
+            .header("Accept","application/json").post(body).build()
+        val response=try{client.newCall(request).execute()}catch(_:java.io.IOException){error("Jellyfin playlist creation unconfirmed; refresh before retrying")}
+        if(!response.isSuccessful){val code=response.code;response.close();error("Jellyfin playlist creation HTTP "+code+"; refresh before retrying")}
+        val id=JSONObject(String(bytes(response,1024*1024),Charsets.UTF_8)).optString("Id")
+        require(validId(id)){"Jellyfin playlist ID missing; refresh before retrying"}
+        return id
+    }
     fun playlists():List<PlaylistSnapshot>{
         val out=mutableListOf<PlaylistSnapshot>()
         val seen=HashSet<String>()

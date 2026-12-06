@@ -134,6 +134,17 @@ impl Jellyfin{
     }
     /// Read all candidate playlist contents before changing local storage.
     /// Never import a truncated or mixed-video playlist as a complete audio list.
+    /// Create a private, new playlist in a single request; never mutate an existing ID.
+    pub fn create_playlist(&self,name:&str,items:&[String])->Result<String>{
+        ensure!(!name.trim().is_empty()&&name.chars().count()<=100&&items.len()<=10000&&!items.is_empty()&&items.iter().all(|id|id_ok(id)),"Invalid Jellyfin playlist");
+        let response=self.client.post(self.endpoint(&["Playlists"])?)
+            .header(AUTHORIZATION,&self.auth).header(ACCEPT,"application/json")
+            .json(&serde_json::json!({"Name":name,"Ids":items,"UserId":self.user,"MediaType":"Audio","IsPublic":false}))
+            .send().map_err(|_|anyhow!("Jellyfin playlist creation unconfirmed; refresh before retrying"))?;
+        ensure!(response.status().is_success(),"Jellyfin playlist creation HTTP {}; refresh before retrying",response.status().as_u16());
+        let v:Value=serde_json::from_slice(&Self::bytes(response,1024*1024)?).map_err(|_|anyhow!("Jellyfin playlist creation unconfirmed; refresh before retrying"))?;
+        Ok(v["Id"].as_str().filter(|id|id_ok(id)).ok_or_else(||anyhow!("Jellyfin playlist ID missing; refresh before retrying"))?.to_owned())
+    }
     pub fn playlists(&self)->Result<Vec<PlaylistSnapshot>>{
         let listings=self.playlist_pages(&["Items"],1000,true)?;
         let mut out=Vec::new();

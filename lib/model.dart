@@ -316,6 +316,7 @@ abstract class LibraryRepository {
   /// Local lyrics only; no network discovery or download.
   Future<Map<String,dynamic>?> localLyrics(String id) async => null;
   Future<String?> pickLyrics() async => null;
+  Future<String> publishJellyfin(String source,String name,List<String> ids) async => throw UnsupportedError('Jellyfin');
   Future<Map<String,dynamic>?> pickM3u() async => null;
   Future<bool> saveM3u(String name,String extension,String text) async => false;
   /// Catalogued locations for one source, without rescanning the device.

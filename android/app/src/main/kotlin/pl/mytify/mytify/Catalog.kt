@@ -730,6 +730,17 @@ class Catalog(private val context: Context) :
             else -> saveSmb(existing, config)
         }
 
+    internal fun publishJellyfin(source:String,name:String,ids:List<String>):String{
+        require(ids.isNotEmpty()&&ids.size<=10000&&ids.distinct().size==ids.size){"Invalid playlist"}
+        val known=readableDatabase.rawQuery("SELECT track,uri FROM locations WHERE source=? AND available=1",arrayOf(source)).use{c->
+            buildMap{while(c.moveToNext()){
+                val uri=Uri.parse(c.getString(1))
+                if(uri.scheme=="jellyfin"&&uri.authority==source)uri.pathSegments.singleOrNull()?.let{put(c.getString(0),it)}
+            }}
+        }
+        val items=ids.map{known[it]?:error("Every track must belong to the selected Jellyfin library")}
+        return jellyfin(source).createPlaylist(name,items)
+    }
     internal fun jellyfin(id:String):JellyfinClient{
         val settings=sourceSettings(id)?:error("Missing Jellyfin settings")
         require(settings.optString("protocol")=="jellyfin")

@@ -1,5 +1,12 @@
 // English UI texts keyed by the Polish source text (generated from tools/en_strings.tsv).
 const enStrings = <String, String>{
+'Wyślij kopię do Jellyfin':'Send copy to Jellyfin',
+'Wyślij kopię':'Send copy',
+'Wysyłanie playlisty…':'Sending playlist…',
+'Utworzono kopię playlisty w Jellyfin':'Playlist copy created in Jellyfin',
+'Nie potwierdzono wysłania playlisty. Wszystkie utwory muszą należeć do wybranego źródła. Odśwież bibliotekę przed ponowieniem.':'Playlist upload not confirmed. All tracks must belong to the selected source. Refresh the library before retrying.',
+'Powstanie nowa prywatna playlista. Żadna istniejąca playlista nie zostanie zmieniona. Wszystkie utwory muszą należeć do wybranego serwera.':'A new private playlist will be created. Existing playlists will not be changed. All tracks must belong to the selected server.',
+'Utwory: {0}':'Tracks: {0}',
 'Zaloguj się na swoje konto Jellyfin przez HTTPS.':'Sign in to your Jellyfin account over HTTPS.',
 'Login (opcjonalne ponowne logowanie)':'Username (optional re-login)',
 'Jellyfin przez HTTPS. Wymaga identyfikatora użytkownika i tokenu sesji (nie klucza administracyjnego).':'Jellyfin over HTTPS. Requires a user ID and session token (not an administrative API key).',

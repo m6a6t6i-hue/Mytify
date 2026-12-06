@@ -561,6 +561,17 @@ fn handle(app: Arc<App>, mut request: Request) -> Result<()> {
                 Err(e)=>send_error(request,400,e),
             };
         }
+        if path == "/api/playlist/jellyfin" && method == Method::Post {
+            let result=(||->Result<Value>{
+                let v=read_json(&mut request)?;
+                let source=v["source"].as_str().ok_or_else(||anyhow!("Missing source"))?;
+                let name=v["name"].as_str().ok_or_else(||anyhow!("Missing playlist name"))?;
+                let ids:Vec<String>=serde_json::from_value(v["ids"].clone())?;
+                let id=crate::playlist_sync::publish_jellyfin(&app.catalog,source,name,&ids)?;
+                Ok(json!({"id":id}))
+            })();
+            return match result{Ok(v)=>send_json(request,200,v),Err(e)=>send_error(request,400,e)};
+        }
         if path == "/api/playlist/file" && method == Method::Post {
             let result=read_json(&mut request).and_then(|v|playlist_file(&v));
             return match result{Ok(v)=>send_json(request,200,v),Err(e)=>send_error(request,400,e)};

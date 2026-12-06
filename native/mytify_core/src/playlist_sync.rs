@@ -183,3 +183,18 @@ fn normalize_jellyfin_name(name:&str,conflict:bool)->String{
     if conflict{format!("{} (z serwera)",clean.chars().take(87).collect::<String>())}
     else{clean.chars().take(100).collect()}
 }
+
+
+/// Explicit publish only. A complete mapping is required: silently dropping
+/// tracks from other sources would produce a different playlist.
+pub fn publish_jellyfin(catalog:&Catalog,source:&str,name:&str,ids:&[String])->Result<String>{
+    anyhow::ensure!(!ids.is_empty()&&ids.len()<=10000&&ids.iter().collect::<HashSet<_>>().len()==ids.len(),"Invalid playlist");
+    let known:HashMap<String,String>={
+        let db=catalog.db()?;
+        let mut stmt=db.prepare("SELECT track_id,path FROM locations WHERE source_id=?1 AND available=1")?;
+        let rows=stmt.query_map([source],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;rows
+    };
+    let items=ids.iter().map(|id|known.get(id).cloned().ok_or_else(||anyhow::anyhow!("Every track must belong to the selected Jellyfin library"))).collect::<Result<Vec<_>>>()?;
+    let client=catalog.jellyfin_client(source)?;
+    client.create_playlist(name,&items)
+}
