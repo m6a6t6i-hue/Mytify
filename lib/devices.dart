@@ -146,6 +146,7 @@ class OutputDevices extends ChangeNotifier {
         await app.player.selectDevice(id);
       } catch(e) {
         if(isPhoneOutput||kindOf(id)!=DeviceKind.cast||!e.toString().contains('CAST_CERT_REQUIRED')) rethrow;
+        if(!app.mounted)return;
         final fingerprint=await showDialog<String>(context:app.context,builder:(_)=>const _CastTrustDialog());
         if(fingerprint==null)return;
         await app.player.command({'action':'castTrust','id':id,'fingerprint':fingerprint});

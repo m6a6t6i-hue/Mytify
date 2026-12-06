@@ -676,7 +676,6 @@ impl Catalog{
         };
         self.db()?.execute("UPDATE sources SET state='scanning' WHERE id=?", [&source.id])?;
         if let Err(e)=self.flush_jellyfin_locked(&source.id){report.error(format!("{}: {e}",source.name));}
-        if let Err(e)=self.flush_plex_locked(&source.id){report.error(format!("{}: Plex sync: {e}",source.name));}
         let mut seen=std::collections::HashSet::new();
         let mut covers=std::collections::HashMap::<String,Option<String>>::new();
         let mut offset=0usize;
@@ -813,6 +812,7 @@ impl Catalog{
             }
         };
         self.db()?.execute("UPDATE sources SET state='scanning' WHERE id=?",[&source.id])?;
+        if let Err(e)=self.flush_plex_locked(&source.id){report.error(format!("{}: Plex sync: {e}",source.name));}
         let mut seen=std::collections::HashSet::new();
         let mut covers=std::collections::HashMap::<String,Option<String>>::new();
         let mut complete=true;

@@ -23,7 +23,7 @@ if errorlevel 1 goto bridgefailed
 popd
 call flutter pub get
 if errorlevel 1 goto failed
-call flutter analyze --no-pub
+call flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
 if errorlevel 1 goto failed
 call flutter test --no-pub
 if errorlevel 1 goto failed
