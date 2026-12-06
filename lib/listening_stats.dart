@@ -1,8 +1,7 @@
 
 import 'library_index.dart';
-import 'model.dart';
 
-String statsDay(DateTime d)=>d.year.toString().padLeft(4,'0')+'-'+d.month.toString().padLeft(2,'0')+'-'+d.day.toString().padLeft(2,'0');
+String statsDay(DateTime d)=>'${d.year.toString().padLeft(4,'0')}-${d.month.toString().padLeft(2,'0')}-${d.day.toString().padLeft(2,'0')}';
 
 /// Only count elapsed time actually observed with advancing playback position.
 /// A seek, pause, stalled buffer, track change or suspended UI is not listening.

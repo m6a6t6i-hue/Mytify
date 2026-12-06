@@ -38,7 +38,7 @@ String? normalizeM3uPath(String value,{String base=''}) {
     return null;
   }
   s=s.replaceAll('\\','/');
-  if(s.startsWith('//?/UNC/')){s='//'+s.substring(8);}
+  if(s.startsWith('//?/UNC/')){s='//${s.substring(8)}';}
   else if(s.startsWith('//?/')){s=s.substring(4);}
   if(s.startsWith('//./')||s.contains('\u0000')||s.isEmpty)return null;
   bool absolute(String p)=>p.startsWith('/')||RegExp(r'^[a-zA-Z]:/').hasMatch(p);
@@ -145,11 +145,11 @@ class M3uIndex {
             !RegExp(r'[\r\n]').hasMatch(physical)){path=physical;break;}
         final rel=normalizeM3uPath(loc.relative);
         if(rel!=null&&rel.contains('/')&&!rel.startsWith('..')&&!RegExp(r'[\r\n]').hasMatch(rel)&&
-            _exact[_exactKey(rel)]?.length==1){path='./'+rel;relative++;break;}
+            _exact[_exactKey(rel)]?.length==1){path='./$rel';relative++;break;}
       }
       if(path==null){omitted++;continue;}
       final seconds=t.durationMs>0?t.durationMs~/1000:-1;
-      out.writeln('#EXTINF:$seconds,'+clean(t.displayArtist)+' - '+clean(t.title));
+      out.writeln('#EXTINF:$seconds,${clean(t.displayArtist)} - ${clean(t.title)}');
       out.writeln(path);
     }
     final text=out.toString();

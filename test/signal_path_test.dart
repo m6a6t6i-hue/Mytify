@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import '../lib/audio_models.dart';
-import '../lib/signal_path.dart';
+import 'package:mytify/audio_models.dart';
+import 'package:mytify/signal_path.dart';
 void main(){
   test('receiver ignores local processing and unknown DAC format',(){
     final p=SignalPath.from(const AudioSnapshot(selectedDevice:'cast:abc',equalizer:{'enabled':true},source:{'sampleRate':96000},output:{'name':'Living room','sampleRate':44100}),android:false);

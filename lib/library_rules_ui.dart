@@ -31,7 +31,7 @@ class _RulesDialogState extends State<_RulesDialog>{
  Widget field(String key,String label,List<(String,String)> options){
    final current=values[key] as String? ?? '';
    return Padding(padding:const EdgeInsets.only(bottom:Sp.s),child:DropdownButtonFormField<String>(
-     key:ValueKey(key+':'+current),
+     key:ValueKey('$key:$current'),
      initialValue:options.any((o)=>o.$1==current)?current:'',
      decoration:InputDecoration(labelText:label),
      isExpanded:true,
@@ -60,7 +60,7 @@ class _RulesDialogState extends State<_RulesDialog>{
        const SizedBox(height:Sp.m),
        Text(tr('Kolejność sortowania'),style:Txt.title),
        for(var i=0;i<rules.length;i++)Row(children:[
-         Text((i+1).toString()+'.'),
+         Text('${i+1}.'),
          const SizedBox(width:Sp.s),
          Expanded(child:DropdownButton<String>(
            isExpanded:true,value:rules[i].field,

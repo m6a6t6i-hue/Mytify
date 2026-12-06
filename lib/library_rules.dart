@@ -18,9 +18,13 @@ class LibraryRules {
     final knownLossy=const {'mp3','aac','opus','ogg','vorbis'}.contains(t.format.toLowerCase());
     final hires=knownLossless && t.bitDepth>=24 && t.sampleRate>48000;
     if(quality=='lossless'&&!knownLossless || quality=='hires'&&!hires ||
-        quality=='lossy'&&!knownLossy || quality=='unknown'&&(knownLossless||knownLossy))return false;
+        quality=='lossy'&&!knownLossy || quality=='unknown'&&(knownLossless||knownLossy)) {
+      return false;
+    }
     if(availability=='available'&&!t.available || availability=='offline'&&!t.offline ||
-        availability=='remote'&&!t.remote || availability=='missing'&&t.available)return false;
+        availability=='remote'&&!t.remote || availability=='missing'&&t.available) {
+      return false;
+    }
     if(liked=='yes'&&!t.liked || liked=='no'&&t.liked)return false;
     if(year=='unknown'&&t.year>0)return false;
     if(year.isNotEmpty&&year!='unknown'&&t.year!=int.tryParse(year))return false;

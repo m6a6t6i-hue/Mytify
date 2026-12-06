@@ -59,18 +59,18 @@ class _TrackLyricsState extends State<_TrackLyrics> {
   final _layerRaw=<String,String>{};
   final _layers=<String,Map<int,String>>{};
   final _visibleLayers=<String>{'translation','romanization'};
-  String _layerKey(String kind)=>_storageKey+'.'+kind;
+  String _layerKey(String kind)=>'$_storageKey.$kind';
   String _layerLabel(String kind)=>tr(kind=='translation'?'Tłumaczenie':'Romanizacja');
   LyricsDocument? _doc;
   bool _loading=true, _follow=true, _saving=false;
   String? _error;
   int _last=-2, _offsetMs=0;
   int get _lyricPosition=>widget.position<0?-1:widget.position-_offsetMs;
-  String get _cacheKey=>_storageKey+'.lrclib';
-  String get _offsetKey=>_storageKey+'.offset';
+  String get _cacheKey=>'$_storageKey.lrclib';
+  String get _offsetKey=>'$_storageKey.offset';
   final _keys=<GlobalKey>[];
   final _scroll=ScrollController();
-  String get _storageKey=>'mytify.lyrics.v1.'+widget.track.id;
+  String get _storageKey=>'mytify.lyrics.v1.${widget.track.id}';
   @override
   void initState(){super.initState();unawaited(_load());}
   Future<void> _load() async {
@@ -167,7 +167,7 @@ class _TrackLyricsState extends State<_TrackLyrics> {
     try{
       setState(()=>_saving=true);
       final doc=LyricsDocument.parse(raw);
-      final title=widget.track.title+(kind==null?'':' - '+kind);
+      final title=widget.track.title+(kind==null?'':' - $kind');
       final ok=await widget.app.repository.exportLyrics(title,lyricExtension(raw,doc),raw);
       if(mounted && ok)ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(content:Text(tr('Tekst zapisany do pliku'))));
     }catch(_){
@@ -236,7 +236,7 @@ class _TrackLyricsState extends State<_TrackLyrics> {
         title:Text(tr('Przesunięcie tekstu')),
         content:Column(mainAxisSize:MainAxisSize.min,children:[
           Text(tr('Dodatnia wartość opóźnia tekst.')),
-          Text((ms/1000).toStringAsFixed(2)+' s',style:Txt.title),
+          Text('${(ms/1000).toStringAsFixed(2)} s',style:Txt.title),
           Slider(min:-10000,max:10000,divisions:400,value:ms.toDouble(),onChanged:(v)=>setLocal(()=>ms=v.round())),
           Row(mainAxisAlignment:MainAxisAlignment.center,children:[
             TextButton(onPressed:()=>setLocal(()=>ms=(ms-100).clamp(-10000,10000).toInt()),child:const Text('−100 ms')),
@@ -285,10 +285,10 @@ class _TrackLyricsState extends State<_TrackLyrics> {
               if(action=='import'){unawaited(_import());}
               if(action=='export'){unawaited(_export());}
               for(final kind in ['translation','romanization']){
-                if(action=='edit-'+kind){unawaited(_editLayer(kind));}
-                if(action=='import-'+kind){unawaited(_editLayer(kind,fromFile:true));}
-                if(action=='export-'+kind){unawaited(_export(kind));}
-                if(action=='toggle-'+kind){
+                if(action=='edit-$kind'){unawaited(_editLayer(kind));}
+                if(action=='import-$kind'){unawaited(_editLayer(kind,fromFile:true));}
+                if(action=='export-$kind'){unawaited(_export(kind));}
+                if(action=='toggle-$kind'){
                   setState((){
                     if(!_visibleLayers.remove(kind))_visibleLayers.add(kind);
                     _last=-2;
@@ -304,11 +304,11 @@ class _TrackLyricsState extends State<_TrackLyrics> {
               if(doc!=null && doc.lines.isNotEmpty)
                 for(final kind in ['translation','romanization']) ...[
                   const PopupMenuDivider(),
-                  PopupMenuItem(value:'edit-'+kind,child:Text(tr('Dodaj / edytuj')+': '+_layerLabel(kind))),
-                  PopupMenuItem(value:'import-'+kind,child:Text(tr('Importuj plik')+': '+_layerLabel(kind))),
+                  PopupMenuItem(value:'edit-$kind',child:Text('${tr('Dodaj / edytuj')}: ${_layerLabel(kind)}')),
+                  PopupMenuItem(value:'import-$kind',child:Text('${tr('Importuj plik')}: ${_layerLabel(kind)}')),
                   if(_layers.containsKey(kind)) ...[
-                    CheckedPopupMenuItem(value:'toggle-'+kind,checked:_visibleLayers.contains(kind),child:Text(_layerLabel(kind))),
-                    PopupMenuItem(value:'export-'+kind,child:Text(tr('Eksportuj tekst')+': '+_layerLabel(kind))),
+                    CheckedPopupMenuItem(value:'toggle-$kind',checked:_visibleLayers.contains(kind),child:Text(_layerLabel(kind))),
+                    PopupMenuItem(value:'export-$kind',child:Text('${tr('Eksportuj tekst')}: ${_layerLabel(kind)}')),
                   ],
                 ],
               if(_source.isEmpty || _source=='lrclib')PopupMenuItem(value:'lookup',child:Text(tr('Szukaj w LRCLIB'))),
