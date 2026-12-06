@@ -561,6 +561,7 @@ class Sidebar extends StatelessWidget {
                   _item(Icons.album_outlined, Icons.album_rounded, tr('Albumy'), const Nav('library', 'albums'), active: _active('library', 'albums') || _active('library', 'all') || _active('album')),
                   _item(Icons.person_outline_rounded, Icons.person_rounded, tr('Artyści'), const Nav('library', 'artists'), active: _active('library', 'artists') || _active('artist')),
                   _item(Icons.music_note_outlined, Icons.music_note_rounded, tr('Utwory'), const Nav('library', 'tracks')),
+                  _item(Icons.folder_outlined, Icons.folder_rounded, tr('Foldery'), const Nav('library','folders')),
                   _item(Icons.favorite_border_rounded, Icons.favorite_rounded, tr('Polubione'), const Nav('liked')),
                   _item(Icons.schedule_rounded, Icons.schedule_rounded, tr('Ostatnio dodane'), const Nav('recent')),
                   if (app.playlistRepo != null)

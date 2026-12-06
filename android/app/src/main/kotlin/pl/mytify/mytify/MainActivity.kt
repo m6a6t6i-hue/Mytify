@@ -654,6 +654,7 @@ class MainActivity : FlutterActivity() {
                             "loadDelta" -> catalog.loadDelta(call.argument<String>("revision"))
                             "artistPhotos" -> catalog.artistPhotos()
                             "sources" -> catalog.sourceList()
+                            "folderLocations" -> catalog.folderLocations(call.arguments as String)
                             "uri" ->
                                 JSONObject.quote(catalog.uri(call.arguments as String).toString())
                             "like" -> {

@@ -1,5 +1,12 @@
 // English UI texts keyed by the Polish source text (generated from tools/en_strings.tsv).
 const enStrings = <String, String>{
+  'Foldery': 'Folders',
+  'Nie udało się odczytać folderów': 'Could not read folders',
+  'Odtwórz folder z podfolderami': 'Play folder and subfolders',
+  'Biblioteka się zmieniła – odśwież folder': 'Library changed – refresh folder',
+  'Nazwa pliku': 'File name',
+  'Częstotliwość próbkowania': 'Sample rate',
+  'Rozmiar pliku': 'File size',
   'Tłumaczenie': 'Translation',
   'Romanizacja': 'Romanization',
   'Wklej tekst w tej samej kolejności wersów lub z identycznymi znacznikami czasu.': 'Paste text in the same line order or with identical timestamps.',

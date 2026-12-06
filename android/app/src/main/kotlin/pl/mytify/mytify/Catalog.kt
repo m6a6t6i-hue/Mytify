@@ -305,6 +305,40 @@ class Catalog(private val context: Context) :
         return null
     }
 
+    /** Existing catalog only: actual hierarchy when document IDs are known paths. */
+    fun folderLocations(source:String):JSONArray{
+        val info=readableDatabase.rawQuery("SELECT uri,kind FROM sources WHERE id=?",arrayOf(source)).use{c->
+            require(c.moveToFirst()){"Nie znaleziono źródła"}
+            c.getString(0) to c.getString(1)
+        }
+        val root=Uri.parse(info.first)
+        val smbRoot=if(info.second=="smb")runCatching{
+            SmbSettings.segments(SmbSettings.parse(sourceSettings(source) ?: error("Brak źródła")).inside())
+        }.getOrNull() else null
+        val treeRoot=if(info.second=="folder" && root.authority=="com.android.externalstorage.documents" && DC.isTreeUri(root))
+            runCatching{DC.getTreeDocumentId(root)}.getOrNull() else null
+        val out=JSONArray()
+        readableDatabase.rawQuery("SELECT track,uri,name,available FROM locations WHERE source=? ORDER BY uri",arrayOf(source)).use{c->
+            while(c.moveToNext()){
+                val uri=Uri.parse(c.getString(1))
+                val folders=when{
+                    smbRoot!=null && uri.scheme=="smb" && uri.authority==source->{
+                        val parts=uri.pathSegments
+                        if(parts.size>smbRoot.size && parts.take(smbRoot.size).zip(smbRoot).all{(x,y)->x.equals(y,true)})
+                            parts.drop(smbRoot.size).dropLast(1) else emptyList()
+                    }
+                    treeRoot!=null && uri.authority==root.authority->{
+                        val id=runCatching{DC.getDocumentId(uri)}.getOrDefault("")
+                        val prefix=if(treeRoot.endsWith(":"))treeRoot else treeRoot.trimEnd('/')+"/"
+                        if(id.startsWith(prefix))id.removePrefix(prefix).split('/').filter{it.isNotEmpty()}.dropLast(1) else emptyList()
+                    }
+                    else->emptyList()
+                }.filter{it.isNotEmpty() && it!="." && it!=".." }
+                out.put(obj("id" to c.getString(0),"folders" to JSONArray(folders),"name" to c.getString(2),"available" to (c.getInt(3)!=0)))
+            }
+        }
+        return out
+    }
     fun uri(id: String): Uri {
         readableDatabase
             .rawQuery(

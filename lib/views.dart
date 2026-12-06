@@ -13,6 +13,8 @@ import 'design.dart';
 import 'downloads_ui.dart';
 import 'ingest.dart';
 import 'library_index.dart';
+import 'folders_ui.dart';
+import 'folder_index.dart';
 import 'links.dart';
 import 'main.dart';
 import 'model.dart';
@@ -738,13 +740,14 @@ class _LibraryPageState extends State<LibraryPage> {
     ('albums', tr('Albumy')),
     ('artists', tr('Artyści')),
     ('tracks', tr('Utwory')),
+    ('folders', tr('Foldery')),
     ('playlists', tr('Playlisty')),
     ('downloaded', tr('Pobrane')),
   ];
 
   static final sorts = {
     'albums': [('added', tr('Ostatnio dodane')), ('title', tr('Tytuł')), ('artist', tr('Artysta')), ('played', tr('Ostatnio słuchane')), ('plays', tr('Najczęściej słuchane'))],
-    'tracks': [('added', tr('Ostatnio dodane')), ('title', tr('Tytuł')), ('artist', tr('Artysta')), ('album', tr('Album')), ('duration', tr('Długość')), ('played', tr('Ostatnio słuchane')), ('plays', tr('Najczęściej słuchane'))],
+    'tracks': [('added', tr('Ostatnio dodane')), ('title', tr('Tytuł')), ('artist', tr('Artysta')), ('album', tr('Album')), ('duration', tr('Długość')), ('filename', tr('Nazwa pliku')), ('track', tr('Numer utworu')), ('format', tr('Format')), ('rate', tr('Częstotliwość próbkowania')), ('size', tr('Rozmiar pliku')), ('played', tr('Ostatnio słuchane')), ('plays', tr('Najczęściej słuchane'))],
     'artists': [('name', tr('Nazwa')), ('albums', tr('Liczba albumów'))],
     'playlists': [('name', tr('Nazwa')), ('size', tr('Liczba utworów'))],
   };
@@ -806,14 +809,20 @@ class _LibraryPageState extends State<LibraryPage> {
           ? index.albumNameKey[a.id]!.compareTo(index.albumNameKey[b.id]!)
           : albumOrder(a, b),
       'duration' => a.durationMs.compareTo(b.durationMs),
+      'filename' => naturalFileCompare(a.fileName,b.fileName),
+      'track' => index.artistAlbumKey[a.id]!.compareTo(index.artistAlbumKey[b.id]!) != 0
+          ? index.artistAlbumKey[a.id]!.compareTo(index.artistAlbumKey[b.id]!) : albumOrder(a,b),
+      'format' => a.format.compareTo(b.format),
+      'rate' => a.sampleRate.compareTo(b.sampleRate),
+      'size' => a.size.compareTo(b.size),
       'played' => (h.lastPlayed[b.id] ?? 0).compareTo(h.lastPlayed[a.id] ?? 0),
       'plays' => h.count(b.id).compareTo(h.count(a.id)),
       _ => b.addedAt.compareTo(a.addedAt),
     };
     if (desc) {
-      list.sort((a, b) => cmp(b, a));
+      list.sort((a,b){final c=cmp(b,a);return c!=0?c:a.id.compareTo(b.id);});
     } else {
-      list.sort(cmp);
+      list.sort((a,b){final c=cmp(a,b);return c!=0?c:a.id.compareTo(b.id);});
     }
     _tracksKey = key;
     return _tracksCache = list;
@@ -851,6 +860,12 @@ class _LibraryPageState extends State<LibraryPage> {
     final desktop = app.desktopMode;
     final f = filter;
     final pad = pagePadding(app);
+    if(f=='folders'){
+      return Column(children:[
+        _header(f,desktop,pad),
+        Expanded(child:FolderBrowser(app:app,query:filterText.text)),
+      ]);
+    }
     final coverSize = desktop ? app.prefs.number('coverSize', 184).clamp(140, 240).toDouble() : 168.0;
     final view = viewFor(f);
     final slivers = <Widget>[];
@@ -982,7 +997,7 @@ class _LibraryPageState extends State<LibraryPage> {
             Padding(
               padding: const EdgeInsets.only(bottom: Sp.m),
               child: Text(
-                switch (f) { 'artists' => tr('Artyści'), 'tracks' => tr('Utwory'), 'playlists' => tr('Playlisty'), 'downloaded' => tr('Pobrane'), _ => tr('Albumy') },
+                switch (f) { 'artists' => tr('Artyści'), 'tracks' => tr('Utwory'), 'folders' => tr('Foldery'), 'playlists' => tr('Playlisty'), 'downloaded' => tr('Pobrane'), _ => tr('Albumy') },
                 style: Txt.display,
               ),
             ),

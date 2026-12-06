@@ -551,6 +551,13 @@ fn handle(app: Arc<App>, mut request: Request) -> Result<()> {
                 Err(e) => send_error(request, 400, e),
             };
         }
+        if path == "/api/folder-locations" && method == Method::Get {
+            let source=parsed.query_pairs().find(|(k,_)|k=="source").map(|(_,v)|v.into_owned()).unwrap_or_default();
+            return match app.catalog.folder_locations(&source){
+                Ok(v)=>send_json(request,200,v),
+                Err(e)=>send_error(request,400,e),
+            };
+        }
         if path == "/api/lyrics/file" && method == Method::Post {
             let result=read_json(&mut request).and_then(|v|lyric_file(&v));
             return match result{

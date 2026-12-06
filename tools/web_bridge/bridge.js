@@ -125,6 +125,7 @@ window.mytifyBridge = {
   async metadata(action,argsJson) {
     const args=JSON.parse(argsJson);
     if(action==='search') return JSON.stringify(await api('/api/metadata/search?album='+encodeURIComponent(args.album)+'&artist='+encodeURIComponent(args.artist)));
+    if(action==='folderLocations') return JSON.stringify(await api('/api/folder-locations?source='+encodeURIComponent(args)));
     if(action==='lyrics') return JSON.stringify(await api('/api/lyrics?id='+encodeURIComponent(args)));
     if(action==='lyricsFile') return JSON.stringify(await api('/api/lyrics/file',{method:'POST',body:args}));
     if(action==='lyricsLookup') return JSON.stringify(await api('/api/lyrics/lookup',{method:'POST',body:args}));

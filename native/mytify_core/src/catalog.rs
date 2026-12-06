@@ -823,6 +823,30 @@ impl Catalog {
         tx.commit()?;
         Ok(())
     }
+    /// Actual folder segments from catalog locations, not artist/album tags.
+    /// No filesystem traversal or source reconnect.
+    pub fn folder_locations(&self,source:&str)->Result<serde_json::Value>{
+        let db=self.db()?;
+        let (root,kind):(String,String)=db.query_row("SELECT path,kind FROM sources WHERE id=?1",[source],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        let mut stmt=db.prepare("SELECT track_id,path,display_name,available FROM locations WHERE source_id=?1 ORDER BY path_key")?;
+        let rows=stmt.query_map([source],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,bool>(3)?)))?;
+        let mut out=Vec::new();
+        for row in rows{
+            let (id,path,name,available)=row?;
+            let mut folders=Vec::new();
+            if !matches!(kind.as_str(),"files"|"subsonic"|"webdav"){
+                if let Ok(rel)=Path::new(&path).strip_prefix(Path::new(&root)){
+                    if let Some(parent)=rel.parent(){
+                        folders=parent.components().filter_map(|c|match c{
+                            std::path::Component::Normal(s)=>Some(s.to_string_lossy().into_owned()),_=>None,
+                        }).collect();
+                    }
+                }
+            }
+            out.push(serde_json::json!({"id":id,"folders":folders,"name":name,"available":available}));
+        }
+        Ok(serde_json::Value::Array(out))
+    }
     pub fn audio_path(&self, id: &str) -> Result<PathBuf> {
         // Local copies first, network shares last; available locations before stale ones.
         let paths: Vec<(String, String, String)> = {

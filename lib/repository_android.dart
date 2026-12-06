@@ -159,6 +159,9 @@ class AndroidLibraryRepository extends LibraryRepository
   }
 
   @override
+  Future<List<Map<String,dynamic>>> folderLocations(String sourceId) async =>
+      [for(final v in (await _call('folderLocations',sourceId)) as List) Map<String,dynamic>.from(v as Map)];
+  @override
   Future<String?> pickLyrics() async => (await _call('pickLyrics')) as String?;
   @override
   Future<bool> exportLyrics(String title,String extension,String text) async =>
