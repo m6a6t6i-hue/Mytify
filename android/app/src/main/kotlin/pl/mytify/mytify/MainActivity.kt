@@ -406,6 +406,9 @@ class MainActivity : FlutterActivity() {
                                         order = args.optString("order"),
                                         limit = args.optInt("limit", 40),
                                         offset = args.optInt("offset", 0),
+                                        language = args.optString("language"),
+                                        codec = args.optString("codec"),
+                                        bitrateMin = args.optString("bitrateMin").toIntOrNull() ?: 0,
                                     ).map { it.json() }
                                 )
                             "click" -> obj("url" to Radio.click(args.optString("id")))

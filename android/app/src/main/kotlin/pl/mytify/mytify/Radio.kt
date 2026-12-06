@@ -133,11 +133,14 @@ object Radio {
         throw java.io.IOException(Lang.t("Katalog stacji radiowych nie odpowiada. Sprawdź internet") + ": ${last.message}")
     }
 
-    fun search(name: String? = null, tag: String? = null, country: String? = null, order: String? = null, limit: Int = 40, offset: Int = 0): List<Station> {
+    fun search(name: String? = null, tag: String? = null, country: String? = null, order: String? = null, limit: Int = 40, offset: Int = 0, language: String? = null, codec: String? = null, bitrateMin: Int = 0): List<Station> {
         val u = "https://x/json/stations/search".toHttpUrlOrNull()!!.newBuilder()
         name?.trim()?.takeIf { it.isNotEmpty() }?.let { u.addQueryParameter("name", it.take(100)) }
         tag?.trim()?.takeIf { it.isNotEmpty() }?.let { u.addQueryParameter("tag", it.take(100)) }
         country?.takeIf { it.length == 2 && it.all { c -> c.isLetter() } }?.let { u.addQueryParameter("countrycode", it.uppercase()) }
+        language?.trim()?.takeIf { it.isNotEmpty() }?.let { u.addQueryParameter("language", it.take(100)) }
+        if (codec == "FLAC") u.addQueryParameter("codec", codec)
+        if (bitrateMin in setOf(128,192,256,320)) u.addQueryParameter("bitrateMin",bitrateMin.toString())
         if (order == "name") u.addQueryParameter("order", "name")
         else u.addQueryParameter("order", "clickcount").addQueryParameter("reverse", "true")
         u.addQueryParameter("hidebroken", "true")

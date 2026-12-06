@@ -165,13 +165,19 @@ impl Directory {
     /// name, tag, country (two letters), order (popular|name), limit, offset.
     pub fn search(&self, q: &HashMap<String, String>) -> Result<Vec<Station>> {
         let mut query = url::form_urlencoded::Serializer::new(String::new());
-        for key in ["name", "tag"] {
+        for key in ["name", "tag", "language"] {
             if let Some(v) = q.get(key).map(|s| s.trim()).filter(|s| !s.is_empty()) {
                 query.append_pair(key, &v.chars().take(100).collect::<String>());
             }
         }
         if let Some(c) = q.get("country").filter(|c| c.len() == 2 && c.bytes().all(|b| b.is_ascii_alphabetic())) {
             query.append_pair("countrycode", &c.to_uppercase());
+        }
+        if let Some(codec)=q.get("codec").filter(|c| c.as_str()=="FLAC"){
+            query.append_pair("codec",codec);
+        }
+        if let Some(rate)=q.get("bitrateMin").and_then(|v|v.parse::<u32>().ok()).filter(|v|matches!(v,128|192|256|320)){
+            query.append_pair("bitrateMin",&rate.to_string());
         }
         if q.get("order").map(String::as_str) == Some("name") {
             query.append_pair("order", "name");

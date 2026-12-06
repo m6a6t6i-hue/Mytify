@@ -13,11 +13,20 @@ import 'package:mytify/model.dart';
 import 'package:mytify/shell_desktop.dart';
 import 'package:mytify/player_ui.dart';
 import 'package:mytify/radio.dart';
+import 'package:mytify/radio_filters.dart';
 import 'package:mytify/repository_android.dart';
 import 'package:mytify/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  test('radio filters are independent and combine on server',(){
+    expect(radioDirectoryQuery(),{'limit':'30'});
+    expect(radioDirectoryQuery(country:'GB',language:'polish',quality:'320',tag:'jazz',name:'FM'),{
+      'country':'GB','language':'polish','bitrateMin':'320','tag':'jazz','name':'FM','limit':'30',
+    });
+    expect(radioDirectoryQuery(quality:'FLAC'),{'codec':'FLAC','limit':'30'});
+    expect(radioDirectoryQuery(country:'invalid',language:'invalid',quality:'invalid'),{'limit':'30'});
+  });
   testWidgets('level meters light up at once and fall back to rest', (tester) async {
     Widget meters(List<double> p) => MaterialApp(home: Scaffold(body: SizedBox(width: 480, child: LevelMeters(peaks: p))));
     double lit() => ((tester.widget<CustomPaint>(find.descendant(of: find.byType(LevelMeters), matching: find.byType(CustomPaint))).painter as dynamic).levels as List<double>).first;

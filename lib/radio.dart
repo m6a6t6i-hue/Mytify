@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'design.dart';
 import 'logo_art.dart';
 import 'l10n.dart';
+import 'radio_filters.dart';
 import 'main.dart';
 import 'model.dart';
 import 'player_ui.dart';
@@ -438,11 +439,45 @@ class _RadioPageState extends State<RadioPage> {
   bool searching = false;
   int _serial = 0;
 
-  String get country => lang == 'pl' ? 'PL' : '';
+  String country = '';
+  String language = '';
+  String quality = '';
+  String? _searchedName;
+  int _popularSerial=0;
+
+  bool get filtered => country.isNotEmpty || language.isNotEmpty || quality.isNotEmpty;
+
+  void _updateFilters({String? nextCountry,String? nextLanguage,String? nextQuality}){
+    setState((){
+      country=nextCountry??country;
+      language=nextLanguage??language;
+      quality=nextQuality??quality;
+      popular=null;
+      popularError=null;
+    });
+    app.prefs.set('radio.country',country);
+    app.prefs.set('radio.language',language);
+    app.prefs.set('radio.quality',quality);
+    if(searched!=null){
+      unawaited(_search(name:_searchedName,tag:genre));
+    }
+    unawaited(_loadPopular());
+  }
+
+  Future<void> _pickCountry() async{
+    final selected=await showDialog<String>(context:context,builder:(_)=>RadioCountryPicker(selected:country));
+    if(mounted&&selected!=null&&selected!=country)_updateFilters(nextCountry:selected);
+  }
 
   @override
   void initState() {
     super.initState();
+    final c=app.prefs.get<String>('radio.country','');
+    final l=app.prefs.get<String>('radio.language','');
+    final q=app.prefs.get<String>('radio.quality','');
+    country=radioCountries.containsKey(c)?c:'';
+    language=radioLanguages.containsKey(l)?l:'';
+    quality=radioQualities.containsKey(q)?q:'';
     unawaited(_loadPopular());
   }
 
@@ -453,13 +488,14 @@ class _RadioPageState extends State<RadioPage> {
   }
 
   Future<void> _loadPopular() async {
+    final serial=++_popularSerial;
     final repo = app.radio;
     if (repo == null) return;
     try {
-      final list = await repo.radioSearch({if (country.isNotEmpty) 'country': country, 'limit': '30'});
-      if (mounted) setState(() => popular = list);
+      final list = await repo.radioSearch(radioDirectoryQuery(country:country,language:language,quality:quality));
+      if (mounted && serial==_popularSerial) setState(() => popular = list);
     } catch (e) {
-      if (mounted) setState(() => popularError = trMessage('$e'));
+      if (mounted && serial==_popularSerial) setState(() => popularError = trMessage('$e'));
     }
   }
 
@@ -471,13 +507,10 @@ class _RadioPageState extends State<RadioPage> {
       searching = true;
       error = null;
       searched = name ?? tag;
+      _searchedName=name;
     });
     try {
-      final list = await repo.radioSearch({
-        if (name != null && name.isNotEmpty) 'name': name,
-        'tag': ?tag,
-        'limit': '60',
-      });
+      final list = await repo.radioSearch(radioDirectoryQuery(country:country,language:language,quality:quality,name:name,tag:tag,limit:60));
       if (!mounted || serial != _serial) return;
       setState(() {
         results = list;
@@ -499,6 +532,7 @@ class _RadioPageState extends State<RadioPage> {
     setState(() {
       genre = null;
       searched = null;
+      _searchedName=null;
       results = null;
       error = null;
       searching = false;
@@ -577,8 +611,7 @@ class _RadioPageState extends State<RadioPage> {
                 ),
                 onSubmitted: (v) {
                   if (v.trim().isEmpty) return _clear();
-                  setState(() => genre = null);
-                  unawaited(_search(name: v.trim()));
+                  unawaited(_search(name: v.trim(),tag:genre));
                 },
               ),
             ),
@@ -586,6 +619,26 @@ class _RadioPageState extends State<RadioPage> {
             IconAction(Icons.add_link_rounded, tr('Dodaj stację z adresu'), () => unawaited(app.addStation()), color: secondaryText),
           ],
         ),
+      ),
+      Padding(
+        padding:pad.copyWith(top:Sp.m),
+        child:Wrap(spacing:Sp.s,runSpacing:Sp.xs,crossAxisAlignment:WrapCrossAlignment.center,children:[
+          ActionChip(avatar:const Icon(Icons.public_rounded,size:17),label:Text(radioCountryName(country)),onPressed:()=>unawaited(_pickCountry())),
+          PopupMenuButton<String>(
+            onSelected:(v)=>_updateFilters(nextLanguage:v),
+            itemBuilder:(_)=>[
+              PopupMenuItem(value:'',child:Text(tr('Dowolny język'))),
+              for(final entry in radioLanguages.entries) PopupMenuItem(value:entry.key,child:Text(tr(entry.value))),
+            ],
+            child:Chip(avatar:const Icon(Icons.translate_rounded,size:16),label:Text(tr(radioLanguages[language]??'Dowolny język'))),
+          ),
+          PopupMenuButton<String>(
+            onSelected:(v)=>_updateFilters(nextQuality:v),
+            itemBuilder:(_)=>[for(final entry in radioQualities.entries)PopupMenuItem(value:entry.key,child:Text(tr(entry.value)))],
+            child:Chip(avatar:const Icon(Icons.graphic_eq_rounded,size:16),label:Text(tr(radioQualities[quality]??'Dowolna jakość'))),
+          ),
+          if(filtered) IconAction(Icons.close_rounded,tr('Wyczyść filtry'),()=>_updateFilters(nextCountry:'',nextLanguage:'',nextQuality:''),size:18),
+        ]),
       ),
       SizedBox(
         height: 52,
@@ -600,10 +653,10 @@ class _RadioPageState extends State<RadioPage> {
                   label: Text(tr(label)),
                   selected: genre == tag,
                   onSelected: (on) {
-                    if (!on) return _clear();
-                    query.clear();
-                    setState(() => genre = tag);
-                    unawaited(_search(tag: tag));
+                    final name=query.text.trim();
+                    setState(() => genre = on?tag:null);
+                    if(!on&&name.isEmpty){_clear();return;}
+                    unawaited(_search(name:name.isEmpty?null:name,tag:genre));
                   },
                 ),
               ),
@@ -645,11 +698,13 @@ class _RadioPageState extends State<RadioPage> {
               onTap: () => app.findInLibrary(h['title'] as String? ?? ''),
             ),
         ],
-        _header(country == 'PL' ? tr('Popularne w Polsce') : tr('Popularne stacje')),
+        _header(country.isEmpty ? tr('Popularne stacje') : tr('Popularne stacje · {0}', [radioCountryName(country)])),
         if (popular == null && popularError == null)
           const Padding(padding: EdgeInsets.all(Sp.xl), child: Center(child: CircularProgressIndicator()))
         else if (popularError != null)
           Padding(padding: pad, child: Text(popularError!, style: TextStyle(color: dangerText)))
+        else if(popular!.isEmpty)
+          Padding(padding:pad,child:Text(tr('Brak stacji.'),style:Txt.sub))
         else
           for (final s in popular!) _row(s, popular!),
         Padding(
