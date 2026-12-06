@@ -65,10 +65,29 @@ class _IngestViewState extends State<IngestView> {
             sub: !s.appSource && (s.archiveSide || s.selectedSession?['archiveSide'] == true) ? tr('Kopie archiwalne są zachowywane.') : null),
           const SizedBox(height: Sp.m),
         ],
+        _check(tr('Automatycznie pobieraj teksty utworów'), s.autoLyrics,
+          !s.busy && !s.running ? (v) => unawaited(_setAutoLyrics(v)) : null),
         if (s.tab == IngestState.tabCd) ..._cd() else ..._analog(fromApp: s.appSource),
+        if (!s.running && ((s.status['lyricsSaved'] as num? ?? 0)+(s.status['lyricsMissing'] as num? ?? 0)+(s.status['lyricsSkipped'] as num? ?? 0))>0)
+          Padding(padding:const EdgeInsets.only(top:Sp.m),child:Text(tr('Teksty: zapisano {0}, brak {1}, pominięto {2}',[
+            s.status['lyricsSaved']??0,s.status['lyricsMissing']??0,s.status['lyricsSkipped']??0,
+          ]),style:Txt.meta)),
       ],
     ),
   );
+
+  Future<void> _setAutoLyrics(bool enabled) async {
+    if(!enabled){s.setAutoLyrics(false);return;}
+    final agreed=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:Text(tr('Automatycznie pobieraj teksty utworów')),
+      content:Text(tr('Przy imporcie tytuł, wykonawca, album i długość każdego utworu zostaną wysłane do LRCLIB. Teksty LRC lub TXT będą zapisane obok muzyki. Pliki audio nie są wysyłane.')),
+      actions:[
+        TextButton(onPressed:()=>Navigator.pop(ctx,false),child:Text(tr('Anuluj'))),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:Text(tr('Włącz'))),
+      ],
+    ));
+    if(mounted && agreed==true && !s.running && !s.busy)s.setAutoLyrics(true);
+  }
 
   /// Tabs as shown: app, CD, vinyl and tape.
   static const _order = [IngestState.tabApp, IngestState.tabCd, IngestState.tabVinyl];

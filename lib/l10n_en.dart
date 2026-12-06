@@ -1,5 +1,9 @@
 // English UI texts keyed by the Polish source text (generated from tools/en_strings.tsv).
 const enStrings = <String, String>{
+  'Automatycznie pobieraj teksty utworów': 'Automatically download lyrics',
+  'Przy imporcie tytuł, wykonawca, album i długość każdego utworu zostaną wysłane do LRCLIB. Teksty LRC lub TXT będą zapisane obok muzyki. Pliki audio nie są wysyłane.': 'During import, track title, artist, album and duration are sent to LRCLIB. LRC or TXT lyrics are saved next to the music. Audio files are not uploaded.',
+  'Teksty: zapisano {0}, brak {1}, pominięto {2}': 'Lyrics: saved {0}, missing {1}, skipped {2}',
+  'Nie pobrano wszystkich tekstów. Muzyka została zapisana.': 'Some lyrics could not be downloaded. Music has been saved.',
   'Wklej tekst, LRC lub TTML': 'Paste lyrics, LRC or TTML',
   'Szukaj w LRCLIB': 'Find on LRCLIB',
   'Do LRCLIB zostanie wysłany tytuł, wykonawca, album i długość utworu. Plik audio pozostaje na urządzeniu.': 'The title, artist, album and track duration are sent to LRCLIB. The audio file stays on your device.',

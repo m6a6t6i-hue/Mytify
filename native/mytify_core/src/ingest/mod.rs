@@ -39,6 +39,9 @@ pub struct Status {
     pub done: u64,
     pub total: u64,
     pub files: Vec<String>,
+    pub lyrics_saved: u64,
+    pub lyrics_missing: u64,
+    pub lyrics_skipped: u64,
     pub warnings: Vec<String>,
     pub error: Option<String>,
     /// What the job is doing now, for people ("Sprawdzanie płyty w AccurateRip").
@@ -607,6 +610,7 @@ impl Ingest {
             s.step = if restore.active() { "Obróbka kopii i zapis".into() } else { "Zapis utworów".into() };
         }
         let mut made: Vec<(PathBuf, Option<PathBuf>, loudness::Loudness)> = Vec::new();
+        let mut lyric_durations=Vec::new();
         let mut clicks = 0;
         let all = (bounds[bounds.len() - 1] - bounds[0]).max(1) as f64;
         for (i, b) in bounds.windows(2).enumerate() {
@@ -628,6 +632,7 @@ impl Ingest {
                 &self.signals.stop,
             )?;
             clicks += e.clicks;
+            lyric_durations.push(e.frames.saturating_mul(1000)/u64::from(rate));
             // Do not expose a playable extension until final tags are verified.
             made.push((out.clone(), mp3_out, e.loudness));
             let mut s = self.state.lock().unwrap();
@@ -644,7 +649,7 @@ impl Ingest {
             .enumerate()
             .map(|(i, _)| TagInfo::from_request(v, &titles[i], artists.get(i).map(String::as_str), (i + first) as u32, total))
             .collect();
-        self.finish_tracks(&made, tags, cover.as_deref(), ENCODING)?;
+        self.finish_tracks(&made, tags.clone(), cover.as_deref(), ENCODING)?;
         // Never discard the original after a cancelled or incomplete conversion.
         if !self.signals.stop.load(Ordering::Acquire) && !made.is_empty() && made.len() == titles.len() {
             let meta_path = dir.join("session.json");
@@ -661,6 +666,7 @@ impl Ingest {
                 }
             }
         }
+        self.import_lyrics(v,&made,&tags,&lyric_durations);
         Ok(())
     }
     /// Folder for a new album: `Artist\Album (year)` in the music folder the user chose,
@@ -874,6 +880,50 @@ impl Ingest {
         self.phase(1.0, 0.0);
         Ok(())
     }
+    /// Optional enrichment after audio and library are fully saved.
+    /// No lookup or sidecar error may fail the audio import.
+    fn import_lyrics(&self,request:&Value,made:&[(PathBuf,Option<PathBuf>,loudness::Loudness)],tags:&[TagInfo],durations:&[u64]){
+        if request["autoLyrics"]!=true || self.signals.stop.load(Ordering::Acquire){return;}
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(60);
+        let Ok(client)=crate::lyrics_lookup::client(std::time::Duration::from_secs(6)) else{return;};
+        let mut saved=0u64;let mut missing=0u64;let mut skipped=0u64;
+        let mut failed=false;
+        for (i,(((primary,mp3,_),tag),&ms)) in made.iter().zip(tags).zip(durations).enumerate(){
+            if self.signals.stop.load(Ordering::Acquire)||std::time::Instant::now()>=deadline||failed{
+                skipped+=(made.len()-i) as u64;break;
+            }
+            self.step(&format!("Teksty utworów: {} / {}",i+1,made.len()));
+            let targets=std::iter::once(primary).chain(mp3.iter())
+                .filter(|p| !has_lyric_sidecar(p)).collect::<Vec<_>>();
+            if targets.is_empty() || tag.track==0 || tag.title.trim().is_empty() || tag.artist.trim().is_empty() || !(1000..=86400000).contains(&ms){
+                skipped+=1;continue;
+            }
+            let query=json!({"title":tag.title,"artist":tag.artist,"album":tag.album,"durationMs":ms});
+            match crate::lyrics_lookup::lookup(&client,&query){
+                Ok(result)=>{
+                    if self.signals.stop.load(Ordering::Acquire){skipped+=(made.len()-i) as u64;break;}
+                    if let Some(text)=result["text"].as_str(){
+                        let ext=if result["synchronized"]==true{"lrc"}else{"txt"};
+                        let mut written=false;
+                        for p in targets{
+                            match save_lyric_sidecar(p,ext,text){
+                                Ok(true)=>written=true,
+                                Ok(false)=>{},
+                                Err(_)=>failed=true,
+                            }
+                        }
+                        if written{saved+=1;}else{skipped+=1;}
+                    }else{missing+=1;}
+                }
+                // Includes 429 / Retry-After: stop this entire batch, no retries.
+                Err(_)=>{failed=true;skipped+=1;}
+            }
+            if !failed && i+1<made.len(){std::thread::sleep(std::time::Duration::from_millis(750));}
+        }
+        let mut state=self.state.lock().unwrap();
+        state.lyrics_saved=saved;state.lyrics_missing=missing;state.lyrics_skipped=skipped;
+        if failed{state.warnings.push("Nie pobrano wszystkich tekstów. Muzyka została zapisana.".into());}
+    }
     /// Reads `count` stereo samples starting at sample `from` (may be negative or past
     /// the lead-out after offset correction; those parts are silence).
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -1038,6 +1088,7 @@ impl Ingest {
         let mut disc_crc = verify::Crc32::default();
         let mut made: Vec<(PathBuf, Option<PathBuf>, loudness::Loudness)> = Vec::new();
         let mut tags = Vec::new();
+        let mut lyric_durations=Vec::new();
         let mut verdicts = Vec::new();
 
         // Hidden track before track 1 (HTOA): kept only when it is not silence.
@@ -1061,7 +1112,8 @@ impl Ingest {
                 let mp3_out = format.copy_mp3.then(|| dest.join("MP3").join(format!("{name}.mp3")));
                 let mp3_pending = mp3_out.as_ref().map(|p| pending_audio(p));
                 let e = encode::encode(&temp, 0, samples, &format.outputs(&partial, mp3_pending.as_deref(), Default::default(), None), &self.signals.stop)?;
-                made.push((out.clone(), mp3_out, e.loudness));
+                lyric_durations.push(e.frames.saturating_mul(1000)/44100);
+            made.push((out.clone(), mp3_out, e.loudness));
                 tags.push(TagInfo::from_request(v, "Ukryty utwór", None, 0, n as u32));
                 self.state.lock().unwrap().files.push(out.to_string_lossy().into_owned());
                 log.push(format!("Ukryty utwór przed ścieżką 1: {}, zapisany jako 00.", clock(samples / 44100)));
@@ -1122,6 +1174,7 @@ impl Ingest {
             let mp3_pending = mp3_out.as_ref().map(|p| pending_audio(p));
             let e = encode::encode(&temp, 0, samples, &format.outputs(&partial, mp3_pending.as_deref(), Default::default(), None), &self.signals.stop)?;
             std::fs::remove_file(&temp)?;
+            lyric_durations.push(e.frames.saturating_mul(1000)/44100);
             made.push((out.clone(), mp3_out, e.loudness));
             tags.push(TagInfo::from_request(v, &titles[i], artists.get(i).map(String::as_str), track.number as u32, n as u32));
             self.state.lock().unwrap().files.push(out.to_string_lossy().into_owned());
@@ -1138,7 +1191,7 @@ impl Ingest {
         }
         self.state.lock().unwrap().track = 0;
         self.step("Opis utworów i ReplayGain");
-        self.finish_tracks(&made, tags, cover.as_deref(), READING)?;
+        self.finish_tracks(&made, tags.clone(), cover.as_deref(), READING)?;
 
         let complete = whole && verdicts.len() == n;
         let disc = complete.then(|| disc_crc.finish());
@@ -1150,6 +1203,7 @@ impl Ingest {
             }));
         }
         self.write_cue_and_log(&dest, v, &toc, &titles, &artists, drive_name, offset, source, &verdicts, &made, &db, disc, ctdb_disc, &log)?;
+        self.import_lyrics(v,&made,&tags,&lyric_durations);
         if v["eject"].as_bool().unwrap_or(false) && !self.signals.stop.load(Ordering::Acquire) {
             let _ = reader.eject();
         }
@@ -1608,6 +1662,31 @@ fn free_path(path: PathBuf) -> PathBuf {
     let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
     let s = free_stem(&stem, |s| vec![dir.join(format!("{s}{ext}"))]);
     dir.join(format!("{s}{ext}"))
+}
+
+fn has_lyric_sidecar(audio:&Path)->bool{
+    ["lrc","txt","ttml"].iter().any(|ext|
+        std::fs::symlink_metadata(audio.with_extension(ext)).map(|_|true)
+          .unwrap_or_else(|e|e.kind()!=std::io::ErrorKind::NotFound))
+}
+
+/// Create-new avoids overwriting existing files, including on NAS shares.
+fn save_lyric_sidecar(audio:&Path,ext:&str,text:&str)->Result<bool>{
+    use std::io::Write;
+    if !matches!(ext,"lrc"|"txt") || text.trim().is_empty() || text.len()>262144 || text.contains('\0') || has_lyric_sidecar(audio){return Ok(false);}
+    let path=audio.with_extension(ext);
+    let mut file=match std::fs::OpenOptions::new().write(true).create_new(true).open(&path){
+        Ok(f)=>f,
+        Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>return Ok(false),
+        Err(e)=>return Err(e.into()),
+    };
+    let written=file.write_all(text.as_bytes()).and_then(|_|file.sync_all());
+    drop(file);
+    if let Err(e)=written{
+        let _=std::fs::remove_file(&path);
+        return Err(e.into());
+    }
+    Ok(true)
 }
 
 /// Writes a file only when there is none: the user's files are never replaced.
@@ -2226,6 +2305,21 @@ mod tests {
         w.finish().unwrap();
         drop(w);
         assert_eq!(silences(&p).unwrap(), [8000]);
+    }
+
+    #[test]
+    fn lyric_sidecars_preserve_existing_files(){
+        let d=tempfile::tempdir().unwrap();
+        let audio=d.path().join("01 - Song.flac");
+        std::fs::write(&audio,b"audio").unwrap();
+        assert!(save_lyric_sidecar(&audio,"lrc","[00:01.00]Test").unwrap());
+        assert!(!save_lyric_sidecar(&audio,"lrc","replacement").unwrap());
+        assert!(!save_lyric_sidecar(&audio,"txt","replacement").unwrap());
+        assert_eq!(std::fs::read_to_string(audio.with_extension("lrc")).unwrap(),"[00:01.00]Test");
+        assert_eq!(std::fs::read(&audio).unwrap(),b"audio");
+        let copy=d.path().join("02 - Song.mp3");
+        std::fs::write(copy.with_extension("ttml"),"<tt/>").unwrap();
+        assert!(!save_lyric_sidecar(&copy,"lrc","text").unwrap());
     }
 
     #[test]

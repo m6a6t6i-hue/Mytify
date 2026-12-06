@@ -288,10 +288,16 @@ class IngestState extends ChangeNotifier {
     prefs.set('ingest.bitrate.$source', value);
     _changed();
   }
+  bool get autoLyrics => prefs.get<bool>('ingest.autoLyrics',false);
+  void setAutoLyrics(bool value) {
+    prefs.set('ingest.autoLyrics',value);
+    _changed();
+  }
   String formatLabel(int source) => formatFor(source).toUpperCase().replaceAll('+', ' + ');
   Map<String, dynamic> outputOptions(int source) => {
     'format': formatFor(source),
     'mp3Kbps': bitrateFor(source),
+    'autoLyrics': autoLyrics,
   };
 
   bool eject = false, serial = false;

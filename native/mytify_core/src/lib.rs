@@ -8,6 +8,7 @@ pub mod subsonic;
 pub mod playlist_sync;
 pub mod downloads;
 pub mod server;
+mod lyrics_lookup;
 
 pub mod metadata;
 
