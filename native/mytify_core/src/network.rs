@@ -96,7 +96,7 @@ pub fn sender_identity(root: &Path) -> String {
     let _ = std::fs::write(path, &s);
     s
 }
-fn lan(ip: IpAddr) -> bool {
+pub(crate) fn lan(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v) => v.is_private() || v.is_link_local(),
         _ => false,

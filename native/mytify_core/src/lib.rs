@@ -18,6 +18,7 @@ pub mod airplay;
 pub mod artist_photos;
 pub mod settings;
 pub mod network;
+pub mod cast;
 pub mod radio;
 pub mod shop;
 pub mod spotify;
