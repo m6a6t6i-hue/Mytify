@@ -1,0 +1,62 @@
+name: Recover tested Windows installer
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/recover-windows-024.yml']
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: mytify-windows-publish
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ea5cc8bf3440339015e69d341e84a504dda5378e
+      - name: Verify tested source and artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/$GITHUB_REPOSITORY/actions/runs/47698086309 --jq '.head_sha' | grep -Fx 'ea5cc8bf3440339015e69d341e84a504dda5378e'
+          gh api repos/$GITHUB_REPOSITORY/actions/runs/47698086309/jobs --jq '.jobs[] | select(.name=="windows") | .conclusion' | grep -Fx success
+      - uses: actions/download-artifact@v4
+        with:
+          name: Mytify-Windows
+          path: binary
+          run-id: 47698086309
+          github-token: ${{ github.token }}
+      - name: Package exact verified binaries
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq nsis >/dev/null
+          mapfile -t exes < <(find binary -type f -name mytify.exe)
+          mapfile -t dlls < <(find binary -type f -name mytify_airplay.dll)
+          test "${#exes[@]}" -eq 1 && test "${#dlls[@]}" -eq 1
+          mkdir -p publish-out
+          cp "${exes[0]}" publish-out/mytify.exe
+          cp "${dlls[0]}" publish-out/mytify_airplay.dll
+          test -s publish-out/mytify.exe && test -s publish-out/mytify_airplay.dll
+          makensis -V2 -DEXE="$PWD/publish-out/mytify.exe" -DAIRPLAY="$PWD/publish-out/mytify_airplay.dll" -DOUT="$PWD/publish-out/Mytify-0.30.24-Setup.exe" -DICON="$PWD/assets/mytify.ico" -DVERSION=0.30.24 tools/installer.nsi
+          jq -n --arg version '0.30.24+82' --arg commit 'ea5cc8bf3440339015e69d341e84a504dda5378e' '{version:$version,commit:$commit}' > publish-out/build-info.json
+      - name: Publish installer and update channel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG=build-windows-0.30.24-ea5cc8bf3440339015e69d341e84a504dda5378e
+          FILE=Mytify-0.30.24-Setup.exe
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --target 'ea5cc8bf3440339015e69d341e84a504dda5378e' --latest=false -t "Mytify 0.30.24 Windows" -n "Installer of the tested Windows executable, including AirPlay." "publish-out/$FILE"
+          elif ! gh release view "$TAG" --json assets --jq '.assets[].name' | grep -Fxq "$FILE"; then
+            gh release upload "$TAG" "publish-out/$FILE"
+          fi
+          cd publish-out
+          git init -q
+          git checkout -q -b builds-windows
+          git add -A
+          git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -qm "build ea5cc8bf3440339015e69d341e84a504dda5378e"
+          git push -f "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" HEAD:builds-windows

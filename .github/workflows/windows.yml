@@ -157,8 +157,11 @@ jobs:
           FULL=$(sed -nE 's/^version: *([^ ]+).*/\1/p' pubspec.yaml)
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           mkdir -p publish-out
-          cp binary/native/mytify_core/target/release/mytify.exe publish-out/
-          cp binary/native/network/build-win/Release/mytify_airplay.dll publish-out/
+          mapfile -t exes < <(find binary -type f -name mytify.exe)
+          mapfile -t dlls < <(find binary -type f -name mytify_airplay.dll)
+          test "${#exes[@]}" -eq 1 && test "${#dlls[@]}" -eq 1
+          cp "${exes[0]}" publish-out/mytify.exe
+          cp "${dlls[0]}" publish-out/mytify_airplay.dll
           test -s publish-out/mytify.exe && test -s publish-out/mytify_airplay.dll
           makensis -V2 -DEXE="$PWD/publish-out/mytify.exe" -DAIRPLAY="$PWD/publish-out/mytify_airplay.dll" -DOUT="$PWD/publish-out/Mytify-$VERSION-Setup.exe" -DICON="$PWD/assets/mytify.ico" -DVERSION="$VERSION" tools/installer.nsi
           jq -n --arg version "$FULL" --arg commit "$GITHUB_SHA" '{version:$version,commit:$commit}' > publish-out/build-info.json
