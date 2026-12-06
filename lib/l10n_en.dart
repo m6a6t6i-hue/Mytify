@@ -1,5 +1,14 @@
 // English UI texts keyed by the Polish source text (generated from tools/en_strings.tsv).
 const enStrings = <String, String>{
+  'Tłumaczenie': 'Translation',
+  'Romanizacja': 'Romanization',
+  'Wklej tekst w tej samej kolejności wersów lub z identycznymi znacznikami czasu.': 'Paste text in the same line order or with identical timestamps.',
+  'Nie udało się dopasować lub zapisać dodatkowego tekstu': 'Could not align or save the additional text',
+  'Tekst zapisany do pliku': 'Lyrics saved to file',
+  'Importuj plik tekstu': 'Import lyrics file',
+  'Eksportuj tekst': 'Export lyrics',
+  'Dodaj / edytuj': 'Add / edit',
+  'Importuj plik': 'Import file',
   'Automatycznie pobieraj teksty utworów': 'Automatically download lyrics',
   'Przy imporcie tytuł, wykonawca, album i długość każdego utworu zostaną wysłane do LRCLIB. Teksty LRC lub TXT będą zapisane obok muzyki. Pliki audio nie są wysyłane.': 'During import, track title, artist, album and duration are sent to LRCLIB. LRC or TXT lyrics are saved next to the music. Audio files are not uploaded.',
   'Teksty: zapisano {0}, brak {1}, pominięto {2}': 'Lyrics: saved {0}, missing {1}, skipped {2}',

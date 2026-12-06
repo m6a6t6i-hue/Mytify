@@ -191,6 +191,11 @@ class WebLibraryRepository extends LibraryRepository
     (await _metadata(action.toJS, jsonEncode(args).toJS).toDart).toDart,
   );
   @override
+  Future<String?> pickLyrics() async => (await _meta('lyricsFile',{'action':'open'})) as String?;
+  @override
+  Future<bool> exportLyrics(String title,String extension,String text) async =>
+      await _meta('lyricsFile',{'action':'save','title':title,'extension':extension,'text':text})==true;
+  @override
   Future<Map<String,dynamic>?> localLyrics(String id) async {
     final value=await _meta('lyrics',id);
     return value is Map?Map<String,dynamic>.from(value):null;

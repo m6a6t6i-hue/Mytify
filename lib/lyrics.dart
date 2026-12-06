@@ -203,3 +203,40 @@ class LyricsDocument {
     return low - 1;
   }
 }
+
+
+/// A supplied translation/transliteration is a separate document. Never
+/// translate or invent word timings. Ambiguous timestamp matches stay blank.
+Map<int,String> alignLyricLayer(LyricsDocument original,LyricsDocument layer){
+  final result=<int,String>{};
+  if(original.synchronized && layer.synchronized){
+    final byTime=<int,List<String>>{};
+    final originalCount=<int,int>{};
+    for(final l in original.lines){
+      final ms=l.ms!;
+      originalCount[ms]=(originalCount[ms]??0)+1;
+    }
+    for(final l in layer.lines){
+      if(l.text.isNotEmpty)byTime.putIfAbsent(l.ms!,()=>[]).add(l.text);
+    }
+    for(final (i,l) in original.lines.indexed){
+      final matches=byTime[l.ms];
+      if(matches?.length==1 && originalCount[l.ms]==1 && l.text.isNotEmpty){
+        result[i]=matches!.single;
+      }
+    }
+  }else if(!layer.synchronized){
+    // User supplies a line-for-line text. Do not silently align unequal stanzas.
+    final src=original.lines.indexed.where((v)=>v.$2.text.isNotEmpty).toList();
+    final dst=layer.lines.where((v)=>v.text.isNotEmpty).toList();
+    if(src.length==dst.length){
+      for(var i=0;i<src.length;i++){result[src[i].$1]=dst[i].text;}
+    }
+  }
+  return Map.unmodifiable(result);
+}
+
+String lyricExtension(String raw,LyricsDocument doc){
+  if(raw.replaceFirst('\ufeff','').trimLeft().startsWith('<'))return 'ttml';
+  return doc.synchronized?'lrc':'txt';
+}

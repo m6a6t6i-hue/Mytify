@@ -239,7 +239,7 @@ pub(crate) fn riff_text(value: String, wav: bool) -> String {
     value.trim_matches('\0').trim().to_string()
 }
 
-fn decode_lyric_text(bytes:&[u8])->Option<String>{
+pub(crate) fn decode_lyric_text(bytes:&[u8])->Option<String>{
     let s=if bytes.starts_with(&[0xff,0xfe]) || bytes.starts_with(&[0xfe,0xff]){
         let le=bytes[0]==0xff;
         if (bytes.len()-2)%2!=0{return None;}

@@ -311,6 +311,8 @@ abstract class LibraryRepository {
   Future<String> playableUri(String id);
   /// Local lyrics only; no network discovery or download.
   Future<Map<String,dynamic>?> localLyrics(String id) async => null;
+  Future<String?> pickLyrics() async => null;
+  Future<bool> exportLyrics(String title,String extension,String text) async => false;
   /// Explicit, user-initiated lookup of track metadata at LRCLIB.
   Future<Map<String,dynamic>?> findLyrics(Track track) async => null;
   Future<List<LibrarySource>> sources();

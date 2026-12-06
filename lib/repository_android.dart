@@ -159,6 +159,11 @@ class AndroidLibraryRepository extends LibraryRepository
   }
 
   @override
+  Future<String?> pickLyrics() async => (await _call('pickLyrics')) as String?;
+  @override
+  Future<bool> exportLyrics(String title,String extension,String text) async =>
+      await _call('exportLyrics',jsonEncode({'title':title,'extension':extension,'text':text}))==true;
+  @override
   Future<Map<String,dynamic>?> localLyrics(String id) async {
     final value=await _call('localLyrics',id);
     return value is Map?Map<String,dynamic>.from(value):null;

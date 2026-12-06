@@ -551,6 +551,13 @@ fn handle(app: Arc<App>, mut request: Request) -> Result<()> {
                 Err(e) => send_error(request, 400, e),
             };
         }
+        if path == "/api/lyrics/file" && method == Method::Post {
+            let result=read_json(&mut request).and_then(|v|lyric_file(&v));
+            return match result{
+                Ok(v)=>send_json(request,200,v),
+                Err(e)=>send_error(request,400,e),
+            };
+        }
         if path == "/api/lyrics/lookup" && method == Method::Post {
             let result=read_json(&mut request).and_then(|v|crate::lyrics_lookup::lookup_lyrics(&v));
             return match result{
@@ -1224,4 +1231,46 @@ fn system_idle_ms() -> Option<u64> {
         }
     }
     None
+}
+
+fn lyric_file(v:&Value)->Result<Value>{
+    #[cfg(not(windows))]
+    {
+        let _=v;
+        bail!("Systemowy wybór plików jest dostępny na Windows");
+    }
+    #[cfg(windows)]
+    {
+        use std::io::Write;
+        match v["action"].as_str(){
+            Some("open")=>{
+                let Some(path)=rfd::FileDialog::new().add_filter("Teksty", &["lrc","txt","ttml"]).pick_file() else{return Ok(Value::Null);};
+                anyhow::ensure!(path.is_file(),"Nieprawidłowy plik");
+                let mut bytes=Vec::new();
+                File::open(path)?.take(262145).read_to_end(&mut bytes)?;
+                anyhow::ensure!(bytes.len()<=262144,"Plik tekstu jest za duży");
+                let text=crate::catalog::decode_lyric_text(&bytes).ok_or_else(||anyhow!("Nieprawidłowy tekst UTF-8/UTF-16"))?;
+                Ok(json!(text))
+            }
+            Some("save")=>{
+                let text=v["text"].as_str().unwrap_or("");
+                let ext=v["extension"].as_str().unwrap_or("");
+                anyhow::ensure!(matches!(ext,"lrc"|"txt"|"ttml") && !text.trim().is_empty() && text.len()<=262144 && !text.contains('\0'),"Nieprawidłowy tekst");
+                let title:String=v["title"].as_str().unwrap_or("lyrics").chars().filter(|c|!c.is_control() && !r#"\/:*?"<>|"#.contains(*c)).take(80).collect();
+                let title=title.trim_matches([' ','.']);
+                let name=format!("{}.{}",if title.is_empty(){"lyrics"}else{title},ext);
+                let Some(path)=rfd::FileDialog::new().add_filter("Teksty",&[ext]).set_file_name(name).save_file() else{return Ok(json!(false));};
+                // Even if the dialog selected an existing file, refuse to overwrite.
+                let mut file=fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+                let saved=file.write_all(text.as_bytes()).and_then(|_|file.sync_all());
+                drop(file);
+                if let Err(e)=saved{
+                    let _=fs::remove_file(&path);
+                    return Err(e.into());
+                }
+                Ok(json!(true))
+            }
+            _=>bail!("Nieznana operacja tekstu"),
+        }
+    }
 }

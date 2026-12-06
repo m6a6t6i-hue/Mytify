@@ -37,6 +37,7 @@ class MainActivity : FlutterActivity() {
     private var libraryNotify: (() -> Unit)? = null
     private var transferScanner: MethodChannel.Result? = null
     private var pickerKind = ""
+    private var lyricExport:String?=null
     private var relinkId: String? = null
     private val importing = AtomicBoolean(false)
     private var libraryBridge: MethodChannel? = null
@@ -419,6 +420,25 @@ class MainActivity : FlutterActivity() {
                     if (call.argument<Boolean>("browser") == true) browserPackage()?.let { intent.setPackage(it) }
                     startActivity(intent)
                     r.success(null)
+                }
+                "pickLyrics" -> {
+                    check(picker==null && !scanBusy())
+                    pickerKind="lyricsOpen"
+                    openPicker(r,Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"))
+                }
+                "exportLyrics" -> {
+                    check(picker==null && !scanBusy())
+                    val args=JSONObject(call.arguments as String)
+                    val ext=args.optString("extension")
+                    val text=args.optString("text")
+                    require(ext in listOf("lrc","txt","ttml") && text.isNotBlank() && text.toByteArray(Charsets.UTF_8).size<=262144 && '\u0000' !in text)
+                    val title=args.optString("title").filter{!it.isISOControl() && it !in "\\/:*?\"<>|"}.take(80).trim(' ','.').ifEmpty{"lyrics"}
+                    pickerKind="lyricsSave"
+                    lyricExport=text
+                    try{
+                        openPicker(r,Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType("text/plain").putExtra(Intent.EXTRA_TITLE,title+"."+ext).addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION))
+                    }catch(e:Exception){lyricExport=null;throw e}
                 }
                 "chooseCover" -> {
                     check(picker == null && !scanBusy())
@@ -814,7 +834,12 @@ class MainActivity : FlutterActivity() {
         val r = picker ?: return
         picker = null
         if (resultCode != RESULT_OK || data == null) {
-            complete(r, if (pickerKind == "cover") JSONObject.NULL else obj("cancelled" to true))
+            lyricExport=null
+            complete(r, when(pickerKind){
+                "cover","lyricsOpen" -> JSONObject.NULL
+                "lyricsSave" -> false
+                else -> obj("cancelled" to true)
+            })
             return
         }
         val uris = mutableListOf<Uri>()
@@ -827,6 +852,25 @@ class MainActivity : FlutterActivity() {
             return
         }
         val kind = pickerKind
+        if(kind=="lyricsOpen"){
+            background(r){
+                val text=contentResolver.openInputStream(uris.first())?.use{LocalLyrics.text(readLimited(it,262144))}
+                    ?: error("Nieprawidłowy plik tekstu")
+                JSONObject.quote(text)
+            }
+            return
+        }
+        if(kind=="lyricsSave"){
+            val text=lyricExport
+            lyricExport=null
+            if(text==null){r.error("picker","Brak tekstu",null);return}
+            background(r){
+                val stream=contentResolver.openOutputStream(uris.first(),"w") ?: error("Nie można zapisać tekstu")
+                stream.use{it.write(text.toByteArray(Charsets.UTF_8))}
+                true
+            }
+            return
+        }
         val relink = relinkId
         if (kind == "cover") {
             background(r) {
@@ -876,6 +920,11 @@ class MainActivity : FlutterActivity() {
         libraryNotify = null
         transferScanner?.error("cancelled", "Skanowanie przerwane", null)
         transferScanner = null
+        if(pickerKind=="lyricsOpen" || pickerKind=="lyricsSave"){
+            picker?.error("cancelled","Wybór pliku przerwany",null)
+            picker=null
+            lyricExport=null
+        }
         detachScan()
         libraryBridge = null
         worker.shutdown()

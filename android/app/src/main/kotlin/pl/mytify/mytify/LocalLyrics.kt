@@ -13,7 +13,7 @@ import java.nio.charset.CodingErrorAction
 internal object LocalLyrics {
     private const val LIMIT=262144
     private const val TAG_LIMIT=16*1024*1024
-    private fun text(bytes:ByteArray):String?=runCatching {
+    internal fun text(bytes:ByteArray):String?=runCatching {
         val charset=when{
             bytes.size>=2 && ((bytes[0].toInt() and 255)==255 && (bytes[1].toInt() and 255)==254 ||
                 (bytes[0].toInt() and 255)==254 && (bytes[1].toInt() and 255)==255)->Charsets.UTF_16
