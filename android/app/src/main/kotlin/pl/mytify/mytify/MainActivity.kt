@@ -484,7 +484,14 @@ class MainActivity : FlutterActivity() {
                     check(picker == null && !scanBusy()) { Lang.t("Skanowanie już trwa") }
                     startScan(call.argument<String>("id"), false, r)
                 }
-                "audioDevices" -> background(r, networkWorker) { NetworkDevices.discover(this) }
+                "audioDevices" -> {
+                    PlaybackService.instance?.enableCast()
+                    background(r,networkWorker){
+                        val devices=NetworkDevices.discover(this)
+                        PlaybackService.instance?.castEntries()?.forEach{devices.put(it)}
+                        devices
+                    }
+                }
                 "audioState" -> withPlayer(r) {
                     PlaybackService.instance?.snapshotCurrent(call.argument<String>("queueToken"))
                         ?: error("Usługa odtwarzania jest niedostępna")

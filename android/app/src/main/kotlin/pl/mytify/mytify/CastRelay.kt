@@ -24,7 +24,7 @@ internal class CastRelay(
     private val server=NetworkFileServer(context,catalog,target)
     private val delegate=DefaultMediaItemConverter()
     private val issued=mutableMapOf<String,MediaItem>()
-    override fun toMediaQueueItem(mediaItem:MediaItem):MediaQueueItem{
+    fun validate(mediaItem:MediaItem){
         val id=mediaItem.mediaId
         require(id.matches(Regex("[a-f0-9]{64}"))){"Only library tracks can be sent to Cast"}
         val track=catalog.track(id)
@@ -32,6 +32,12 @@ internal class CastRelay(
         require(uri.scheme in setOf("file","content","smb","dav","plex","jellyfin")){"This source is not yet supported by Cast"}
         val type=NetworkDevices.mime(track.optString("format"))
         require(type!="application/octet-stream"){"Unknown Cast audio format"}
+    }
+    override fun toMediaQueueItem(mediaItem:MediaItem):MediaQueueItem{
+        validate(mediaItem)
+        val id=mediaItem.mediaId
+        val track=catalog.track(id)
+        val type=NetworkDevices.mime(track.optString("format"))
         val address=server.uri(id)
         val metadata=MediaMetadata.Builder()
             .setTitle(track.optString("title")).setArtist(track.optString("artist"))

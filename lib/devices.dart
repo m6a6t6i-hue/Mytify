@@ -11,12 +11,14 @@ import 'widgets.dart';
 import 'l10n.dart';
 
 /// Kind of output, derived from the id the engine gives it.
-enum DeviceKind { local, airplay, dlna, test }
+enum DeviceKind { local, airplay, dlna, cast, test }
 
 DeviceKind kindOf(String id) => id.startsWith('airplay:')
     ? DeviceKind.airplay
     : id.startsWith('dlna:')
     ? DeviceKind.dlna
+    : id.startsWith('cast:')
+    ? DeviceKind.cast
     : id.startsWith('test-')
     ? DeviceKind.test
     : DeviceKind.local;
@@ -25,6 +27,7 @@ IconData deviceIcon(String id, String name) {
   final n = name.toLowerCase();
   return switch (kindOf(id)) {
     DeviceKind.airplay => Icons.airplay_rounded,
+    DeviceKind.cast => Icons.cast_rounded,
     DeviceKind.dlna => n.contains('yamaha') ? Icons.speaker_rounded : Icons.speaker_group_rounded,
     DeviceKind.test => Icons.science_outlined,
     DeviceKind.local when id.startsWith('android-usb:') => Icons.usb_rounded,
@@ -45,6 +48,7 @@ bool isPhoneOutput = false;
   final parts = d.name.split(' · ');
   final kind = switch (kindOf(d.id)) {
     DeviceKind.airplay => 'AirPlay',
+    DeviceKind.cast => 'Google Cast',
     DeviceKind.dlna => d.name.toLowerCase().contains('yamaha') ? tr('MusicCast') : 'DLNA',
     DeviceKind.test => tr('Bez dźwięku'),
     DeviceKind.local => d.id.startsWith('exclusive:') ? 'WASAPI Exclusive' : d.id.startsWith('android-usb:') ? 'USB DAC' : null,
@@ -132,11 +136,18 @@ class OutputDevices extends ChangeNotifier {
     notifyListeners();
     try {
       final before = app.player.state;
-      final eq = EqDeviceProfiles.directLocked(before.output)?null:eqProfiles.transition(profileDevice(before), id);
+      final castSwitch=kindOf(id)==DeviceKind.cast || kindOf(before.selectedDevice)==DeviceKind.cast;
+      final eq = castSwitch||EqDeviceProfiles.directLocked(before.output)?null:eqProfiles.transition(profileDevice(before), id);
       // A profile transition is explicit. Pause before switching, so no old
       // headphone correction is played through the newly selected device.
       if (eq != null && before.playing) await app.player.command({'action':'pause'});
       await app.player.selectDevice(id);
+      if(kindOf(id)==DeviceKind.cast){
+        for(var i=0;i<100 && app.player.state.selectedDevice!=id;i++){
+          await Future<void>.delayed(const Duration(milliseconds:250));
+        }
+        if(app.player.state.selectedDevice!=id)throw StateError(tr('Nie udało się zmienić urządzenia'));
+      }
       if (eq != null) {
         if (app.player.state.selectedDevice != id) throw StateError(tr('Nie udało się zmienić urządzenia'));
         await app.player.command(eq);
