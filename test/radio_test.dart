@@ -201,7 +201,14 @@ void main() {
     await settle(tester);
     expect(app.route, const Nav('radio'));
     expect(radioCalls.first['action'], 'search');
-    expect(radioCalls.first['country'], 'PL');
+    expect(radioCalls.first.containsKey('country'), isFalse);
+    expect(find.text('Świat'), findsOneWidget);
+    await tester.tap(find.text('Świat'));
+    await settle(tester);
+    await tester.tap(find.text('Polska').last);
+    await settle(tester);
+    expect(radioCalls.last['country'], 'PL');
+    expect(app.prefs.get<String>('radio.country',''), 'PL');
     expect(find.text('Jazz Radio'), findsOneWidget);
 
     await tester.tap(find.text('Jazz Radio'));
