@@ -1,5 +1,7 @@
 // English UI texts keyed by the Polish source text (generated from tools/en_strings.tsv).
 const enStrings = <String, String>{
+  'Zapisany tekst': 'Saved lyrics',
+  'Tekst z metadanych': 'Embedded lyrics',
   'Tekst utworu': 'Lyrics',
   'Tekst utworu niedostępny': 'Lyrics unavailable',
   'Wklej tekst lub LRC': 'Paste lyrics or LRC',

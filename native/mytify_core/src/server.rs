@@ -551,6 +551,13 @@ fn handle(app: Arc<App>, mut request: Request) -> Result<()> {
                 Err(e) => send_error(request, 400, e),
             };
         }
+        if path == "/api/lyrics" && method == Method::Get {
+            let id=parsed.query_pairs().find(|(k,_)|k=="id").map(|(_,v)|v.into_owned()).unwrap_or_default();
+            return match app.catalog.local_lyrics(&id){
+                Ok(v)=>send_json(request,200,v),
+                Err(e)=>send_error(request,400,e),
+            };
+        }
         if path == "/api/metadata/search" && method == Method::Get {
             let query: HashMap<_, _> = parsed.query_pairs().into_owned().collect();
             let result = app.metadata.search(

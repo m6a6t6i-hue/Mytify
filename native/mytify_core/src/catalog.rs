@@ -239,6 +239,18 @@ pub(crate) fn riff_text(value: String, wav: bool) -> String {
     value.trim_matches('\0').trim().to_string()
 }
 
+fn decode_lyric_text(bytes:&[u8])->Option<String>{
+    let s=if bytes.starts_with(&[0xff,0xfe]) || bytes.starts_with(&[0xfe,0xff]){
+        let le=bytes[0]==0xff;
+        if (bytes.len()-2)%2!=0{return None;}
+        let units:Vec<u16>=bytes[2..].chunks_exact(2).map(|b|if le{u16::from_le_bytes([b[0],b[1]])}else{u16::from_be_bytes([b[0],b[1]])}).collect();
+        String::from_utf16(&units).ok()?
+    }else{
+        String::from_utf8(bytes.strip_prefix(&[0xef,0xbb,0xbf]).unwrap_or(bytes).to_vec()).ok()?
+    };
+    (!s.trim().is_empty() && !s.contains('\0')).then_some(s)
+}
+
 impl Catalog {
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
         let root = root.as_ref().to_path_buf();
@@ -848,6 +860,39 @@ impl Catalog {
             bail!("Źródło niedostępne. {e}");
         }
         bail!("Plik jest niedostępny. Podłącz źródło i wykonaj ponowny skan.")
+    }
+    /// Local-only lyrics lookup. Never wake a NAS just to display lyrics.
+    pub fn local_lyrics(&self,id:&str)->Result<serde_json::Value>{
+        let paths:Vec<String>={
+            let db=self.db()?;
+            let mut stmt=db.prepare("SELECT l.path FROM locations l JOIN sources s ON s.id=l.source_id WHERE l.track_id=?1 AND l.available=1 AND s.kind NOT IN ('smb','webdav','subsonic') ORDER BY l.path")?;
+            let rows=stmt.query_map([id],|r|r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            rows
+        };
+        for raw in paths{
+            let path=PathBuf::from(raw);
+            let Ok(path)=fs::canonicalize(&path).map(|p| if path_key(&p)==path_key(&path){p}else{PathBuf::new()}) else{continue};
+            if !path.is_file(){continue;}
+            for ext in ["lrc","txt"]{
+                let sibling=path.with_extension(ext);
+                let Ok(real)=fs::canonicalize(&sibling) else{continue};
+                if path_key(&real)!=path_key(&sibling) || !real.is_file(){continue;}
+                let Ok(file)=File::open(real) else{continue};
+                let mut bytes=Vec::new();
+                if file.take(262145).read_to_end(&mut bytes).is_err() || bytes.len()>262144{continue;}
+                if let Some(text)=decode_lyric_text(&bytes){
+                    return Ok(serde_json::json!({"text":text,"source":ext}));
+                }
+            }
+            if let Ok(tagged)=Probe::open(&path).and_then(|p|p.read()){
+                for tag in tagged.tags(){
+                    if let Some(text)=tag.get_string(ItemKey::Lyrics).filter(|s|!s.trim().is_empty() && s.len()<=262144){
+                        return Ok(serde_json::json!({"text":text,"source":"embedded"}));
+                    }
+                }
+            }
+        }
+        Ok(serde_json::Value::Null)
     }
     pub fn artwork_path(&self, id: &str) -> Result<PathBuf> {
         if id.len() != 64 || !id.chars().all(|c| c.is_ascii_hexdigit()) {

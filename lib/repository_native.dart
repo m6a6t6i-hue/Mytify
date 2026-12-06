@@ -51,6 +51,11 @@ class NativeLibraryRepository extends LibraryRepository
     body: request,
   );
 
+  @override
+  Future<Map<String,dynamic>?> localLyrics(String id) async {
+    final value=await _api('/api/lyrics?id='+Uri.encodeQueryComponent(id));
+    return value is Map?Map<String,dynamic>.from(value):null;
+  }
   final HttpClient _client = HttpClient();
   final String? executablePath, dataDirectory;
   Process? _process;

@@ -281,6 +281,18 @@ class Catalog(private val context: Context) :
             it.getJSONObject(0)
         }
 
+    internal fun localLyrics(id:String):JSONObject?{
+        val locations=readableDatabase.rawQuery(
+            "SELECT l.uri FROM locations l LEFT JOIN sources s ON s.id=l.source WHERE l.track=? AND l.available=1 AND COALESCE(s.kind,'local') NOT IN ('smb','webdav','subsonic')",
+            arrayOf(id)).use { c->buildList { while(c.moveToNext())add(Uri.parse(c.getString(0))) } }
+        for(uri in locations){
+            if(uri.scheme !in listOf("file","content"))continue
+            val result=runCatching { LocalLyrics.read(context,uri) }.getOrNull()
+            if(result!=null)return result
+        }
+        return null
+    }
+
     fun uri(id: String): Uri {
         readableDatabase
             .rawQuery(

@@ -54,6 +54,7 @@ class _TrackLyrics extends StatefulWidget {
 }
 class _TrackLyricsState extends State<_TrackLyrics> {
   String _raw='';
+  String _source='';
   LyricsDocument? _doc;
   bool _loading=true, _follow=true, _saving=false;
   String? _error;
@@ -66,8 +67,11 @@ class _TrackLyricsState extends State<_TrackLyrics> {
   Future<void> _load() async {
     try{
       final prefs=await SharedPreferences.getInstance();
-      final raw=prefs.getString(_storageKey) ?? '';
+      final saved=prefs.getString(_storageKey);
+      final found=saved==null?await widget.app.repository.localLyrics(widget.track.id):null;
+      final raw=saved ?? found?['text'] as String? ?? '';
       if(!mounted)return;
+      _source=saved!=null?'manual':found?['source'] as String? ?? '';
       _replace(raw);
     }catch(_){
       if(mounted)setState((){_loading=false;_error=tr('Nie udało się odczytać tekstu');});
@@ -108,7 +112,9 @@ class _TrackLyricsState extends State<_TrackLyrics> {
       final prefs=await SharedPreferences.getInstance();
       final ok=raw.trim().isEmpty?await prefs.remove(_storageKey):await prefs.setString(_storageKey,raw);
       if(!ok)throw StateError('Storage unavailable');
-      if(mounted)_replace(raw);
+      if(mounted){
+        if(raw.trim().isEmpty){await _load();}else{_source='manual';_replace(raw);}
+      }
     }catch(_){
       if(mounted)setState(()=>_error=tr('Nie udało się zapisać tekstu'));
     }finally{
@@ -129,6 +135,7 @@ class _TrackLyricsState extends State<_TrackLyrics> {
           Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
             Text(widget.track.title,maxLines:1,overflow:TextOverflow.ellipsis,style:Txt.title),
             Text(widget.track.displayArtist,maxLines:1,overflow:TextOverflow.ellipsis,style:Txt.meta),
+            if(_source.isNotEmpty)Text(switch(_source){'manual'=>tr('Zapisany tekst'),'embedded'=>tr('Tekst z metadanych'),_=>_source.toUpperCase()},style:Txt.meta),
           ])),
           if(doc?.synchronized==true)
             IconButton(tooltip:tr('Śledź tekst'),icon:Icon(Icons.my_location_rounded,color:_follow?accent:secondaryText),

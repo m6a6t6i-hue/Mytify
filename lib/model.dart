@@ -309,6 +309,8 @@ abstract class LibraryRepository {
   Future<void> setLiked(String id, bool value);
   Future<void> remove(String id);
   Future<String> playableUri(String id);
+  /// Local lyrics only; no network discovery or download.
+  Future<Map<String,dynamic>?> localLyrics(String id) async => null;
   Future<List<LibrarySource>> sources();
   Future<ImportReport> rescan({
     String? sourceId,
