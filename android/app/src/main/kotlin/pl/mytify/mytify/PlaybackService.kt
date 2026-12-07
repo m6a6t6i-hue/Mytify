@@ -104,6 +104,7 @@ class PlaybackService : MediaLibraryService() {
         object : Runnable {
             override fun run() {
                 receiverLocks.hold(networkTarget?.kind in setOf("dlna", "cast") && session?.player?.playWhenReady == true)
+                paceStation()
                 if(usbDirect.armed)usbDirect.pollStartup(session?.player?.playWhenReady==true)
                 airplay?.let { a ->
                     a.persist()
@@ -206,6 +207,25 @@ class PlaybackService : MediaLibraryService() {
             }
         runCatching { cm.registerDefaultNetworkCallback(callback) }.onSuccess { networkCallback = callback }
         probe()
+    }
+
+    private var onMobileData = false
+
+    /** Gathers a reserve for a station on mobile data, see [StationPace]. */
+    private fun paceStation() {
+        val p = session?.player as? ExoPlayer ?: return
+        val hls = p.currentMediaItem?.localConfiguration?.mimeType == androidx.media3.common.MimeTypes.APPLICATION_M3U8
+        val station = onAir(p) && !hls && airplay == null && !usbDirect.armed
+        if (station && p.isPlaying) {
+            val cm = getSystemService(android.net.ConnectivityManager::class.java)
+            // No network at all: keep what was decided before the signal was lost.
+            runCatching { cm?.getNetworkCapabilities(cm.activeNetwork) }.getOrNull()?.let {
+                onMobileData = it.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)
+            }
+        }
+        val now = p.playbackParameters.speed
+        val speed = if (station) StationPace.speed(now, onMobileData, p.totalBufferedDuration) else 1f
+        if (speed != now) p.setPlaybackSpeed(speed)
     }
 
     private fun createPlayer(a: AirplaySession?): ExoPlayer {
@@ -363,6 +383,7 @@ class PlaybackService : MediaLibraryService() {
 
                     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                         val radio = mediaItem?.mediaId?.startsWith("radio:") == true
+                        if (!radio && playbackParameters.speed != 1f) setPlaybackSpeed(1f)
                         // Streams need Wi-Fi awake with the screen off, files on the phone do not.
                         setWakeMode(if (a != null || streamed(mediaItem)) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL)
                         // Stations go round in a circle; the user's repeat setting comes back with music.

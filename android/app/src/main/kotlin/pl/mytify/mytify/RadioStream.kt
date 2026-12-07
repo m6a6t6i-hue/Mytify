@@ -21,6 +21,8 @@ import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 
 private fun radio(item: MediaItem) = item.mediaId.startsWith("radio:")
 
@@ -84,48 +86,320 @@ internal class StationRetryPolicy : DefaultLoadErrorHandlingPolicy() {
     }
 }
 
-/** A live stream has no end: a closed connection is an error to reconnect after, not the next station. */
+/** Reads one station connection: audio only, titles (ICY blocks inside the audio) go to [title]. */
 @UnstableApi
-internal class StationDataSource(private val upstream: DataSource) : DataSource {
-    private var live = false
+internal class IcyInput(private val source: DataSource, private val interval: Int, private val title: (ByteArray) -> Unit) {
+    private var left = interval
 
-    override fun addTransferListener(listener: TransferListener) = upstream.addTransferListener(listener)
+    fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (interval > 0 && left == 0) {
+            val size = ByteArray(1)
+            if (!fill(size)) return C.RESULT_END_OF_INPUT
+            val block = ByteArray((size[0].toInt() and 0xff) * 16)
+            if (!fill(block)) return C.RESULT_END_OF_INPUT
+            if (block.isNotEmpty()) title(block)
+            left = interval
+        }
+        val n = source.read(buffer, offset, if (interval > 0) minOf(length, left) else length)
+        if (n > 0) left -= n
+        return n
+    }
+
+    private fun fill(target: ByteArray): Boolean {
+        var at = 0
+        while (at < target.size) {
+            val n = source.read(target, at, target.size - at)
+            if (n == C.RESULT_END_OF_INPUT) return false
+            at += n
+        }
+        return true
+    }
+}
+
+/**
+ * A live station as one endless stream. When the connection breaks it is opened again at once,
+ * while the player still plays what is buffered (Media3 alone waits until the buffer is empty).
+ * Stations resend their last seconds to a new listener: the place where the old connection
+ * ended is found there, so a short loss of signal costs no sound at all.
+ */
+@UnstableApi
+internal class StationDataSource(
+    private val clock: () -> Long = android.os.SystemClock::elapsedRealtime,
+    private val pause: (Long) -> Unit = Thread::sleep,
+    private val connection: (readTimeoutMs: Int) -> DataSource,
+) : DataSource {
+    private val listeners = mutableListOf<TransferListener>()
+    private var current: DataSource? = null
+    private var input: IcyInput? = null
+    private var spec: DataSpec? = null
+    private var live = false
+    private var type = ""
+    private var joinable = false
+    private var patience = READ_TIMEOUT
+    private var connectedAt = 0L
+    private var shortLived = 0
+
+    // What the player was told about the first connection stays true after the next ones.
+    private var uri: Uri? = null
+    private var headers: Map<String, List<String>> = emptyMap()
+    private var interval = 0
+    private var untilTitle = 0
+    private var title: ByteArray? = null
+    private var block = ByteArray(0)
+    private var blockAt = 0
+
+    private val tail = ByteArray(TAIL)
+    private var tailSize = 0
+    private var ahead = ByteArray(0)
+    private var aheadAt = 0
+
+    override fun addTransferListener(listener: TransferListener) {
+        listeners.add(listener)
+    }
 
     override fun open(dataSpec: DataSpec): Long {
-        live = false
         val address = dataSpec.uri.toString()
-        var spec = dataSpec
+        var target = dataSpec
         // Stations further down the list may still point at a .pls/.m3u file: opened when reached.
         if (Radio.http(address) && Radio.playlistPath(address)) {
             val (url, hls) = Radio.resolve(address)
             // An HLS list behind a .m3u needs the HLS source; the error retry resolves it properly.
             if (hls) throw IOException("HLS")
-            spec = dataSpec.buildUpon().setUri(Uri.parse(url)).build()
+            target = dataSpec.buildUpon().setUri(Uri.parse(url)).build()
         }
-        val length = upstream.open(spec)
+        spec = target
+        live = false
         // Media3 asks for ICY titles only for plain streams, never for HLS lists and segments.
-        live = length == C.LENGTH_UNSET.toLong() && dataSpec.httpRequestHeaders.keys.any { it.equals("Icy-MetaData", true) }
+        val plain = dataSpec.httpRequestHeaders.keys.any { it.equals("Icy-MetaData", true) }
+        val length =
+            try {
+                connect(target, if (plain) patience else SLOW_TIMEOUT)
+            } catch (e: IOException) {
+                if (!plain || !timedOut(e)) throw e
+                // Slow to answer is not the same as gone.
+                patience = SLOW_TIMEOUT
+                connect(target, patience)
+            }
+        uri = current?.uri
+        headers = current?.responseHeaders ?: emptyMap()
+        live = plain && length == C.LENGTH_UNSET.toLong()
+        type = contentType()
+        // MP3 and AAC (ADTS) can be joined anywhere; OGG and FLAC need their headers again.
+        joinable = live && "mpegurl" !in type && listOf("mpeg", "mp3", "aac").any { it in type }
+        interval = if (live) metaInterval(headers) else 0
+        untilTitle = interval
         return length
     }
 
+    private fun connect(target: DataSpec, timeout: Int): Long {
+        closeCurrent()
+        val next = connection(timeout)
+        listeners.forEach(next::addTransferListener)
+        current = next
+        val length = next.open(target)
+        input = IcyInput(next, metaInterval(next.responseHeaders)) { title = it }
+        connectedAt = clock()
+        return length
+    }
+
+    private fun contentType() = current?.responseHeaders?.entries?.firstOrNull { it.key.equals("Content-Type", true) }?.value?.firstOrNull()?.substringBefore(';')?.trim()?.lowercase() ?: ""
+
+    /** The same lookup as Media3's own, so both agree whether titles are in the stream. */
+    private fun metaInterval(h: Map<String, List<String>>) = h["icy-metaint"]?.firstOrNull()?.trim()?.toIntOrNull()?.takeIf { it > 0 } ?: 0
+
+    private fun timedOut(e: Throwable): Boolean = generateSequence(e) { it.cause }.any { it is SocketTimeoutException }
+
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-        val n = upstream.read(buffer, offset, length)
-        if (n == C.RESULT_END_OF_INPUT && live) throw IOException("Station closed the connection")
+        if (!live) return current!!.read(buffer, offset, length)
+        if (length == 0) return 0
+        if (interval > 0 && untilTitle == 0) {
+            val t = title
+            title = null
+            block = if (t == null) ByteArray(1) else byteArrayOf((t.size / 16).toByte()) + t
+            blockAt = 0
+            untilTitle = interval
+        }
+        if (blockAt < block.size) {
+            val n = minOf(length, block.size - blockAt)
+            block.copyInto(buffer, offset, blockAt, blockAt + n)
+            blockAt += n
+            return n
+        }
+        val n = audio(buffer, offset, if (interval > 0) minOf(length, untilTitle) else length)
+        untilTitle -= n
         return n
     }
 
-    override fun getUri(): Uri? = upstream.uri
+    private fun audio(buffer: ByteArray, offset: Int, length: Int): Int {
+        while (true) {
+            if (aheadAt < ahead.size) {
+                val n = minOf(length, ahead.size - aheadAt)
+                ahead.copyInto(buffer, offset, aheadAt, aheadAt + n)
+                aheadAt += n
+                if (aheadAt == ahead.size) {
+                    ahead = ByteArray(0)
+                    aheadAt = 0
+                }
+                remember(buffer, offset, n)
+                return n
+            }
+            val lost =
+                try {
+                    val n = input!!.read(buffer, offset, length)
+                    if (n != C.RESULT_END_OF_INPUT) {
+                        remember(buffer, offset, n)
+                        return n
+                    }
+                    IOException("Station closed the connection")
+                } catch (e: IOException) {
+                    e
+                }
+            if (!joinable) throw lost
+            reconnect(lost)
+        }
+    }
 
-    override fun getResponseHeaders(): Map<String, List<String>> = upstream.responseHeaders
+    private fun remember(buffer: ByteArray, offset: Int, n: Int) {
+        if (n >= TAIL) {
+            buffer.copyInto(tail, 0, offset + n - TAIL, offset + n)
+            tailSize = TAIL
+            return
+        }
+        val keep = minOf(tailSize, TAIL - n)
+        tail.copyInto(tail, 0, tailSize - keep, tailSize)
+        buffer.copyInto(tail, keep, offset, offset + n)
+        tailSize = keep + n
+    }
 
-    override fun close() = upstream.close()
+    private fun reconnect(lost: IOException) {
+        val started = clock()
+        // A server that hangs up at once every time is not a weak signal.
+        if (started - connectedAt < 2_000) {
+            if (++shortLived >= 5) throw lost
+            rest(500L * shortLived)
+        } else shortLived = 0
+        var attempt = 0
+        while (true) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
+            try {
+                connect(spec!!, patience)
+                break
+            } catch (e: HttpDataSource.InvalidResponseCodeException) {
+                // The address expired: the player asks the directory for the current one.
+                if (e.responseCode in 400..499 && e.responseCode != 408 && e.responseCode != 429) throw e
+            } catch (_: IOException) {}
+            if (clock() - started > GIVE_UP) throw lost
+            rest(minOf(250L * ++attempt, 2_000L))
+        }
+        if (contentType() != type) throw lost
+        // The network was fine, the station just sends in larger portions: wait longer for it.
+        if (attempt == 0 && timedOut(lost)) patience = SLOW_TIMEOUT
+        join()
+    }
+
+    private fun rest(ms: Long) {
+        try {
+            pause(ms)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw InterruptedIOException()
+        }
+    }
+
+    /** Skips what the player already has; without a match the new connection simply continues. */
+    private fun join() {
+        val started = clock()
+        val data = ByteArray(JOIN_LIMIT)
+        var size = 0
+        var from = 0
+        while (tailSize == TAIL && size < data.size && clock() - started < 1_200) {
+            val n =
+                try {
+                    input!!.read(data, size, minOf(8192, data.size - size))
+                } catch (_: IOException) {
+                    // Lost again: the next read notices and reconnects.
+                    break
+                }
+            if (n == C.RESULT_END_OF_INPUT) break
+            size += n
+            val at = find(data, size, from)
+            if (at >= 0) {
+                ahead = data.copyOfRange(at + TAIL, size)
+                aheadAt = 0
+                return
+            }
+            from = maxOf(0, size - TAIL + 1)
+        }
+        ahead = data.copyOf(size)
+        aheadAt = 0
+    }
+
+    private fun find(data: ByteArray, size: Int, from: Int): Int {
+        for (i in from..size - TAIL) {
+            var k = 0
+            while (k < TAIL && data[i + k] == tail[k]) k++
+            if (k == TAIL) return i
+        }
+        return -1
+    }
+
+    override fun getUri(): Uri? = if (live) uri else current?.uri
+
+    override fun getResponseHeaders(): Map<String, List<String>> = if (live) headers else current?.responseHeaders ?: emptyMap()
+
+    private fun closeCurrent() {
+        val old = current
+        current = null
+        input = null
+        runCatching { old?.close() }
+    }
+
+    override fun close() {
+        closeCurrent()
+        live = false
+        interval = 0
+        title = null
+        block = ByteArray(0)
+        blockAt = 0
+        ahead = ByteArray(0)
+        aheadAt = 0
+        tailSize = 0
+        shortLived = 0
+    }
 
     class Factory(private val context: Context) : DataSource.Factory {
-        // A dead connection (leaving Wi-Fi, changing cells) is noticed before a long silence.
-        private val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(6_000).setReadTimeoutMs(5_000)
-
-        override fun createDataSource(): DataSource = StationDataSource(DefaultDataSource(context, http.createDataSource()))
+        override fun createDataSource(): DataSource = StationDataSource { timeout ->
+            DefaultDataSource(
+                context,
+                DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(5_000).setReadTimeoutMs(timeout).createDataSource(),
+            )
+        }
     }
+
+    companion object {
+        const val TAIL = 2048
+        private const val JOIN_LIMIT = 512 * 1024
+        /** Silence after which a connection counts as dead (changing cells, no signal). */
+        private const val READ_TIMEOUT = 3_500
+        private const val SLOW_TIMEOUT = 8_000
+        private const val GIVE_UP = 5 * 60_000L
+    }
+}
+
+/**
+ * On mobile data a station plays 3 % slower (same pitch) until about 20 s are in reserve:
+ * live radio never arrives faster than it plays, so this is the only way to gather more
+ * without silence at the start.
+ */
+internal object StationPace {
+    const val SLOW = 0.97f
+
+    fun speed(now: Float, mobile: Boolean, bufferedMs: Long): Float =
+        when {
+            !mobile || bufferedMs >= 20_000 -> 1f
+            bufferedMs < 14_000 -> SLOW
+            else -> now
+        }
 }
 
 /** Stations and files need different reading: each gets its own source. */
